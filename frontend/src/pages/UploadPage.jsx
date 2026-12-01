@@ -1,6 +1,7 @@
-import { useState, useRef } from 'react';
+import { useState, useRef, useEffect } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { api } from '../api';
+import StorageQuotaBar from '../components/StorageQuotaBar';
 
 const ALLOWED_EXT = ['.jpg', '.jpeg', '.png', '.pdf'];
 const MAX_FILE_SIZE = 20 * 1024 * 1024; // 20 MB
@@ -80,8 +81,24 @@ export default function UploadPage() {
   const [batchResults, setBatchResults] = useState(null);
   const [duplicateWarning, setDuplicateWarning] = useState(null);
   const [showDuplicateModal, setShowDuplicateModal] = useState(false);
+  const [storageSummary, setStorageSummary] = useState(null);
   const fileInputRef = useRef(null);
   const cameraInputRef = useRef(null);
+
+  const loadStorageQuota = () => {
+    api.getCompanyStorage().then(setStorageSummary).catch(() => {});
+  };
+
+  useEffect(() => {
+    loadStorageQuota();
+  }, []);
+
+  const selectedTotalBytes = selectedFiles.reduce((acc, f) => acc + (f.size || 0), 0);
+  const isBlockedByQuota = Boolean(
+    storageSummary &&
+      (storageSummary.is_over_quota ||
+        (storageSummary.limit_bytes > 0 && selectedTotalBytes > storageSummary.remaining_bytes))
+  );
 
   const handleFilesSelect = (fileList) => {
     setGlobalError('');
@@ -196,7 +213,9 @@ export default function UploadPage() {
         setBatchResults(res);
         setDuplicateWarning(null);
       }
+      loadStorageQuota();
     } catch (err) {
+      loadStorageQuota();
       if (err.status === 409) {
         const errorMsg = err.message || 'Duplicate document: exact identical file already exists.';
         let docId = null;
@@ -256,6 +275,8 @@ export default function UploadPage() {
         </div>
         <button className="btn btn-secondary" onClick={() => navigate('/')}>Back</button>
       </div>
+
+      <StorageQuotaBar summary={storageSummary} pendingBytes={selectedTotalBytes} showBreakdown />
 
       {batchResults ? (
         <div className="upload-results-card" style={{ background: '#fff', borderRadius: 8, padding: 24, border: '1px solid var(--border-color, #e2e8f0)' }}>
@@ -513,14 +534,17 @@ export default function UploadPage() {
                 </div>
               )}
 
-              <div className="upload-actions" style={{ marginTop: 16, display: 'flex', gap: 12 }}>
+              <div className="upload-actions" style={{ marginTop: 16, display: 'flex', gap: 12, alignItems: 'center', flexWrap: 'wrap' }}>
                 <button
                   className="btn btn-primary btn-lg"
                   onClick={() => handleUpload(false)}
-                  disabled={uploading}
+                  disabled={uploading || isBlockedByQuota}
+                  title={isBlockedByQuota ? 'Insufficient company storage quota' : undefined}
                 >
                   {uploading
                     ? <><span className="spinner-sm" /> Processing &amp; Enqueueing&hellip;</>
+                    : isBlockedByQuota
+                    ? 'Storage Quota Exceeded'
                     : `Upload ${selectedFiles.length} File${selectedFiles.length !== 1 ? 's' : ''} & Start OCR`
                   }
                 </button>

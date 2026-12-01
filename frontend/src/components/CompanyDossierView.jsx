@@ -10,6 +10,7 @@ export default function CompanyDossierView({
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [company, setCompany] = useState(null);
+  const [companyStorage, setCompanyStorage] = useState(null);
   const [onboarding, setOnboarding] = useState(null);
   const [copiedField, setCopiedField] = useState('');
 
@@ -24,12 +25,14 @@ export default function CompanyDossierView({
       setLoading(true);
       setError('');
       try {
-        const [compData, onbData] = await Promise.all([
+        const [compData, onbData, storData] = await Promise.all([
           api.getCompanyDetail(companyId),
           api.getCompanyOnboardingDossier(companyId).catch(() => null),
+          api.getAdminCompanyStorage(companyId).catch(() => null),
         ]);
         setCompany(compData);
         setOnboarding(onbData);
+        setCompanyStorage(storData);
       } catch (err) {
         setError(err.message || 'Failed to load company dossier.');
       } finally {
@@ -251,13 +254,24 @@ export default function CompanyDossierView({
             </div>
           </div>
 
-          <div style={{ backgroundColor: '#f8fafc', padding: '12px 16px', borderRadius: '8px', border: '1px solid #e2e8f0' }}>
-            <div style={{ fontSize: '11px', fontWeight: 600, color: '#64748b', textTransform: 'uppercase', letterSpacing: '0.5px' }}>
-              Encrypted Storage
+          <div style={{ backgroundColor: '#f8fafc', padding: '12px 16px', borderRadius: '8px', border: companyStorage?.summary?.is_over_quota ? '1px solid #fecaca' : '1px solid #e2e8f0' }}>
+            <div style={{ fontSize: '11px', fontWeight: 600, color: '#64748b', textTransform: 'uppercase', letterSpacing: '0.5px', display: 'flex', justifyContent: 'space-between' }}>
+              <span>Quota Storage</span>
+              {companyStorage?.summary?.is_over_quota && (
+                <span style={{ color: '#b91c1c', fontWeight: 700 }}>OVER QUOTA</span>
+              )}
             </div>
             <div style={{ fontSize: '20px', fontWeight: 800, color: '#0f172a', marginTop: '4px' }}>
-              {formatBytes(company.storage_used_bytes || 0)} <span style={{ fontSize: '13px', fontWeight: 500, color: '#64748b' }}>/ {formatBytes(company.storage_limit_bytes || 5368709120)}</span>
+              {formatBytes(companyStorage?.summary?.used_bytes ?? company.storage_used_bytes ?? 0)} <span style={{ fontSize: '13px', fontWeight: 500, color: '#64748b' }}>/ {formatBytes(company.storage_limit_bytes || 5368709120)}</span>
             </div>
+            {companyStorage?.summary && (
+              <div style={{ fontSize: '11px', color: '#64748b', marginTop: '3px' }}>
+                Physical: {formatBytes(companyStorage.summary.physical_bytes)} &middot; Trash: {formatBytes(companyStorage.summary.soft_deleted_bytes)}
+                {companyStorage.summary.missing_object_count > 0 && (
+                  <span style={{ color: '#b91c1c', fontWeight: 600 }}> &middot; {companyStorage.summary.missing_object_count} missing</span>
+                )}
+              </div>
+            )}
           </div>
 
           <div style={{ backgroundColor: '#f8fafc', padding: '12px 16px', borderRadius: '8px', border: '1px solid #e2e8f0' }}>

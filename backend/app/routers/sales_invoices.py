@@ -374,12 +374,25 @@ async def upload_temporary_signature(
     raw_token = secrets.token_urlsafe(32)
     token_hash = hashlib.sha256(raw_token.encode("utf-8")).hexdigest()
 
-    # Save to company-scoped temporary storage path
+    # Save to company-scoped temporary storage path (tracked via StorageManager as non-quota temporary)
+    from app.services.storage_manager import StorageManager
     tmp_key = f"signatures/tmp/{ctx.company_id}/{token_hash}.png"
-    storage_dir = Path(settings.STORAGE_PATH)
-    full_path = storage_dir / tmp_key
-    full_path.parent.mkdir(parents=True, exist_ok=True)
-    full_path.write_bytes(clean_bytes)
+    StorageManager.store_and_register_object(
+        db,
+        data=clean_bytes,
+        storage_key=tmp_key,
+        category="temporary",
+        ownership_scope="company",
+        company_id=ctx.company_id,
+        branch_id=ctx.branch_id,
+        entity_type="temporary_signature_upload",
+        entity_id=token_hash,
+        original_filename=file.filename or "signature.png",
+        mime_type="image/png",
+        counts_toward_quota=False,
+        actor_type="user",
+        actor_id=ctx.user_id,
+    )
 
     width_px, height_px = img.size
     aspect_ratio = Decimal(str(round(width_px / max(1, height_px), 4)))
@@ -442,9 +455,11 @@ def get_temporary_signature_image(
     if rec.expires_at < now:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Temporary signature expired")
 
-    file_path = Path(settings.STORAGE_PATH) / rec.storage_key
-    if not file_path.exists():
+    from app.services.storage_manager import StorageManager
+    sig_adp, resolved_key = StorageManager.resolve_readable_adapter(rec.storage_key, db=db)
+    if not sig_adp.exists(resolved_key):
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Signature image file not found")
+    file_path = Path(sig_adp.resolve_canonical_path(resolved_key))
 
     return FileResponse(
         path=str(file_path),
@@ -473,9 +488,11 @@ def get_signature_image(
     if not sig:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Signature not found")
 
-    file_path = Path(settings.STORAGE_PATH) / sig.storage_key
-    if not file_path.exists():
+    from app.services.storage_manager import StorageManager
+    sig_adp, resolved_key = StorageManager.resolve_readable_adapter(sig.storage_key, db=db)
+    if not sig_adp.exists(resolved_key):
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Signature image file not found")
+    file_path = Path(sig_adp.resolve_canonical_path(resolved_key))
 
     return FileResponse(
         path=str(file_path),
@@ -612,15 +629,11 @@ def get_sales_invoice_pdf(
     if not invoice.pdf_filename:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="PDF has not been generated for this invoice")
 
-    storage_adapter = get_storage_adapter()
-    try:
-        pdf_bytes = storage_adapter.read(invoice.pdf_filename)
-    except Exception:
-        # Fallback to local storage path
-        pdf_path = Path(settings.STORAGE_PATH) / invoice.pdf_filename
-        if not pdf_path.exists():
-            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Invoice PDF file missing from storage")
-        pdf_bytes = pdf_path.read_bytes()
+    from app.services.storage_manager import StorageManager
+    pdf_adp, resolved_pdf_key = StorageManager.resolve_readable_adapter(invoice.pdf_filename, db=db)
+    if not pdf_adp.exists(resolved_pdf_key):
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Invoice PDF file missing from storage")
+    pdf_bytes = pdf_adp.read(resolved_pdf_key)
 
     disp = "attachment" if download else "inline"
     clean_name = f"invoice_{invoice.invoice_number.replace('/', '_')}.pdf" if invoice.invoice_number else f"sales_invoice_{invoice.id}.pdf"

@@ -264,9 +264,11 @@ def get_invoice_pdf(
     repo = InvoiceRepository(db, auth_context)
     inv = repo.get_invoice(invoice_id)
 
-    pdf_path = Path(settings.STORAGE_PATH) / inv.pdf_filename
-    if not pdf_path.exists():
+    from app.services.storage_manager import StorageManager
+    pdf_adp, resolved_pdf_key = StorageManager.resolve_readable_adapter(inv.pdf_filename, db=db)
+    if not pdf_adp.exists(resolved_pdf_key):
         raise HTTPException(status_code=404, detail="Invoice PDF file missing from storage")
+    pdf_path = Path(pdf_adp.resolve_canonical_path(resolved_pdf_key))
 
     disp = "attachment" if download else "inline"
     clean_name = f"invoice_{inv.invoice_number.replace('/', '_')}.pdf" if inv.invoice_number else f"invoice_{inv.id}.pdf"

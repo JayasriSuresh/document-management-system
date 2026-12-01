@@ -1,6 +1,7 @@
 import { useState, useEffect, useCallback, useMemo } from 'react';
 import { api } from '../api';
 import { useAuth } from '../context/AuthContext';
+import StorageQuotaBar from './StorageQuotaBar';
 
 function formatNumber(num) {
   if (num === null || num === undefined) return '0';
@@ -660,6 +661,10 @@ export default function BranchDashboardView({
                 </button>
               </div>
             </div>
+          )}
+
+          {data?.storage_quota && (
+            <StorageQuotaBar summary={data.storage_quota} compact showBreakdown />
           )}
 
           {/* ── Key KPI Cards ────────────────────────────────────────── */}

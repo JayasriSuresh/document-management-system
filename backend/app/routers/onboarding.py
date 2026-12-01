@@ -31,10 +31,11 @@ from app.schemas import (
     CompanyOnboardingSubmit,
     GenericMessageResponse,
 )
+from app.services.storage_manager import StorageManager
 
 router = APIRouter(prefix="/api/onboarding", tags=["onboarding"])
 
-ONBOARDING_STORAGE_DIR = Path("./storage/onboarding")
+ONBOARDING_STORAGE_DIR = settings.canonical_onboarding_storage_path
 ONBOARDING_STORAGE_DIR.mkdir(parents=True, exist_ok=True)
 
 ALLOWED_DOC_TYPES = {
@@ -192,13 +193,41 @@ async def upload_onboarding_document(
             detail="File content does not match its declared type. Corrupted or invalid file signature.",
         )
 
-    # Secure storage filename
+    # Secure storage filename & centralized tracking (pre-approval onboarding scope)
     ext = os.path.splitext(file.filename or "")[1].lower() or ".bin"
     safe_filename = f"{onboarding.id}_{document_type}_{uuid.uuid4().hex[:12]}{ext}"
-    dest_path = ONBOARDING_STORAGE_DIR / safe_filename
 
-    with open(dest_path, "wb") as f:
-        f.write(contents)
+    # Detach and purge any previously uploaded file for this onboarding document_type
+    prev_meta = (onboarding.uploaded_documents or {}).get(document_type)
+    if isinstance(prev_meta, dict) and prev_meta.get("storage_key"):
+        purge_ids = StorageManager.detach_and_mark_entity_for_purge(
+            db,
+            ownership_scope="onboarding",
+            company_id=None,
+            entity_type="onboarding_document",
+            entity_id=f"{onboarding.id}:{document_type}",
+        )
+        for oid in purge_ids:
+            StorageManager.execute_storage_object_purge(db, oid, actor_type="anonymous")
+        if not purge_ids:
+            old_adp, old_k = StorageManager.resolve_readable_adapter(prev_meta["storage_key"], onboarding=True)
+            if old_adp.exists(old_k):
+                old_adp.delete(old_k)
+
+    StorageManager.store_and_register_object(
+        db,
+        data=contents,
+        storage_key=safe_filename,
+        category="onboarding_document",
+        ownership_scope="onboarding",
+        onboarding_id=onboarding.id,
+        entity_type="onboarding_document",
+        entity_id=f"{onboarding.id}:{document_type}",
+        original_filename=file.filename,
+        mime_type=content_type,
+        counts_toward_quota=False,
+        actor_type="anonymous",
+    )
 
     docs = onboarding.uploaded_documents or {}
     docs[document_type] = {
@@ -233,9 +262,28 @@ def stream_onboarding_document(token: str, document_type: str, db: Session = Dep
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Requested document not found.")
 
     doc_meta = docs[document_type]
-    file_path = ONBOARDING_STORAGE_DIR / doc_meta["storage_key"]
-    if not file_path.exists():
+    adp, resolved_k = StorageManager.resolve_readable_adapter(
+        doc_meta["storage_key"], db=db, onboarding=(onboarding.company_id is None)
+    )
+    if not adp.exists(resolved_k) and onboarding.company_id is not None:
+        # Fallback if transferred already
+        from app.models import StorageObjectReference
+        ref = (
+            db.query(StorageObjectReference)
+            .filter(
+                StorageObjectReference.company_id == onboarding.company_id,
+                StorageObjectReference.entity_type == "onboarding_document",
+                StorageObjectReference.entity_id == f"{onboarding.id}:{document_type}",
+                StorageObjectReference.lifecycle_state != "purged",
+            )
+            .first()
+        )
+        if ref and ref.storage_object:
+            adp, resolved_k = StorageManager.resolve_readable_adapter(ref.storage_object.storage_key, db=db)
+
+    if not adp.exists(resolved_k):
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="File is missing from storage.")
+    file_path = Path(adp.resolve_canonical_path(resolved_k))
 
     return FileResponse(
         path=file_path,

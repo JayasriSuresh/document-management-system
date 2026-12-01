@@ -16,6 +16,7 @@ DOCUMENT_VIEW_COMPANY = "document.view_company"
 DOCUMENT_SEARCH = "document.search"
 DOCUMENT_DOWNLOAD = "document.download"
 DOCUMENT_DELETE = "document.delete"
+DOCUMENT_PERMANENT_DELETE = "document.permanent_delete"
 DOCUMENT_REPROCESS = "document.reprocess"
 DOCUMENT_VIEW_HISTORY = "document.view_history"
 
@@ -99,6 +100,7 @@ ALL_PERMISSIONS: FrozenSet[str] = frozenset({
     DOCUMENT_SEARCH,
     DOCUMENT_DOWNLOAD,
     DOCUMENT_DELETE,
+    DOCUMENT_PERMANENT_DELETE,
     DOCUMENT_REPROCESS,
     DOCUMENT_VIEW_HISTORY,
     INVOICE_VIEW,

@@ -428,6 +428,7 @@ def get_company_dashboard(
         "invoices": invoice_summary,
         "ai_usage": ai_summary,
         "jobs": jobs_summary,
+        "storage_quota": __import__("app.services.storage_manager", fromlist=["StorageManager"]).StorageManager.get_company_storage_summary(db, auth_ctx.company_id),
     }
 
 
@@ -756,6 +757,7 @@ def get_branch_dashboard(
         "ai_usage": ai_summary,
         "jobs": jobs_summary,
         "recent_failed_jobs": failed_jobs_list,
+        "storage_quota": __import__("app.services.storage_manager", fromlist=["StorageManager"]).StorageManager.get_company_storage_summary(db, auth_ctx.company_id),
     }
 
 

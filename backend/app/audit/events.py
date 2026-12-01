@@ -32,6 +32,7 @@ class ObjectType(str, Enum):
     AI_MODEL = "ai_model"
     AI_ASSIGNMENT = "ai_assignment"
     AI_REQUEST = "ai_request"
+    STORAGE = "storage"
 
 
 # ── Audit Event Types ──────────────────────────────────────────────────────────
@@ -82,10 +83,19 @@ DOCUMENT_VIEW = "document.view"
 DOCUMENT_DOWNLOAD = "document.download"
 DOCUMENT_EDIT = "document.edit"
 DOCUMENT_DELETE = "document.delete"
+DOCUMENT_PERMANENT_DELETE = "document.permanent_delete"
 DOCUMENT_RESTORE = "document.restore"
 DOCUMENT_REPROCESS = "document.reprocess"
 DOCUMENT_EXPORT = "document.export"
 DOCUMENT_ACCESS_DENIED = "document.access_denied"
+
+# D2. Centralized Storage Operations
+STORAGE_QUOTA_UPDATE = "storage.quota.update"
+STORAGE_BACKFILL = "storage.backfill"
+STORAGE_RECONCILE = "storage.reconcile"
+STORAGE_MISSING_RESTORE = "storage.missing.restore"
+STORAGE_LEGACY_CLEANUP = "storage.legacy.cleanup"
+STORAGE_TRASH_PURGE = "storage.trash.purge"
 
 # E. AI Configuration
 AI_CONFIG_UPDATE = "ai.config.update"

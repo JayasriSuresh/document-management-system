@@ -164,9 +164,10 @@ def _render_and_save_sales_invoice_pdf(
             y1 = (float(sig.y_mm) + float(sig.height_mm)) * mm_to_pts
             rect = fitz.Rect(x0, y0, x1, y1)
 
-            sig_path = Path(settings.STORAGE_PATH) / sig.storage_key
-            if sig_path.exists():
-                sig_bytes = sig_path.read_bytes()
+            from app.services.storage_manager import StorageManager
+            sig_adp, resolved_sig_key = StorageManager.resolve_readable_adapter(sig.storage_key)
+            if sig_adp.exists(resolved_sig_key):
+                sig_bytes = sig_adp.read(resolved_sig_key)
                 page.insert_image(rect, stream=sig_bytes, keep_proportion=True)
 
         pdf_bytes = doc.tobytes(garbage=3, deflate=True)
@@ -179,19 +180,8 @@ def _render_and_save_sales_invoice_pdf(
     inv_num_safe = (invoice.invoice_number or f"INV_{invoice.id}").replace("/", "_")
     filename = f"sales_invoice_{invoice.id}_{fy_safe}_{inv_num_safe}.pdf"
 
-    storage_dir = Path(settings.STORAGE_PATH)
-    storage_dir.mkdir(parents=True, exist_ok=True)
-    pdf_path = storage_dir / filename
-    pdf_path.write_bytes(pdf_bytes)
-
-    # Sync to repo storage root as well if separate
-    try:
-        repo_storage = Path("./storage/documents")
-        if repo_storage.resolve() != storage_dir.resolve():
-            repo_storage.mkdir(parents=True, exist_ok=True)
-            (repo_storage / filename).write_bytes(pdf_bytes)
-    except Exception:
-        pass
+    from app.storage import get_storage_adapter
+    get_storage_adapter().save(filename, pdf_bytes)
 
     return filename, pdf_sha256, file_size
 
@@ -294,16 +284,11 @@ def _sync_invoice_signatures(
                     detail="Signature upload token has expired",
                 )
 
-            # Move/copy file to permanent storage key
+            # Promote temporary signature file into permanent quota-counted signature object
+            from app.services.storage_manager import StorageManager
             perm_key = f"signatures/{company_id}/{invoice.id}_{uuid.uuid4().hex}.png"
-            storage_dir = Path(settings.STORAGE_PATH)
-            src_file = storage_dir / temp_upload.storage_key
-            dest_file = storage_dir / perm_key
-            dest_file.parent.mkdir(parents=True, exist_ok=True)
-
-            if src_file.exists():
-                shutil.copy2(src_file, dest_file)
-            else:
+            tmp_adp, resolved_tmp_key = StorageManager.resolve_readable_adapter(temp_upload.storage_key, db=db)
+            if not tmp_adp.exists(resolved_tmp_key):
                 raise HTTPException(
                     status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
                     detail="Temporary signature image file missing from storage",
@@ -328,18 +313,43 @@ def _sync_invoice_signatures(
             )
             db.add(new_sig)
             db.flush()
+
+            StorageManager.promote_temporary_object_to_permanent(
+                db,
+                company_id=company_id,
+                branch_id=invoice.branch_id,
+                temp_storage_key=temp_upload.storage_key,
+                perm_storage_key=perm_key,
+                category="signature_image",
+                entity_type="sales_invoice_signature",
+                entity_id=str(new_sig.id),
+                original_filename=temp_upload.original_filename,
+                mime_type=temp_upload.mime_type,
+                is_retention_protected=False,
+                actor_id=None,
+            )
             retained_sig_ids.add(new_sig.id)
 
-    # Delete un-retained existing signatures
+    # Delete un-retained existing signatures safely via StorageManager
+    from app.services.storage_manager import StorageManager
     for s_id, s_obj in existing_sigs.items():
         if s_id not in retained_sig_ids:
-            try:
-                sig_file = Path(settings.STORAGE_PATH) / s_obj.storage_key
-                if sig_file.exists():
-                    sig_file.unlink()
-            except Exception:
-                pass
+            purge_ids = StorageManager.detach_and_mark_entity_for_purge(
+                db,
+                ownership_scope="company",
+                company_id=company_id,
+                entity_type="sales_invoice_signature",
+                entity_id=str(s_obj.id),
+            )
             db.delete(s_obj)
+            db.flush()
+            for oid in purge_ids:
+                StorageManager.execute_storage_object_purge(db, oid, actor_type="user")
+            # Legacy fallback cleanup if signature predated StorageObject registry
+            if not purge_ids:
+                sig_adp, resolved_skey = StorageManager.resolve_readable_adapter(s_obj.storage_key)
+                if sig_adp.exists(resolved_skey):
+                    sig_adp.delete(resolved_skey)
 
 
 def render_draft_sales_invoice_pdf_bytes(
@@ -431,15 +441,22 @@ def cleanup_expired_signature_uploads(db: Session) -> int:
         )
         .all()
     )
+    from app.services.storage_manager import StorageManager
     count = 0
-    storage_dir = Path(settings.STORAGE_PATH)
     for rec in expired:
-        try:
-            f = storage_dir / rec.storage_key
-            if f.exists():
-                f.unlink()
-        except Exception:
-            pass
+        purge_ids = StorageManager.detach_and_mark_entity_for_purge(
+            db,
+            ownership_scope="company",
+            company_id=rec.company_id,
+            entity_type="temporary_signature_upload",
+            entity_id=rec.upload_token_hash,
+        )
+        for oid in purge_ids:
+            StorageManager.execute_storage_object_purge(db, oid, actor_type="system")
+        if not purge_ids:
+            adp, resolved_k = StorageManager.resolve_readable_adapter(rec.storage_key)
+            if adp.exists(resolved_k):
+                adp.delete(resolved_k)
         db.delete(rec)
         count += 1
     if count > 0:
@@ -1058,6 +1075,21 @@ def approve_and_issue_sales_invoice(
     customer = sales_detail.customer
     items = sorted(invoice.items, key=lambda x: x.item_order)
 
+    # 2b. Check Storage Quota BEFORE reserving consecutive GST invoice sequence number
+    from app.services.storage_manager import StorageManager, StorageQuotaExceededError
+    if company:
+        used_b = int(company.storage_used_bytes or 0)
+        res_b = int(company.storage_reserved_bytes or 0)
+        lim_b = int(company.storage_limit_bytes or 0)
+        if (used_b + res_b) >= lim_b:
+            raise StorageQuotaExceededError(
+                company_id=company.id,
+                used_bytes=used_b,
+                reserved_bytes=res_b,
+                limit_bytes=lim_b,
+                required_bytes=1,
+            )
+
     # 3. Number Reservation (Two-phase Issuance: Phase A)
     if not invoice.invoice_number:
         inv_number, fy = reserve_invoice_number(
@@ -1095,6 +1127,47 @@ def approve_and_issue_sales_invoice(
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail=f"PDF generation failed during issuance: {str(e)}. The invoice number '{invoice.invoice_number}' is reserved and issuance can be retried.",
+        )
+
+    # Register & account generated PDF + mark PDF & attached signatures retention-protected
+    from app.storage import get_storage_adapter
+    pdf_adp = get_storage_adapter()
+    if pdf_adp.exists(pdf_filename):
+        pdf_bytes = pdf_adp.read(pdf_filename)
+        try:
+            StorageManager.store_and_register_object(
+                db,
+                data=pdf_bytes,
+                storage_key=pdf_filename,
+                category="sales_invoice_pdf",
+                ownership_scope="company",
+                company_id=invoice.company_id,
+                branch_id=invoice.branch_id,
+                entity_type="invoice",
+                entity_id=str(invoice.id),
+                original_filename=pdf_filename,
+                mime_type="application/pdf",
+                counts_toward_quota=True,
+                is_retention_protected=True,
+                retention_reason="approved_sales_invoice",
+                actor_type="user",
+                actor_id=ctx.user_id,
+                adapter=pdf_adp,
+            )
+        except StorageQuotaExceededError:
+            pdf_adp.delete(pdf_filename)
+            sales_detail.issuance_attempt_count = (sales_detail.issuance_attempt_count or 0) + 1
+            sales_detail.issuance_error_details = "Company storage quota exceeded during PDF registration."
+            db.commit()
+            raise
+
+    for sig in getattr(invoice, "signatures", []):
+        StorageManager.mark_entity_retention_protected(
+            db,
+            company_id=invoice.company_id,
+            entity_type="sales_invoice_signature",
+            entity_id=str(sig.id),
+            reason="approved_invoice_signature",
         )
 
     # 5. Store PDF metadata during pending_issuance before approval

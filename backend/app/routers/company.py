@@ -64,6 +64,7 @@ from app.auth.permissions import (
 from app.config import settings
 from app.context import AuthContext, require_company, get_auth_context
 from app.storage import get_storage_adapter
+from app.services.storage_manager import StorageManager
 from app.database import get_db
 from app.models import (
     AccountStatus,
@@ -239,16 +240,12 @@ def get_company_dashboard(
 
     total_docs = (
         db.query(func.count(Document.id))
-        .filter(Document.company_id == company.id, Document.deleted_at.is_(None))
+        .filter(Document.company_id == company.id, Document.deleted_at.is_(None), Document.purged_at.is_(None))
         .scalar()
         or 0
     )
-    storage_used = (
-        db.query(func.coalesce(func.sum(Document.file_size), 0))
-        .filter(Document.company_id == company.id, Document.deleted_at.is_(None))
-        .scalar()
-        or 0
-    )
+    storage_summary = StorageManager.get_company_storage_summary(db, company.id)
+    storage_used = storage_summary["used_bytes"]
 
     start_of_month = datetime.utcnow().replace(day=1, hour=0, minute=0, second=0, microsecond=0)
     rate = get_usd_to_inr_rate(db)
@@ -335,9 +332,9 @@ def get_company_dashboard(
     users_used = total_users
     users_remaining = max(0, (company.max_users or 0) - total_users)
 
-    storage_limit_b = company.storage_limit_bytes or 0
-    storage_used_b = int(storage_used)
-    storage_usage_pct = round((storage_used_b / storage_limit_b * 100), 1) if storage_limit_b > 0 else 0.0
+    storage_limit_b = storage_summary["limit_bytes"]
+    storage_used_b = storage_summary["used_bytes"]
+    storage_usage_pct = storage_summary["usage_pct"]
 
     return {
         "company": {
@@ -379,7 +376,14 @@ def get_company_dashboard(
             "users_remaining": users_remaining,
             "storage_limit_bytes": storage_limit_b,
             "storage_used_bytes": storage_used_b,
+            "storage_reserved_bytes": storage_summary["reserved_bytes"],
+            "storage_remaining_bytes": storage_summary["remaining_bytes"],
             "storage_usage_pct": storage_usage_pct,
+            "is_over_quota": storage_summary["is_over_quota"],
+            "storage_breakdown": storage_summary["category_breakdown"],
+            "storage_physical_bytes": storage_summary["physical_bytes"],
+            "soft_deleted_bytes": storage_summary["soft_deleted_bytes"],
+            "protected_bytes": storage_summary["protected_bytes"],
             # Dual Currency Metrics: USD for Provider Reconciliation, INR for Local Dashboard
             "monthly_ai_budget_cents": ai_budget_cents,
             "monthly_ai_budget_usd": monthly_ai_budget_usd,
@@ -424,16 +428,12 @@ def get_company_profile(
     )
     doc_count = (
         db.query(func.count(Document.id))
-        .filter(Document.company_id == company.id, Document.deleted_at.is_(None))
+        .filter(Document.company_id == company.id, Document.deleted_at.is_(None), Document.purged_at.is_(None))
         .scalar()
         or 0
     )
-    storage_used = (
-        db.query(func.coalesce(func.sum(Document.file_size), 0))
-        .filter(Document.company_id == company.id, Document.deleted_at.is_(None))
-        .scalar()
-        or 0
-    )
+    storage_summary = StorageManager.get_company_storage_summary(db, company.id)
+    storage_used = storage_summary["used_bytes"]
 
     # Check if any profile fields can be synced from linked CompanyOnboarding or company.limits
     onboarding = (
@@ -662,8 +662,42 @@ async def upload_company_logo(
 
     ext = allowed_types[content_type]
     storage_key = f"company_logos/{company.id}_logo{ext}"
+
+    # Remove other prior logo extension files cleanly before replacing
+    prior_purge_ids = StorageManager.detach_and_mark_entity_for_purge(
+        db,
+        ownership_scope="company",
+        company_id=company.id,
+        entity_type="company_logo",
+        entity_id=str(company.id),
+    )
+
+    StorageManager.store_and_register_object(
+        db,
+        data=contents,
+        storage_key=storage_key,
+        category="company_logo",
+        ownership_scope="company",
+        company_id=company.id,
+        entity_type="company_logo",
+        entity_id=str(company.id),
+        original_filename=file.filename or f"logo{ext}",
+        mime_type=content_type,
+        counts_toward_quota=True,
+        actor_type="user",
+        actor_id=auth_ctx.user_id,
+    )
+
+    for oid in prior_purge_ids:
+        # Purge prior distinct logo extensions (if same storage_key was overwritten, it won't be pending_delete)
+        StorageManager.execute_storage_object_purge(db, oid, actor_type="user", actor_id=auth_ctx.user_id)
+
     storage = get_storage_adapter()
-    storage.save(storage_key, contents)
+    for other_ext in [".png", ".jpg", ".jpeg", ".webp", ".svg"]:
+        if other_ext != ext:
+            ok_key = f"company_logos/{company.id}_logo{other_ext}"
+            if storage.exists(ok_key):
+                storage.delete(ok_key)
 
     logo_url = f"/api/company/{company.id}/logo?v={int(datetime.utcnow().timestamp())}"
     company.logo_url = logo_url
@@ -699,8 +733,19 @@ def delete_company_logo(
     if not company:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Company not found.")
 
+    purge_ids = StorageManager.detach_and_mark_entity_for_purge(
+        db,
+        ownership_scope="company",
+        company_id=company.id,
+        entity_type="company_logo",
+        entity_id=str(company.id),
+    )
+    db.commit()
+    for oid in purge_ids:
+        StorageManager.execute_storage_object_purge(db, oid, actor_type="user", actor_id=auth_ctx.user_id)
+
     storage = get_storage_adapter()
-    for ext in [".png", ".jpg", ".webp", ".svg"]:
+    for ext in [".png", ".jpg", ".jpeg", ".webp", ".svg"]:
         k = f"company_logos/{company.id}_logo{ext}"
         if storage.exists(k):
             try:
@@ -741,17 +786,18 @@ def get_company_logo_by_id(
     db: Session = Depends(get_db),
 ):
     """Serve company logo for rendering in UI headers and sidebars."""
-    storage = get_storage_adapter()
     mime_map = {
         ".png": "image/png",
         ".jpg": "image/jpeg",
+        ".jpeg": "image/jpeg",
         ".webp": "image/webp",
         ".svg": "image/svg+xml",
     }
     for ext, mime in mime_map.items():
         k = f"company_logos/{company_id}_logo{ext}"
-        if storage.exists(k):
-            stream = storage.open_stream(k)
+        adp, rk = StorageManager.resolve_readable_adapter(k, db=db)
+        if adp.exists(rk):
+            stream = adp.open_stream(rk)
             return StreamingResponse(
                 stream,
                 media_type=mime,
@@ -2186,3 +2232,60 @@ def get_company_audit_logs(
         total_count=total,
         total_pages=pages,
     )
+
+
+# ── 10. COMPANY STORAGE QUOTA & ACCOUNTING ENDPOINTS ──────────────────────────
+
+@router.get("/storage")
+@requires(DOCUMENT_VIEW_OWN)
+def get_company_storage_summary_endpoint(
+    auth_ctx: AuthContext = Depends(require_permission(DOCUMENT_VIEW_OWN)),
+    db: Session = Depends(get_db),
+):
+    """
+    Returns live authoritative storage quota usage, reserved bytes, remaining capacity,
+    over-quota state, and category breakdown for the user's company.
+    """
+    auth_ctx.assert_active_company()
+    return StorageManager.get_company_storage_summary(db, auth_ctx.company_id)
+
+
+@router.get("/storage/ledger")
+@requires(COMPANY_VIEW)
+def get_company_storage_ledger(
+    page: int = Query(1, ge=1),
+    page_size: int = Query(50, ge=1, le=200),
+    auth_ctx: AuthContext = Depends(require_permission(COMPANY_VIEW)),
+    db: Session = Depends(get_db),
+):
+    """Returns paginated storage quota accounting ledger entries for this company."""
+    auth_ctx.assert_active_company()
+    from app.models import StorageLedger
+
+    q = db.query(StorageLedger).filter(StorageLedger.company_id == auth_ctx.company_id)
+    total = q.count()
+    items = (
+        q.order_by(StorageLedger.id.desc())
+        .offset((page - 1) * page_size)
+        .limit(page_size)
+        .all()
+    )
+    return {
+        "total": total,
+        "page": page,
+        "page_size": page_size,
+        "items": [
+            {
+                "id": it.id,
+                "event_type": it.event_type,
+                "delta_bytes": it.delta_bytes,
+                "balance_after_bytes": it.balance_after_bytes,
+                "storage_object_id": it.storage_object_id,
+                "actor_type": it.actor_type,
+                "actor_id": it.actor_id,
+                "description": it.description,
+                "created_at": it.created_at.isoformat() if it.created_at else None,
+            }
+            for it in items
+        ],
+    }

@@ -105,7 +105,12 @@ class DocumentWorker:
         db.commit()
 
         storage = get_storage_adapter()
-        if not storage.exists(doc.storage_key):
+        resolved_key = doc.storage_key
+        if not storage.exists(resolved_key):
+            from app.services.storage_manager import StorageManager
+            storage, resolved_key = StorageManager.resolve_document_adapter(db, doc)
+
+        if not storage.exists(resolved_key):
             err_msg = f"Original file '{doc.storage_key}' not found in storage."
             logger.error(f"Job #{job.id} error: {err_msg}")
             doc.ocr_status = OcrStatus.FAILED
@@ -163,7 +168,11 @@ class DocumentWorker:
     def _execute_pipeline(self, db: Session, doc: Document, company: Optional[Company], job: Optional[ProcessingJob] = None):
         """Run multi-provider AI document extraction pipeline."""
         storage = get_storage_adapter()
-        file_bytes = storage.read(doc.storage_key)
+        resolved_key = doc.storage_key
+        if not storage.exists(resolved_key):
+            from app.services.storage_manager import StorageManager
+            storage, resolved_key = StorageManager.resolve_document_adapter(db, doc)
+        file_bytes = storage.read(resolved_key)
 
         target_bytes = file_bytes
         target_mime = doc.mime_type or "image/jpeg"
@@ -277,21 +286,36 @@ class DocumentWorker:
         interval = poll_interval or settings.QUEUE_POLL_INTERVAL_SECONDS
         logger.info(f"DMS Worker '{self.worker_id}' started. Polling every {interval}s...")
 
-        last_cleanup = 0.0
+        last_hourly_cleanup = 0.0
+        last_fast_maintenance = 0.0
         while self.running:
             db = SessionLocal()
             try:
-                # Periodic cleanup of expired temporary signature uploads
                 now = time.time()
-                if now - last_cleanup > 3600:
+                # Frequent storage recovery tasks (expired upload reservations + failed purge retries)
+                if now - last_fast_maintenance > 60:
+                    try:
+                        from app.services.storage_manager import StorageManager
+                        StorageManager.expire_stale_reservations(db)
+                        StorageManager.retry_failed_deletions(db)
+                        last_fast_maintenance = now
+                    except Exception as err:
+                        logger.warning(f"Error during fast storage maintenance: {err}")
+
+                # Hourly cleanup (expired temporary signatures + expired 30-day Trash purge)
+                if now - last_hourly_cleanup > 3600:
                     try:
                         from app.services.invoice_issuance import cleanup_expired_signature_uploads
+                        from app.services.storage_manager import StorageManager
                         cleaned = cleanup_expired_signature_uploads(db)
                         if cleaned > 0:
                             logger.info(f"Cleaned up {cleaned} expired temporary signature uploads")
-                        last_cleanup = now
+                        purged_trash = StorageManager.purge_expired_trash(db)
+                        if purged_trash > 0:
+                            logger.info(f"Auto-purged {purged_trash} expired Trash documents")
+                        last_hourly_cleanup = now
                     except Exception as err:
-                        logger.warning(f"Error during signature cleanup: {err}")
+                        logger.warning(f"Error during hourly storage cleanup: {err}")
 
                 job = JobQueueService.claim_next_job(db, self.worker_id)
                 if job:

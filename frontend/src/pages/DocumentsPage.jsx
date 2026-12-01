@@ -4,6 +4,7 @@ import { api } from '../api';
 import { useAuth } from '../context/AuthContext';
 import ConfirmModal from '../components/ConfirmModal';
 import BranchDashboardView from '../components/BranchDashboardView';
+import StorageQuotaBar from '../components/StorageQuotaBar';
 
 const STATUS_COLORS = {
   UPLOADED:   'status-uploaded',
@@ -215,6 +216,17 @@ export default function DocumentsPage({ isArchiveView = false }) {
   const [error, setError] = useState('');
   const [restoreDocTarget, setRestoreDocTarget] = useState(null);
   const [restoring, setRestoring] = useState(false);
+  const [permDeleteTarget, setPermDeleteTarget] = useState(null);
+  const [permDeleting, setPermDeleting] = useState(false);
+  const [storageSummary, setStorageSummary] = useState(null);
+
+  const loadStorageQuota = useCallback(() => {
+    api.getCompanyStorage().then(setStorageSummary).catch(() => {});
+  }, []);
+
+  useEffect(() => {
+    loadStorageQuota();
+  }, [loadStorageQuota]);
 
   // Load branches for filter if admin
   useEffect(() => {
@@ -318,6 +330,7 @@ export default function DocumentsPage({ isArchiveView = false }) {
       await api.restoreDocument(restoreDocTarget.id);
       setRestoreDocTarget(null);
       fetchDocs();
+      loadStorageQuota();
     } catch (err) {
       setError(err.message || 'Failed to restore document.');
       setRestoreDocTarget(null);
@@ -325,6 +338,25 @@ export default function DocumentsPage({ isArchiveView = false }) {
       setRestoring(false);
     }
   };
+
+  const handlePermanentDelete = async () => {
+    if (!permDeleteTarget) return;
+    setPermDeleting(true);
+    setError('');
+    try {
+      await api.permanentlyDeleteDocument(permDeleteTarget.id);
+      setPermDeleteTarget(null);
+      fetchDocs();
+      loadStorageQuota();
+    } catch (err) {
+      setError(err.message || 'Failed to permanently delete document.');
+      setPermDeleteTarget(null);
+    } finally {
+      setPermDeleting(false);
+    }
+  };
+
+  const canPermanentDelete = hasPermission('document.permanent_delete');
 
   const activeFilterCount = Object.entries(activeFilters).filter(([_, v]) => Boolean(v)).length;
   const canViewBranchDashboard = hasPermission('branch.view') || user?.role === 'ADMIN' || user?.role === 'GLOBAL_ADMIN';
@@ -359,6 +391,8 @@ export default function DocumentsPage({ isArchiveView = false }) {
           </button>
         )}
       </div>
+
+      {viewTab !== 'dashboard' && <StorageQuotaBar summary={storageSummary} compact />}
 
       {/* Tabs: Active vs Trash vs Branch Dashboard */}
       <div style={{ display: 'flex', gap: 6, borderBottom: '1px solid #e2e8f0', marginBottom: 12 }}>
@@ -854,8 +888,8 @@ export default function DocumentsPage({ isArchiveView = false }) {
                   <th style={{ width: '14%', padding: '8px 10px', fontSize: '10.5px', textTransform: 'uppercase', letterSpacing: '0.4px', color: '#64748b' }}>Uploaded By</th>
                   <th style={{ width: '8%', padding: '8px 10px', fontSize: '10.5px', textTransform: 'uppercase', letterSpacing: '0.4px', color: '#64748b' }}>Size</th>
                   <th style={{ width: '12%', padding: '8px 10px', fontSize: '10.5px', textTransform: 'uppercase', letterSpacing: '0.4px', color: '#64748b' }}>Status</th>
-                  <th style={{ width: '12%', whiteSpace: 'nowrap', padding: '8px 10px', fontSize: '10.5px', textTransform: 'uppercase', letterSpacing: '0.4px', color: '#64748b' }}>{viewTab === 'trash' ? 'Deleted At' : 'Date'}</th>
-                  <th style={{ width: viewTab === 'trash' ? 85 : 55, textAlign: 'center', padding: '8px 10px', fontSize: '10.5px', textTransform: 'uppercase', letterSpacing: '0.4px', color: '#64748b' }}>Action</th>
+                  <th style={{ width: '12%', whiteSpace: 'nowrap', padding: '8px 10px', fontSize: '10.5px', textTransform: 'uppercase', letterSpacing: '0.4px', color: '#64748b' }}>{viewTab === 'trash' ? 'Deleted / Purge' : 'Date'}</th>
+                  <th style={{ width: viewTab === 'trash' ? 185 : 55, textAlign: 'center', padding: '8px 10px', fontSize: '10.5px', textTransform: 'uppercase', letterSpacing: '0.4px', color: '#64748b' }}>Action</th>
                 </tr>
               </thead>
               <tbody>
@@ -1016,20 +1050,55 @@ export default function DocumentsPage({ isArchiveView = false }) {
                         </span>
                       </td>
                       <td style={{ verticalAlign: 'middle', padding: '7px 10px', fontSize: '12px', color: '#475569', whiteSpace: 'nowrap' }}>
-                        {formatDate(viewTab === 'trash' ? doc.deleted_at : (doc.invoice_date || doc.created_at))}
+                        <div>{formatDate(viewTab === 'trash' ? doc.deleted_at : (doc.invoice_date || doc.created_at))}</div>
+                        {viewTab === 'trash' && doc.scheduled_purge_at && (
+                          <div style={{ fontSize: '10.5px', color: '#b45309', marginTop: 2 }}>
+                            Purges {formatDate(doc.scheduled_purge_at)}
+                          </div>
+                        )}
+                        {viewTab === 'trash' && doc.permanent_delete_status === 'delete_failed' && (
+                          <div style={{ fontSize: '10.5px', color: '#dc2626', fontWeight: 600, marginTop: 2 }}>
+                            Purge Retry Pending
+                          </div>
+                        )}
                       </td>
                       <td style={{ verticalAlign: 'middle', padding: '7px 10px', textAlign: 'center' }}>
                         {viewTab === 'trash' ? (
-                          <button
-                            className="btn btn-secondary btn-sm"
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              setRestoreDocTarget(doc);
-                            }}
-                            style={{ display: 'inline-flex', alignItems: 'center', gap: 4, fontSize: '11px', padding: '3px 8px' }}
-                          >
-                            <IconRestore /> Restore
-                          </button>
+                          <div style={{ display: 'inline-flex', alignItems: 'center', gap: 6, flexWrap: 'wrap', justifyContent: 'center' }}>
+                            <button
+                              className="btn btn-secondary btn-sm"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                setRestoreDocTarget(doc);
+                              }}
+                              style={{ display: 'inline-flex', alignItems: 'center', gap: 4, fontSize: '11px', padding: '3px 8px' }}
+                              title="Restore document (allowed even if company is over quota)"
+                            >
+                              <IconRestore /> Restore
+                            </button>
+                            {canPermanentDelete && (
+                              <button
+                                className="btn btn-sm"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  setPermDeleteTarget(doc);
+                                }}
+                                style={{
+                                  display: 'inline-flex',
+                                  alignItems: 'center',
+                                  gap: 4,
+                                  fontSize: '11px',
+                                  padding: '3px 8px',
+                                  backgroundColor: '#fee2e2',
+                                  color: '#b91c1c',
+                                  border: '1px solid #fecaca',
+                                }}
+                                title="Permanently delete file and release unshared storage quota"
+                              >
+                                Delete Forever
+                              </button>
+                            )}
+                          </div>
                         ) : (
                           <span
                             style={{
@@ -1104,6 +1173,19 @@ export default function DocumentsPage({ isArchiveView = false }) {
           confirmVariant="primary"
           onConfirm={handleRestore}
           onCancel={() => setRestoreDocTarget(null)}
+        />
+      )}
+
+      {/* Permanent Delete Confirmation Modal */}
+      {permDeleteTarget && (
+        <ConfirmModal
+          isOpen={!!permDeleteTarget}
+          title="Permanently Delete Document"
+          message={`Permanently delete "${permDeleteTarget.original_filename}" (${formatBytes(permDeleteTarget.file_size)})? This removes the physical file, cached thumbnails, and derived copies and frees unshared company storage quota. This cannot be undone.`}
+          confirmLabel={permDeleting ? "Deleting Forever..." : "Delete Forever"}
+          confirmVariant="danger"
+          onConfirm={handlePermanentDelete}
+          onCancel={() => setPermDeleteTarget(null)}
         />
       )}
     </div>

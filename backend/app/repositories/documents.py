@@ -105,9 +105,12 @@ class DocumentRepository(BaseTenantRepository[Document]):
         from app.storage import get_storage_adapter
         from app.auth.document_access_policy import DocumentAccessPolicy
         from app.auth.permissions import DOCUMENT_DELETE
+        from app.services.storage_manager import StorageManager
 
-        # Fetch soft-deleted record
+        # Fetch soft-deleted record (verify not purged)
         doc = self.get_by_id_or_404(doc_id, include_deleted=True)
+        if getattr(doc, "purged_at", None) is not None:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Document not found")
         if doc.deleted_at is None:
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
@@ -117,9 +120,9 @@ class DocumentRepository(BaseTenantRepository[Document]):
         # Enforce authorization using same permission governing deletion
         DocumentAccessPolicy.verify_document_access(self.auth_context, DOCUMENT_DELETE, doc, allow_deleted=True)
 
-        # 1. Verify physical file exists in storage
-        storage = get_storage_adapter()
-        if not storage.exists(doc.storage_key):
+        # 1. Verify physical file exists in storage (supporting shared refs & legacy roots)
+        storage, resolved_key = StorageManager.resolve_document_adapter(self.db, doc)
+        if not storage.exists(resolved_key):
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
                 detail="Original file is missing from storage and cannot be restored.",
@@ -133,6 +136,7 @@ class DocumentRepository(BaseTenantRepository[Document]):
                     Document.company_id == doc.company_id,
                     Document.sha256 == doc.sha256,
                     Document.deleted_at.is_(None),
+                    Document.purged_at.is_(None),
                     Document.id != doc.id,
                 )
                 .first()
@@ -143,9 +147,8 @@ class DocumentRepository(BaseTenantRepository[Document]):
                     detail="Cannot restore document: an active document with identical content (SHA-256) already exists in this company.",
                 )
 
-        # 3. Restore
-        doc.deleted_at = None
-        doc.deleted_by = None
+        # 3. Restore (explicitly permitted even when company is over quota)
+        StorageManager.restore_document_objects(self.db, document=doc)
         doc.restored_at = datetime.utcnow()
         doc.restored_by = self.auth_context.user_id
 
@@ -239,8 +242,9 @@ class DocumentRepository(BaseTenantRepository[Document]):
         doc = self.get_by_id_or_404(doc_id)
         DocumentAccessPolicy.verify_document_access(self.auth_context, DOCUMENT_DELETE, doc)
 
-        doc.deleted_at = datetime.utcnow()
+        from app.services.storage_manager import StorageManager
         doc.deleted_by = self.auth_context.user_id
+        StorageManager.soft_delete_document_objects(self.db, document=doc)
         if commit:
             self.db.commit()
         else:

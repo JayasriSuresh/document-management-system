@@ -332,6 +332,10 @@ class DocumentOut(BaseModel):
     deleted_at: Optional[datetime] = None
     restored_at: Optional[datetime] = None
     restored_by: Optional[int] = None
+    scheduled_purge_at: Optional[datetime] = None
+    permanent_delete_status: Optional[str] = None
+    permanent_delete_error: Optional[str] = None
+    purged_at: Optional[datetime] = None
 
     # Module 12 Search Fields
     invoice_number: Optional[str] = None
@@ -374,6 +378,10 @@ class DocumentListItem(BaseModel):
     deleted_at: Optional[datetime] = None
     restored_at: Optional[datetime] = None
     restored_by: Optional[int] = None
+    scheduled_purge_at: Optional[datetime] = None
+    permanent_delete_status: Optional[str] = None
+    permanent_delete_error: Optional[str] = None
+    purged_at: Optional[datetime] = None
 
     # Module 12 Search Fields
     invoice_number: Optional[str] = None

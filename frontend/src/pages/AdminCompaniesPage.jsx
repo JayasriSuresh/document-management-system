@@ -210,7 +210,11 @@ export default function AdminCompaniesPage() {
     default_max_users: 20,
     default_storage_limit_gb: 5,
     default_monthly_ai_budget_dollars: 25,
+    trash_retention_days: 30,
   });
+  const [storageOverview, setStorageOverview] = useState(null);
+  const [reconItems, setReconItems] = useState([]);
+  const [storageOpLoading, setStorageOpLoading] = useState(false);
   const [settingsLoading, setSettingsLoading] = useState(false);
   const [settingsSaving, setSettingsSaving] = useState(false);
   const [applyToExisting, setApplyToExisting] = useState(false);
@@ -233,6 +237,7 @@ export default function AdminCompaniesPage() {
           default_max_users: res.system_defaults.default_max_users || 20,
           default_storage_limit_gb: Math.round((res.system_defaults.default_storage_limit_bytes || 5368709120) / (1024 * 1024 * 1024)),
           default_monthly_ai_budget_dollars: Math.round((res.system_defaults.default_monthly_ai_budget_cents || 2500) / 100),
+          trash_retention_days: res.system_defaults.trash_retention_days || 30,
         });
       }
       if (res.mfa_policy) {
@@ -257,6 +262,7 @@ export default function AdminCompaniesPage() {
           default_max_users: parseInt(settingsDefaults.default_max_users, 10),
           default_storage_limit_bytes: parseInt(settingsDefaults.default_storage_limit_gb, 10) * 1024 * 1024 * 1024,
           default_monthly_ai_budget_cents: parseInt(settingsDefaults.default_monthly_ai_budget_dollars, 10) * 100,
+          trash_retention_days: parseInt(settingsDefaults.trash_retention_days || 30, 10),
         },
         apply_to_existing_companies: applyToExisting,
       };
@@ -302,8 +308,36 @@ export default function AdminCompaniesPage() {
     } else if (activeTab === 'settings' || activeTab === 'security') {
       loadPlatformSecurity();
       loadSystemSettings();
+      loadStorageGovernance();
     }
   }, [activeTab, auditPage, auditActionFilter, auditCompanyFilter]);
+
+  const loadStorageGovernance = async () => {
+    try {
+      const [overview, items] = await Promise.all([
+        api.getAdminStorageOverview(),
+        api.listReconciliationItems({ statusFilter: 'open' }),
+      ]);
+      setStorageOverview(overview);
+      setReconItems(Array.isArray(items) ? items : []);
+    } catch (err) {
+      console.error('Failed to load storage overview:', err);
+    }
+  };
+
+  const handleStorageOp = async (fn, successMsg) => {
+    setStorageOpLoading(true);
+    try {
+      await fn();
+      showToast(successMsg);
+      await loadStorageGovernance();
+      fetchCompanies();
+    } catch (err) {
+      showToast(err.message || 'Storage operation failed', 'error');
+    } finally {
+      setStorageOpLoading(false);
+    }
+  };
 
   // Platform Security & 2FA State (Module 6)
   const [platformPolicy, setPlatformPolicy] = useState({
@@ -1693,7 +1727,12 @@ export default function AdminCompaniesPage() {
                               <span style={{ color: '#64748b' }}>Users: <strong style={{ color: '#0f172a', fontWeight: 600 }}>{c.user_count}/{c.max_users ?? 20}</strong></span>
                             </div>
                             <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
-                              <span style={{ color: '#64748b' }}>Storage: <strong style={{ color: '#0f172a', fontWeight: 600 }}>{formatBytes(c.storage_used_bytes || 0)} / {formatBytes(c.storage_limit_bytes || 5368709120)}</strong></span>
+                              <span style={{ color: '#64748b' }}>
+                                Storage: <strong style={{ color: c.is_over_quota ? '#b91c1c' : '#0f172a', fontWeight: 600 }}>{formatBytes(c.storage_used_bytes || 0)} / {formatBytes(c.storage_limit_bytes || 5368709120)}</strong>
+                                {c.is_over_quota && (
+                                  <span style={{ marginLeft: 5, fontSize: '9.5px', fontWeight: 700, padding: '1px 5px', borderRadius: 4, backgroundColor: '#fee2e2', color: '#991b1b' }}>OVER</span>
+                                )}
+                              </span>
                               <span style={{ color: '#cbd5e1' }}>•</span>
                               <span style={{ color: '#64748b' }}>
                                 AI: <strong style={{ color: '#0f172a', fontWeight: 600 }}>₹{Number(c.ai_spent_inr !== undefined ? c.ai_spent_inr : (((c.ai_spent_cents || 0) / 100) * 85)).toFixed(2)} / ₹{Number(c.monthly_ai_budget_inr || (((c.monthly_ai_budget_cents || 2500) / 100) * 85)).toFixed(2)}</strong>
@@ -2072,6 +2111,20 @@ export default function AdminCompaniesPage() {
                       ~₹{(Number(settingsDefaults.default_monthly_ai_budget_dollars || 0) * 85).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} at ₹85/USD
                     </span>
                   </div>
+                  <div>
+                    <label style={{ display: 'block', fontSize: '12.5px', fontWeight: 600, color: '#334155', marginBottom: '6px' }}>
+                      Trash Retention (Days)
+                    </label>
+                    <input
+                      type="number"
+                      min="1"
+                      max="3650"
+                      required
+                      value={settingsDefaults.trash_retention_days}
+                      onChange={(e) => setSettingsDefaults({ ...settingsDefaults, trash_retention_days: e.target.value })}
+                      style={{ width: '100%', padding: '9px 12px', borderRadius: '6px', border: '1px solid #cbd5e1', fontSize: '13px', boxSizing: 'border-box' }}
+                    />
+                  </div>
                 </div>
 
                 <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginTop: '8px' }}>
@@ -2103,6 +2156,135 @@ export default function AdminCompaniesPage() {
                   </button>
                 </div>
               </form>
+            </div>
+
+            {/* CARD A2: CENTRALIZED STORAGE GOVERNANCE & RECONCILIATION */}
+            <div style={{
+              backgroundColor: '#ffffff',
+              borderRadius: '12px',
+              border: '1px solid #e2e8f0',
+              boxShadow: '0 1px 3px rgba(0,0,0,0.03)',
+              overflow: 'hidden',
+            }}>
+              <div style={{ padding: '20px 24px', borderBottom: '1px solid #f1f5f9', display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 12 }}>
+                <div>
+                  <h3 style={{ margin: '0 0 2px 0', fontSize: '16px', fontWeight: 700, color: '#0f172a' }}>
+                    Centralized Storage Governance &amp; Reconciliation
+                  </h3>
+                  <p style={{ margin: 0, fontSize: '12.5px', color: '#64748b' }}>
+                    Compare tenant quota accounting vs physical disk replicas, purge expired Trash, and resolve missing/legacy files.
+                  </p>
+                </div>
+                {storageOverview && (
+                  <span style={{ fontSize: '11px', fontWeight: 700, padding: '3px 10px', borderRadius: 12, backgroundColor: storageOverview.architecture_mode === 'active' ? '#dcfce7' : '#fef3c7', color: storageOverview.architecture_mode === 'active' ? '#166534' : '#92400e', textTransform: 'uppercase' }}>
+                    Mode: {storageOverview.architecture_mode}
+                  </span>
+                )}
+              </div>
+
+              <div style={{ padding: '20px 24px' }}>
+                {storageOverview && (
+                  <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(170px, 1fr))', gap: '12px', marginBottom: '16px' }}>
+                    <div style={{ padding: '12px', borderRadius: 8, backgroundColor: '#f8fafc', border: '1px solid #e2e8f0' }}>
+                      <div style={{ fontSize: 11, fontWeight: 600, color: '#64748b', textTransform: 'uppercase' }}>Company Quota Used</div>
+                      <div style={{ fontSize: 18, fontWeight: 700, color: '#0f172a', marginTop: 4 }}>{formatBytes(storageOverview.total_quota_used_bytes)}</div>
+                    </div>
+                    <div style={{ padding: '12px', borderRadius: 8, backgroundColor: '#f8fafc', border: '1px solid #e2e8f0' }}>
+                      <div style={{ fontSize: 11, fontWeight: 600, color: '#64748b', textTransform: 'uppercase' }}>Physical Footprint</div>
+                      <div style={{ fontSize: 18, fontWeight: 700, color: '#0f172a', marginTop: 4 }}>{formatBytes(storageOverview.total_company_physical_bytes)}</div>
+                    </div>
+                    <div style={{ padding: '12px', borderRadius: 8, backgroundColor: '#f8fafc', border: '1px solid #e2e8f0' }}>
+                      <div style={{ fontSize: 11, fontWeight: 600, color: '#64748b', textTransform: 'uppercase' }}>Missing Files</div>
+                      <div style={{ fontSize: 18, fontWeight: 700, color: storageOverview.open_missing_files_count > 0 ? '#dc2626' : '#0f172a', marginTop: 4 }}>{storageOverview.open_missing_files_count}</div>
+                    </div>
+                    <div style={{ padding: '12px', borderRadius: 8, backgroundColor: '#f8fafc', border: '1px solid #e2e8f0' }}>
+                      <div style={{ fontSize: 11, fontWeight: 600, color: '#64748b', textTransform: 'uppercase' }}>Legacy Mirrors</div>
+                      <div style={{ fontSize: 18, fontWeight: 700, color: storageOverview.open_legacy_duplicates_count > 0 ? '#d97706' : '#0f172a', marginTop: 4 }}>{storageOverview.open_legacy_duplicates_count}</div>
+                    </div>
+                  </div>
+                )}
+
+                <div style={{ display: 'flex', flexWrap: 'wrap', gap: 10, marginBottom: reconItems.length > 0 ? 18 : 0 }}>
+                  <button
+                    type="button"
+                    disabled={storageOpLoading}
+                    onClick={() => handleStorageOp(() => api.triggerStorageBackfill(null, true), 'Storage backfill completed cleanly.')}
+                    style={{ padding: '8px 14px', borderRadius: 7, border: '1px solid #cbd5e1', backgroundColor: '#fff', fontSize: 12.5, fontWeight: 600, cursor: 'pointer' }}
+                  >
+                    Run Backfill &amp; Activate
+                  </button>
+                  <button
+                    type="button"
+                    disabled={storageOpLoading}
+                    onClick={() => handleStorageOp(() => api.triggerStorageReconcile(null), 'Storage reconciliation completed.')}
+                    style={{ padding: '8px 14px', borderRadius: 7, border: '1px solid #cbd5e1', backgroundColor: '#fff', fontSize: 12.5, fontWeight: 600, cursor: 'pointer' }}
+                  >
+                    Reconcile Counters &amp; Disk
+                  </button>
+                  <button
+                    type="button"
+                    disabled={storageOpLoading}
+                    onClick={() => handleStorageOp(() => api.cleanupLegacyReplicas(null), 'Verified redundant legacy replicas cleaned up.')}
+                    style={{ padding: '8px 14px', borderRadius: 7, border: '1px solid #fde68a', backgroundColor: '#fffbeb', color: '#92400e', fontSize: 12.5, fontWeight: 600, cursor: 'pointer' }}
+                  >
+                    Cleanup Verified Legacy Mirrors
+                  </button>
+                  <button
+                    type="button"
+                    disabled={storageOpLoading}
+                    onClick={() => handleStorageOp(() => api.purgeExpiredTrash(), 'Expired Trash documents purged.')}
+                    style={{ padding: '8px 14px', borderRadius: 7, border: '1px solid #fecaca', backgroundColor: '#fef2f2', color: '#991b1b', fontSize: 12.5, fontWeight: 600, cursor: 'pointer' }}
+                  >
+                    Purge Expired Trash Now
+                  </button>
+                </div>
+
+                {reconItems.length > 0 && (
+                  <div style={{ overflowX: 'auto', border: '1px solid #e2e8f0', borderRadius: 8 }}>
+                    <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: 12 }}>
+                      <thead>
+                        <tr style={{ backgroundColor: '#f8fafc', borderBottom: '1px solid #e2e8f0', textAlign: 'left' }}>
+                          <th style={{ padding: '8px 10px' }}>Type</th>
+                          <th style={{ padding: '8px 10px' }}>Company</th>
+                          <th style={{ padding: '8px 10px' }}>Storage Key / Details</th>
+                          <th style={{ padding: '8px 10px', textAlign: 'right' }}>Actions</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {reconItems.slice(0, 15).map((item) => (
+                          <tr key={item.id} style={{ borderBottom: '1px solid #f1f5f9' }}>
+                            <td style={{ padding: '7px 10px', fontWeight: 600 }}>{item.discrepancy_type}</td>
+                            <td style={{ padding: '7px 10px' }}>{item.company_id ? `#${item.company_id}` : 'Onboarding'}</td>
+                            <td style={{ padding: '7px 10px', color: '#475569', fontFamily: 'monospace', fontSize: 11 }}>
+                              {item.details_json?.storage_key || JSON.stringify(item.details_json)}
+                            </td>
+                            <td style={{ padding: '7px 10px', textAlign: 'right', whiteSpace: 'nowrap' }}>
+                              {item.discrepancy_type === 'missing_physical_file' && item.storage_object_id && (
+                                <button
+                                  type="button"
+                                  disabled={storageOpLoading}
+                                  onClick={() => handleStorageOp(() => api.restoreMissingStorageObject(item.storage_object_id, false), `Restored object #${item.storage_object_id}`)}
+                                  style={{ marginRight: 6, padding: '3px 8px', borderRadius: 5, border: '1px solid #93c5fd', backgroundColor: '#eff6ff', color: '#1d4ed8', fontSize: 11, fontWeight: 600, cursor: 'pointer' }}
+                                >
+                                  Restore
+                                </button>
+                              )}
+                              <button
+                                type="button"
+                                disabled={storageOpLoading}
+                                onClick={() => handleStorageOp(() => api.ignoreReconciliationItem(item.id), 'Discrepancy ignored')}
+                                style={{ padding: '3px 8px', borderRadius: 5, border: '1px solid #cbd5e1', backgroundColor: '#fff', color: '#64748b', fontSize: 11, cursor: 'pointer' }}
+                              >
+                                Ignore
+                              </button>
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
+              </div>
             </div>
 
             {/* AI & Model Governance Hub Callout */}

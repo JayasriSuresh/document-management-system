@@ -112,7 +112,9 @@ def cleanup_test_seed_artifacts():
         CompanyOnboarding, UserRoleAssignment, UserSession, UserMfa, MfaRecoveryCode,
         Invitation, ProcessingJob, AIProcessingLog, AIUsageLedger, BranchAIConfig,
         CompanyAISetting, CompanyAIConsent, DocumentExtraction, ExtractionEdit,
-        GstRegistration, OutboundSalesInvoice, Customer
+        GstRegistration, OutboundSalesInvoice, Customer,
+        StorageObject, StorageObjectReference, StorageObjectReplica, StorageReservation,
+        StorageLedger, StorageReconciliationItem, StorageReconciliationRun
     )
     clean_db = SessionLocal()
     try:
@@ -155,6 +157,14 @@ def cleanup_test_seed_artifacts():
                 clean_db.query(UserMfa).filter(UserMfa.user_id.in_(user_ids)).delete(synchronize_session=False)
                 clean_db.query(User).filter(User.id.in_(user_ids)).delete(synchronize_session=False)
             clean_db.query(Branch).filter(Branch.company_id.in_(test_ids)).delete(synchronize_session=False)
+            clean_db.query(StorageReconciliationItem).filter(StorageReconciliationItem.company_id.in_(test_ids)).delete(synchronize_session=False)
+            clean_db.query(StorageReconciliationRun).filter(StorageReconciliationRun.company_id.in_(test_ids)).delete(synchronize_session=False)
+            clean_db.query(StorageLedger).filter(StorageLedger.company_id.in_(test_ids)).delete(synchronize_session=False)
+            clean_db.query(StorageReservation).filter(StorageReservation.company_id.in_(test_ids)).delete(synchronize_session=False)
+            subq_so = clean_db.query(StorageObject.id).filter(StorageObject.company_id.in_(test_ids)).subquery()
+            clean_db.query(StorageObjectReplica).filter(StorageObjectReplica.storage_object_id.in_(subq_so)).delete(synchronize_session=False)
+            clean_db.query(StorageObjectReference).filter(StorageObjectReference.company_id.in_(test_ids)).delete(synchronize_session=False)
+            clean_db.query(StorageObject).filter(StorageObject.company_id.in_(test_ids)).delete(synchronize_session=False)
             clean_db.query(CompanyOnboarding).filter(CompanyOnboarding.company_id.in_(test_ids)).delete(synchronize_session=False)
             clean_db.query(Company).filter(Company.id.in_(test_ids)).delete(synchronize_session=False)
 

@@ -483,6 +483,13 @@ export const api = {
     });
   },
 
+  permanentlyDeleteDocument: async (id) => {
+    return wrappedFetch(`${API_BASE}/api/documents/${id}/permanent`, {
+      method: 'DELETE',
+      headers: getHeaders(),
+    });
+  },
+
   restoreDocument: async (id) => {
     return wrappedFetch(`${API_BASE}/api/documents/${id}/restore`, {
       method: 'POST',
@@ -1708,6 +1715,88 @@ export const api = {
 
   revokeBranchInvitation: async (invitationId) => {
     return wrappedFetch(`${API_BASE}/api/branch/invitations/${invitationId}/revoke`, {
+      method: 'POST',
+      headers: getHeaders(),
+    });
+  },
+
+  // ── Centralized Storage Quota & Reconciliation API ─────────────────────────
+  getCompanyStorage: async () => {
+    return wrappedFetch(`${API_BASE}/api/company/storage`, {
+      headers: getHeaders(),
+    });
+  },
+
+  getCompanyStorageLedger: async (page = 1, pageSize = 50) => {
+    return wrappedFetch(`${API_BASE}/api/company/storage/ledger?page=${page}&page_size=${pageSize}`, {
+      headers: getHeaders(),
+    });
+  },
+
+  getAdminStorageOverview: async () => {
+    return wrappedFetch(`${API_BASE}/api/admin/storage/overview`, {
+      headers: getHeaders(),
+    });
+  },
+
+  getAdminCompanyStorage: async (companyId) => {
+    return wrappedFetch(`${API_BASE}/api/admin/companies/${companyId}/storage`, {
+      headers: getHeaders(),
+    });
+  },
+
+  triggerStorageBackfill: async (companyId = null, activate = true) => {
+    const q = new URLSearchParams();
+    if (companyId) q.set('company_id', companyId);
+    q.set('activate', activate ? 'true' : 'false');
+    return wrappedFetch(`${API_BASE}/api/admin/storage/backfill?${q.toString()}`, {
+      method: 'POST',
+      headers: getHeaders(),
+    });
+  },
+
+  triggerStorageReconcile: async (companyId = null) => {
+    const q = companyId ? `?company_id=${companyId}` : '';
+    return wrappedFetch(`${API_BASE}/api/admin/storage/reconcile${q}`, {
+      method: 'POST',
+      headers: getHeaders(),
+    });
+  },
+
+  cleanupLegacyReplicas: async (companyId = null) => {
+    const q = companyId ? `?company_id=${companyId}` : '';
+    return wrappedFetch(`${API_BASE}/api/admin/storage/cleanup-legacy-replicas${q}`, {
+      method: 'POST',
+      headers: getHeaders(),
+    });
+  },
+
+  restoreMissingStorageObject: async (storageObjectId, force = false) => {
+    return wrappedFetch(`${API_BASE}/api/admin/storage/objects/${storageObjectId}/restore-missing?force=${force ? 'true' : 'false'}`, {
+      method: 'POST',
+      headers: getHeaders(),
+    });
+  },
+
+  purgeExpiredTrash: async () => {
+    return wrappedFetch(`${API_BASE}/api/admin/storage/purge-expired-trash`, {
+      method: 'POST',
+      headers: getHeaders(),
+    });
+  },
+
+  listReconciliationItems: async ({ statusFilter = 'open', discrepancyType = '', companyId = null } = {}) => {
+    const q = new URLSearchParams();
+    if (statusFilter) q.set('status_filter', statusFilter);
+    if (discrepancyType) q.set('discrepancy_type', discrepancyType);
+    if (companyId) q.set('company_id', companyId);
+    return wrappedFetch(`${API_BASE}/api/admin/storage/reconciliation-items?${q.toString()}`, {
+      headers: getHeaders(),
+    });
+  },
+
+  ignoreReconciliationItem: async (itemId) => {
+    return wrappedFetch(`${API_BASE}/api/admin/storage/reconciliation-items/${itemId}/ignore`, {
       method: 'POST',
       headers: getHeaders(),
     });

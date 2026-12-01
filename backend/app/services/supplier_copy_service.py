@@ -221,20 +221,9 @@ def regenerate_supplier_copy(
     else:
         filename = f"generated_invoice_{doc.id}_v{next_version}.pdf"
 
-    # Save to storage (never overwriting old version)
-    storage_dir = Path(settings.STORAGE_PATH)
-    storage_dir.mkdir(parents=True, exist_ok=True)
+    from app.services.storage_manager import StorageManager
+    storage_dir = settings.canonical_storage_path
     pdf_path = storage_dir / filename
-    pdf_path.write_bytes(pdf_bytes)
-
-    # Sync to repo storage
-    try:
-        repo_storage = Path("./storage/documents")
-        if repo_storage.resolve() != storage_dir.resolve():
-            repo_storage.mkdir(parents=True, exist_ok=True)
-            (repo_storage / filename).write_bytes(pdf_bytes)
-    except Exception:
-        pass
 
     # Find or create parent Invoice
     parent_invoice = db.query(Invoice).filter(Invoice.document_id == doc.id).first()
@@ -296,6 +285,25 @@ def regenerate_supplier_copy(
         pdf_sha256=pdf_sha256,
     )
     db.add(new_copy)
+    db.flush()
+
+    StorageManager.store_and_register_object(
+        db,
+        data=pdf_bytes,
+        storage_key=filename,
+        category="supplier_copy_pdf",
+        ownership_scope="company",
+        company_id=doc.company_id,
+        branch_id=doc.branch_id,
+        entity_type="supplier_invoice_copy",
+        entity_id=str(new_copy.id),
+        original_filename=filename,
+        mime_type="application/pdf",
+        counts_toward_quota=True,
+        actor_type="user" if getattr(ctx, "user_id", None) else "system",
+        actor_id=getattr(ctx, "user_id", None),
+    )
+
     db.commit()
     db.refresh(new_copy)
 

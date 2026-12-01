@@ -91,6 +91,9 @@ class Company(Base):
     max_branches = Column(Integer, nullable=False, default=5)
     max_users = Column(Integer, nullable=False, default=20)
     storage_limit_bytes = Column(BigInteger, nullable=False, default=5368709120)  # 5 GB
+    storage_used_bytes = Column(BigInteger, nullable=False, default=0)
+    storage_reserved_bytes = Column(BigInteger, nullable=False, default=0)
+    storage_warning_threshold_pct = Column(Integer, nullable=False, default=90)
     monthly_ai_budget_cents = Column(Integer, nullable=False, default=2500)      # $25.00
     ai_budget_spent_cents = Column(Integer, nullable=False, default=0)
     monthly_ai_budget_inr = Column(Numeric(12, 2), nullable=True)
@@ -111,6 +114,15 @@ class Company(Base):
     customers = relationship("Customer", back_populates="company", cascade="all, delete-orphan")
     expense_categories = relationship("ExpenseCategory", back_populates="company", cascade="all, delete-orphan")
     number_sequences = relationship("NumberSequence", back_populates="company", cascade="all, delete-orphan")
+
+    __table_args__ = (
+        CheckConstraint("storage_used_bytes >= 0", name="chk_company_storage_used_nonneg"),
+        CheckConstraint("storage_reserved_bytes >= 0", name="chk_company_storage_reserved_nonneg"),
+        CheckConstraint(
+            "storage_warning_threshold_pct >= 1 AND storage_warning_threshold_pct <= 100",
+            name="chk_company_storage_warning_pct",
+        ),
+    )
 
 
 # ── Branch (Subdivision within a Company) ─────────────────────────────────────
@@ -334,6 +346,10 @@ class Document(Base):
     deleted_by = Column(Integer, ForeignKey("users.id"), nullable=True)
     restored_at = Column(DateTime, nullable=True)
     restored_by = Column(Integer, ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
+    scheduled_purge_at = Column(DateTime, nullable=True, index=True)
+    permanent_delete_status = Column(String(32), nullable=True, index=True)
+    permanent_delete_error = Column(Text, nullable=True)
+    purged_at = Column(DateTime, nullable=True, index=True)
 
     # Module 12 Search & Structured Metadata Columns
     invoice_number = Column(String(128), nullable=True, index=True)
@@ -1773,6 +1789,280 @@ class ExtractionEdit(Base):
 
     extraction = relationship("DocumentExtraction", back_populates="edits")
     editor = relationship("User", foreign_keys=[edited_by])
+
+
+# ── Centralized Storage Management Models ─────────────────────────────────────
+
+class StorageObject(Base):
+    """Canonical physical/logical storage registry (strictly tenant-isolated via owner_key)."""
+    __tablename__ = "storage_objects"
+
+    id = Column(BigInteger, primary_key=True, autoincrement=True)
+    ownership_scope = Column(String(32), nullable=False, default="company")  # 'company', 'onboarding', 'platform'
+    company_id = Column(
+        Integer,
+        ForeignKey("companies.id", ondelete="CASCADE", name="fk_storage_objects_company_id"),
+        nullable=True,
+        index=True,
+    )
+    owner_key = Column(String(64), nullable=False, index=True)  # 'company:<id>', 'onboarding:<id>', 'platform'
+    branch_id = Column(Integer, nullable=True, index=True)
+    storage_backend = Column(String(32), nullable=False, default="local")  # 'local', 'local_onboarding', 's3'
+    storage_key = Column(String(512), nullable=False)
+    canonical_path = Column(String(1024), nullable=True)
+    category = Column(String(64), nullable=False, index=True)
+    counts_toward_quota = Column(Boolean, nullable=False, default=True)
+    is_retention_protected = Column(Boolean, nullable=False, default=False)
+    retention_reason = Column(String(64), nullable=True)
+    original_filename = Column(String(512), nullable=True)
+    stored_filename = Column(String(255), nullable=True)
+    mime_type = Column(String(128), nullable=True)
+    size_bytes = Column(BigInteger, nullable=False, default=0)
+    expected_size_bytes = Column(BigInteger, nullable=True)
+    sha256 = Column(String(64), nullable=True, index=True)
+    status = Column(String(32), nullable=False, default="active", index=True)
+    reconciliation_epoch = Column(Integer, nullable=False, default=0)
+    deleted_at = Column(DateTime, nullable=True)
+    scheduled_purge_at = Column(DateTime, nullable=True, index=True)
+    purged_at = Column(DateTime, nullable=True)
+    delete_attempts = Column(Integer, nullable=False, default=0)
+    last_delete_error = Column(Text, nullable=True)
+    created_at = Column(DateTime, default=datetime.utcnow, nullable=False)
+    updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow, nullable=False)
+
+    __table_args__ = (
+        UniqueConstraint("id", "owner_key", name="uq_storage_objects_id_owner"),
+        CheckConstraint(
+            "(ownership_scope = 'company' AND company_id IS NOT NULL AND owner_key = ('company:' || company_id::text)) "
+            "OR (ownership_scope IN ('onboarding', 'platform') AND company_id IS NULL)",
+            name="chk_storage_objects_owner_consistency",
+        ),
+        CheckConstraint("size_bytes >= 0", name="chk_storage_objects_size_nonneg"),
+        CheckConstraint(
+            "status IN ('active', 'soft_deleted', 'pending_delete', 'deleting', 'delete_failed', 'purged', 'missing')",
+            name="chk_storage_objects_status",
+        ),
+        Index(
+            "uq_storage_objects_active_key",
+            "storage_backend",
+            "storage_key",
+            unique=True,
+            postgresql_where=text("status != 'purged'"),
+        ),
+        Index("ix_storage_objects_company_sha256", "company_id", "sha256"),
+        Index("ix_storage_objects_company_category", "company_id", "category"),
+    )
+
+    company = relationship("Company")
+    references = relationship(
+        "StorageObjectReference",
+        back_populates="storage_object",
+        cascade="all, delete-orphan",
+        foreign_keys="[StorageObjectReference.storage_object_id, StorageObjectReference.owner_key]",
+    )
+    replicas = relationship("StorageObjectReplica", back_populates="storage_object", cascade="all, delete-orphan")
+
+
+class StorageObjectReference(Base):
+    """M:N ownership reference linking business entities to a StorageObject with strict composite tenant FK."""
+    __tablename__ = "storage_object_references"
+
+    id = Column(BigInteger, primary_key=True, autoincrement=True)
+    storage_object_id = Column(BigInteger, nullable=False, index=True)
+    ownership_scope = Column(String(32), nullable=False, default="company")
+    company_id = Column(
+        Integer,
+        ForeignKey("companies.id", ondelete="CASCADE", name="fk_storage_ref_company_id"),
+        nullable=True,
+        index=True,
+    )
+    owner_key = Column(String(64), nullable=False)
+    entity_type = Column(String(64), nullable=False)
+    entity_id = Column(String(128), nullable=False)
+    reference_role = Column(String(32), nullable=False, default="primary")
+    lifecycle_state = Column(String(32), nullable=False, default="active", index=True)
+    is_retention_protected = Column(Boolean, nullable=False, default=False)
+    deleted_at = Column(DateTime, nullable=True)
+    scheduled_purge_at = Column(DateTime, nullable=True)
+    purged_at = Column(DateTime, nullable=True)
+    created_at = Column(DateTime, default=datetime.utcnow, nullable=False)
+    updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow, nullable=False)
+
+    __table_args__ = (
+        ForeignKeyConstraint(
+            ["storage_object_id", "owner_key"],
+            ["storage_objects.id", "storage_objects.owner_key"],
+            name="fk_ref_storage_object_owner",
+            onupdate="CASCADE",
+            ondelete="CASCADE",
+        ),
+        CheckConstraint(
+            "(ownership_scope = 'company' AND company_id IS NOT NULL AND owner_key = ('company:' || company_id::text)) "
+            "OR (ownership_scope IN ('onboarding', 'platform') AND company_id IS NULL)",
+            name="chk_storage_ref_owner",
+        ),
+        CheckConstraint(
+            "lifecycle_state IN ('active', 'soft_deleted', 'pending_delete', 'purged')",
+            name="chk_storage_ref_lifecycle",
+        ),
+        Index(
+            "uq_storage_ref_unique_active",
+            "storage_object_id",
+            "entity_type",
+            "entity_id",
+            "reference_role",
+            unique=True,
+            postgresql_where=text("lifecycle_state != 'purged'"),
+        ),
+        Index("ix_storage_ref_entity", "entity_type", "entity_id"),
+    )
+
+    storage_object = relationship(
+        "StorageObject",
+        back_populates="references",
+        foreign_keys=[storage_object_id, owner_key],
+    )
+
+
+class StorageObjectReplica(Base):
+    """Tracks every actual physical replica path (canonical and legacy mirrors) on disk."""
+    __tablename__ = "storage_object_replicas"
+
+    id = Column(BigInteger, primary_key=True, autoincrement=True)
+    storage_object_id = Column(
+        BigInteger,
+        ForeignKey("storage_objects.id", ondelete="CASCADE", name="fk_replica_storage_object_id"),
+        nullable=False,
+        index=True,
+    )
+    storage_backend = Column(String(32), nullable=False, default="local")
+    root_path = Column(String(512), nullable=False)
+    storage_key = Column(String(512), nullable=False)
+    canonical_path = Column(String(1024), nullable=False)
+    is_primary = Column(Boolean, nullable=False, default=False)
+    size_bytes = Column(BigInteger, nullable=False, default=0)
+    sha256 = Column(String(64), nullable=False)
+    status = Column(String(32), nullable=False, default="active", index=True)  # 'active', 'pending_cleanup', 'removed', 'missing'
+    verified_at = Column(DateTime, nullable=True)
+    removed_at = Column(DateTime, nullable=True)
+    last_error = Column(Text, nullable=True)
+    created_at = Column(DateTime, default=datetime.utcnow, nullable=False)
+
+    __table_args__ = (
+        CheckConstraint(
+            "status IN ('active', 'pending_cleanup', 'removed', 'missing')",
+            name="chk_storage_replica_status",
+        ),
+        Index(
+            "uq_replica_active_path",
+            "canonical_path",
+            unique=True,
+            postgresql_where=text("status != 'removed'"),
+        ),
+    )
+
+    storage_object = relationship("StorageObject", back_populates="replicas")
+
+
+class StorageReservation(Base):
+    """Crash-recoverable quota reservation tied to staged upload path."""
+    __tablename__ = "storage_reservations"
+
+    id = Column(BigInteger, primary_key=True, autoincrement=True)
+    reservation_token = Column(String(64), unique=True, nullable=False, index=True)
+    company_id = Column(
+        Integer,
+        ForeignKey("companies.id", ondelete="CASCADE", name="fk_storage_res_company_id"),
+        nullable=False,
+        index=True,
+    )
+    user_id = Column(Integer, ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
+    category = Column(String(64), nullable=False)
+    staged_storage_key = Column(String(512), nullable=False)
+    target_storage_key = Column(String(512), nullable=True)
+    reserved_bytes = Column(BigInteger, nullable=False)
+    actual_bytes = Column(BigInteger, nullable=True)
+    status = Column(String(32), nullable=False, default="reserved", index=True)
+    idempotency_key = Column(String(128), unique=True, nullable=True)
+    storage_object_id = Column(BigInteger, ForeignKey("storage_objects.id", ondelete="SET NULL"), nullable=True)
+    expires_at = Column(DateTime, nullable=False, index=True)
+    finalized_at = Column(DateTime, nullable=True)
+    released_at = Column(DateTime, nullable=True)
+    error_message = Column(Text, nullable=True)
+    created_at = Column(DateTime, default=datetime.utcnow, nullable=False)
+
+    __table_args__ = (
+        CheckConstraint("reserved_bytes >= 0", name="chk_storage_res_bytes_nonneg"),
+        CheckConstraint(
+            "status IN ('reserved', 'finalizing', 'finalized', 'released', 'expired')",
+            name="chk_storage_res_status",
+        ),
+    )
+
+
+class StorageLedger(Base):
+    """Append-only idempotent quota accounting ledger."""
+    __tablename__ = "storage_ledger"
+
+    id = Column(BigInteger, primary_key=True, autoincrement=True)
+    company_id = Column(
+        Integer,
+        ForeignKey("companies.id", ondelete="CASCADE", name="fk_storage_ledger_company_id"),
+        nullable=False,
+        index=True,
+    )
+    storage_object_id = Column(BigInteger, ForeignKey("storage_objects.id", ondelete="SET NULL"), nullable=True, index=True)
+    reservation_id = Column(BigInteger, ForeignKey("storage_reservations.id", ondelete="SET NULL"), nullable=True)
+    event_type = Column(String(48), nullable=False, index=True)
+    delta_bytes = Column(BigInteger, nullable=False)
+    balance_after_bytes = Column(BigInteger, nullable=False)
+    idempotency_key = Column(String(180), unique=True, nullable=False)
+    actor_type = Column(String(32), nullable=True)
+    actor_id = Column(Integer, nullable=True)
+    description = Column(Text, nullable=True)
+    metadata_json = Column(JSONB, nullable=True)
+    created_at = Column(DateTime, default=datetime.utcnow, nullable=False, index=True)
+
+
+class StorageReconciliationRun(Base):
+    """Audit record for storage backfill and reconciliation scans."""
+    __tablename__ = "storage_reconciliation_runs"
+
+    id = Column(BigInteger, primary_key=True, autoincrement=True)
+    trigger_type = Column(String(32), nullable=False, default="manual")  # 'manual', 'backfill', 'scheduled'
+    triggered_by = Column(Integer, ForeignKey("master_admins.id", ondelete="SET NULL"), nullable=True)
+    company_id = Column(Integer, ForeignKey("companies.id", ondelete="SET NULL"), nullable=True, index=True)
+    status = Column(String(32), nullable=False, default="running")
+    summary_json = Column(JSONB, nullable=False, default=dict)
+    started_at = Column(DateTime, default=datetime.utcnow, nullable=False)
+    completed_at = Column(DateTime, nullable=True)
+
+    items = relationship("StorageReconciliationItem", back_populates="run", cascade="all, delete-orphan")
+
+
+class StorageReconciliationItem(Base):
+    """Individual discrepancy detected or resolved during reconciliation/backfill."""
+    __tablename__ = "storage_reconciliation_items"
+
+    id = Column(BigInteger, primary_key=True, autoincrement=True)
+    run_id = Column(
+        BigInteger,
+        ForeignKey("storage_reconciliation_runs.id", ondelete="CASCADE", name="fk_recon_item_run_id"),
+        nullable=False,
+        index=True,
+    )
+    company_id = Column(Integer, ForeignKey("companies.id", ondelete="SET NULL"), nullable=True, index=True)
+    storage_object_id = Column(BigInteger, ForeignKey("storage_objects.id", ondelete="SET NULL"), nullable=True, index=True)
+    discrepancy_type = Column(String(64), nullable=False, index=True)
+    severity = Column(String(16), nullable=False, default="medium")
+    resolution_status = Column(String(32), nullable=False, default="open", index=True)  # 'open', 'resolved', 'ignored'
+    details_json = Column(JSONB, nullable=False, default=dict)
+    resolved_at = Column(DateTime, nullable=True)
+    resolved_by = Column(Integer, ForeignKey("master_admins.id", ondelete="SET NULL"), nullable=True)
+    created_at = Column(DateTime, default=datetime.utcnow, nullable=False)
+
+    run = relationship("StorageReconciliationRun", back_populates="items")
+
 
 
 

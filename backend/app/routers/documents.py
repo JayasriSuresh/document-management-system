@@ -29,6 +29,7 @@ from app.auth.dependencies import require_permission, requires
 from app.auth.document_access_policy import DocumentAccessPolicy
 from app.auth.permissions import (
     DOCUMENT_DELETE,
+    DOCUMENT_PERMANENT_DELETE,
     DOCUMENT_DOWNLOAD,
     DOCUMENT_REPROCESS,
     DOCUMENT_SEARCH,
@@ -42,6 +43,7 @@ from app.audit.events import (
     DOCUMENT_VIEW as AUDIT_DOCUMENT_VIEW,
     DOCUMENT_DOWNLOAD as AUDIT_DOCUMENT_DOWNLOAD,
     DOCUMENT_DELETE as AUDIT_DOCUMENT_DELETE,
+    DOCUMENT_PERMANENT_DELETE as AUDIT_DOCUMENT_PERMANENT_DELETE,
     DOCUMENT_REPROCESS as AUDIT_DOCUMENT_REPROCESS,
     DOCUMENT_RESTORE as AUDIT_DOCUMENT_RESTORE,
     ObjectType,
@@ -74,6 +76,12 @@ from app.schemas import (
 from app.services.file_validator import FileValidator, FileValidationError
 from app.services.job_queue import JobQueueService, ActiveJobConflictError
 from app.services.search_service import DocumentSearchService, sync_document_search_metadata
+from app.services.storage_manager import (
+    ImmutableRetentionProtectedError,
+    StorageManager,
+    StorageQuotaExceededError,
+    build_owner_key,
+)
 from app.storage import get_storage_adapter
 from app.storage.local import LocalStorageAdapter
 
@@ -230,6 +238,7 @@ async def _process_single_upload(
             Document.company_id == auth_context.company_id,
             Document.sha256 == validation.sha256,
             Document.deleted_at.is_(None),
+            Document.purged_at.is_(None),
         )
         .first()
     )
@@ -265,51 +274,113 @@ async def _process_single_upload(
         else:
             is_duplicate_override = True
 
-    # 3. Company Storage Quota check with row-level lock
-    company = db.query(Company).filter(Company.id == auth_context.company_id).with_for_update().first()
-    if company:
-        current_storage_bytes = (
-            db.query(func.coalesce(func.sum(Document.file_size), 0))
-            .filter(
-                Document.company_id == auth_context.company_id,
-                Document.deleted_at.is_(None),
-            )
-            .scalar()
-            or 0
-        )
-        if (current_storage_bytes + validation.file_size) > company.storage_limit_bytes:
-            limit_mb = company.storage_limit_bytes // (1024 * 1024)
-            quota_msg = f"Company storage quota exceeded. Limit: {limit_mb} MB."
-            if raise_on_error:
-                raise HTTPException(
-                    status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
-                    detail=quota_msg,
-                )
-            return None, "STORAGE_QUOTA_EXCEEDED", quota_msg, None
-
-    # 4. Storage Adapter write
-    storage = get_storage_adapter()
+    # 3. Centralized Storage Quota check + Crash-Recoverable Reservation
     doc_uuid = uuid.uuid4().hex
     storage_key = LocalStorageAdapter.build_original_key(
         auth_context.company_id,
         auth_context.branch_id,
         doc_uuid,
     )
-    storage.save(storage_key, contents)
+    storage = get_storage_adapter()
 
-    # 5. Database record creation
+    # Check if intra-company identical StorageObject can be shared cleanly (only when allow_duplicate=True)
+    shared_obj = None
+    if is_duplicate_override and validation.sha256:
+        candidate = StorageManager.find_company_object_by_sha256(
+            db,
+            company_id=auth_context.company_id,
+            sha256=validation.sha256,
+            category="uploaded_document",
+        )
+        if candidate:
+            cand_adp, cand_key = StorageManager.resolve_readable_adapter(candidate.storage_key, db=db)
+            if cand_adp.exists(cand_key):
+                shared_obj = candidate
+
+    # Even when sharing a duplicate object, block new uploads if the company is ALREADY over quota
+    reservation = None
+    try:
+        est_bytes = 0 if shared_obj else validation.file_size
+        reservation = StorageManager.reserve_bytes(
+            db,
+            company_id=auth_context.company_id,
+            user_id=auth_context.user_id,
+            category="uploaded_document",
+            estimated_bytes=est_bytes,
+            filename=filename,
+            target_storage_key=storage_key,
+        )
+        db.commit()  # Commit durable reservation TX1 before writing payload to staging
+    except StorageQuotaExceededError as qe:
+        db.rollback()
+        if raise_on_error:
+            raise qe
+        msg = qe.detail["message"] if isinstance(qe.detail, dict) else str(qe.detail)
+        return None, "STORAGE_QUOTA_EXCEEDED", msg, None
+
+    if shared_obj:
+        storage_key = f"{auth_context.company_id}/{auth_context.branch_id}/documents/{doc_uuid}/shared_{shared_obj.id}"
+    else:
+        try:
+            StorageManager.write_staged_bytes(reservation, contents, adapter=storage)
+        except Exception as write_exc:
+            StorageManager.release_reservation(db, reservation.id, reason=f"Staging write failed: {write_exc}", adapter=storage)
+            db.commit()
+            if raise_on_error:
+                raise HTTPException(status_code=500, detail="Failed to store uploaded file")
+            return None, "STORAGE_WRITE_FAILED", "Failed to store uploaded file", None
+
+    # 5. Database record creation + Finalization
     repo = DocumentRepository(db, auth_context)
-    doc = repo.create_document(
-        original_filename=filename,
-        storage_key=storage_key,
-        mime_type=validation.mime_type,
-        file_size=validation.file_size,
-        sha256=validation.sha256,
-        page_count=validation.page_count,
-        error_code=None,
-        invoice_type=invoice_type or "Tax Invoice",
-        commit=False,
-    )
+    try:
+        doc = repo.create_document(
+            original_filename=filename,
+            storage_key=storage_key,
+            mime_type=validation.mime_type,
+            file_size=validation.file_size,
+            sha256=validation.sha256,
+            page_count=validation.page_count,
+            error_code=None,
+            invoice_type=invoice_type or "Tax Invoice",
+            commit=False,
+        )
+
+        if shared_obj:
+            StorageManager.attach_reference(
+                db,
+                storage_object_id=shared_obj.id,
+                ownership_scope="company",
+                company_id=auth_context.company_id,
+                owner_key=build_owner_key("company", auth_context.company_id),
+                entity_type="document",
+                entity_id=str(doc.id),
+                lifecycle_state="active",
+            )
+            StorageManager.release_reservation(db, reservation.id, reason="Attached to existing company storage object", adapter=storage)
+        else:
+            StorageManager.finalize_reservation_and_promote(
+                db,
+                reservation_id=reservation.id,
+                target_storage_key=storage_key,
+                category="uploaded_document",
+                ownership_scope="company",
+                company_id=auth_context.company_id,
+                branch_id=auth_context.branch_id,
+                entity_type="document",
+                entity_id=str(doc.id),
+                original_filename=filename,
+                mime_type=validation.mime_type,
+                counts_toward_quota=True,
+                actor_type="user",
+                actor_id=auth_context.user_id,
+                adapter=storage,
+            )
+    except Exception:
+        db.rollback()
+        if reservation:
+            StorageManager.release_reservation(db, reservation.id, reason="Document record creation failed", adapter=storage)
+            db.commit()
+        raise
 
     # 5b. Resolve and pin extraction template version (Module 11)
     from app.services.template_service import TemplateResolver
@@ -699,6 +770,10 @@ def list_documents(
             deleted_at=doc.deleted_at,
             restored_at=doc.restored_at,
             restored_by=doc.restored_by,
+            scheduled_purge_at=doc.scheduled_purge_at,
+            permanent_delete_status=doc.permanent_delete_status,
+            permanent_delete_error=doc.permanent_delete_error,
+            purged_at=doc.purged_at,
             invoice_number=doc.invoice_number,
             invoice_date=doc.invoice_date.isoformat() if doc.invoice_date else None,
             vendor_name=doc.seller_name,
@@ -766,8 +841,8 @@ def get_document_file(
     if doc.deleted_at is not None:
         raise HTTPException(status_code=404, detail="Document not found")
 
-    storage = get_storage_adapter()
-    if not storage.exists(doc.storage_key):
+    storage, resolved_key = StorageManager.resolve_document_adapter(db, doc)
+    if not storage.exists(resolved_key):
         raise HTTPException(status_code=404, detail="File not found in storage")
 
     audit.record_event(
@@ -792,7 +867,7 @@ def get_document_file(
         "Cache-Control": "private, no-store",
     }
     return StreamingResponse(
-        storage.open_stream(doc.storage_key),
+        storage.open_stream(resolved_key),
         media_type=doc.mime_type or "application/octet-stream",
         headers=headers,
     )
@@ -817,14 +892,15 @@ def get_document_thumbnail(
     if doc.deleted_at is not None:
         raise HTTPException(status_code=404, detail="Document not found")
 
-    storage = get_storage_adapter()
-    if not storage.exists(doc.storage_key):
+    storage, resolved_key = StorageManager.resolve_document_adapter(db, doc)
+    if not storage.exists(resolved_key):
         raise HTTPException(status_code=404, detail="File not found in storage")
 
     thumb_key = f"{doc.storage_key}_thumb_200.jpg"
-    if storage.exists(thumb_key):
+    thumb_adp, resolved_thumb_key = StorageManager.resolve_readable_adapter(thumb_key, db=db)
+    if thumb_adp.exists(resolved_thumb_key):
         return StreamingResponse(
-            storage.open_stream(thumb_key),
+            thumb_adp.open_stream(resolved_thumb_key),
             media_type="image/jpeg",
             headers={
                 "Cache-Control": "private, max-age=86400",
@@ -833,7 +909,7 @@ def get_document_thumbnail(
         )
 
     # Generate thumbnail dynamically
-    raw_bytes = storage.read(doc.storage_key)
+    raw_bytes = storage.read(resolved_key)
     mime = (doc.mime_type or "").lower()
     filename = (doc.original_filename or "").lower()
 
@@ -858,8 +934,26 @@ def get_document_thumbnail(
         thumb_bytes = out_buf.getvalue()
 
         try:
-            storage.save(thumb_key, thumb_bytes)
+            StorageManager.store_and_register_object(
+                db,
+                data=thumb_bytes,
+                storage_key=thumb_key,
+                category="thumbnail",
+                ownership_scope="company",
+                company_id=doc.company_id,
+                branch_id=doc.branch_id,
+                entity_type="document_thumbnail",
+                entity_id=str(doc.id),
+                original_filename=f"{doc.original_filename}_thumb_200.jpg",
+                mime_type="image/jpeg",
+                counts_toward_quota=True,
+                allow_over_quota=True,
+                actor_type="user",
+                actor_id=auth_context.user_id,
+            )
+            db.commit()
         except Exception as e:
+            db.rollback()
             logger.warning(f"Failed to cache thumbnail {thumb_key}: {e}")
 
         return Response(
@@ -885,7 +979,7 @@ def delete_document(
     db: Session = Depends(get_db),
     auth_context: AuthContext = Depends(require_permission(DOCUMENT_DELETE)),
 ):
-    """Soft delete a document. Staff role is forbidden (HTTP 403)."""
+    """Soft delete a document. Keeps file in Trash & quota unchanged until permanently purged."""
     repo = DocumentRepository(db, auth_context)
     doc = repo.delete_document(doc_id, commit=False)
     audit.record_event(
@@ -895,10 +989,64 @@ def delete_document(
         auth_context=auth_context,
         object_type=ObjectType.DOCUMENT,
         object_id=doc_id,
-        metadata={"filename": doc.original_filename},
+        metadata={
+            "filename": doc.original_filename,
+            "scheduled_purge_at": doc.scheduled_purge_at.isoformat() if doc.scheduled_purge_at else None,
+        },
     )
     db.commit()
-    return {"status": "ok"}
+    return {
+        "status": "ok",
+        "scheduled_purge_at": doc.scheduled_purge_at.isoformat() if doc.scheduled_purge_at else None,
+    }
+
+
+@router.delete("/{doc_id}/permanent")
+@requires(DOCUMENT_PERMANENT_DELETE)
+def permanently_delete_document(
+    request: Request,
+    doc_id: int,
+    db: Session = Depends(get_db),
+    auth_context: AuthContext = Depends(require_permission(DOCUMENT_PERMANENT_DELETE)),
+):
+    """
+    Permanently delete a document and release unshared quota.
+    - Requires DOCUMENT_PERMANENT_DELETE (Company Admin company-wide; Branch Admin assigned branches).
+    - Permitted even if company is currently over quota.
+    - Refuses deletion if any linked asset is retention-protected.
+    """
+    auth_context.assert_active_company()
+    doc = (
+        db.query(Document)
+        .filter(Document.id == doc_id, Document.company_id == auth_context.company_id)
+        .first()
+    )
+    DocumentAccessPolicy.verify_document_access(
+        auth_context, DOCUMENT_PERMANENT_DELETE, doc, allow_deleted=True
+    )
+
+    filename = doc.original_filename
+    res = StorageManager.permanently_delete_document(
+        db,
+        document_id=doc.id,
+        actor_type="user",
+        actor_id=auth_context.user_id,
+    )
+    audit.record_event(
+        db=db,
+        action=AUDIT_DOCUMENT_PERMANENT_DELETE,
+        request=request,
+        auth_context=auth_context,
+        object_type=ObjectType.DOCUMENT,
+        object_id=doc_id,
+        metadata={
+            "filename": filename,
+            "purge_status": res.get("status"),
+            "released_bytes": res.get("released_bytes", 0),
+        },
+    )
+    db.commit()
+    return res
 
 
 @router.post("/{doc_id}/restore", response_model=DocumentOut)
@@ -977,8 +1125,8 @@ def reprocess_document(
                 detail=f"Monthly AI budget exceeded for this company (${company.monthly_ai_budget_cents / 100:.2f}).",
             )
 
-    storage = get_storage_adapter()
-    if not storage.exists(doc.storage_key):
+    storage, resolved_key = StorageManager.resolve_document_adapter(db, doc)
+    if not storage.exists(resolved_key):
         raise HTTPException(status_code=404, detail="File not found in storage")
 
     doc = repo.reprocess_document(doc_id, commit=False)
@@ -1034,14 +1182,9 @@ def generate_invoice(
     disp = "attachment" if download else "inline"
 
     if current_copy and current_copy.pdf_storage_key:
-        pdf_path = Path(settings.STORAGE_PATH) / current_copy.pdf_storage_key
-        if not pdf_path.exists():
-            # Check repo storage fallback
-            alt_path = Path("./storage/documents") / current_copy.pdf_storage_key
-            if alt_path.exists():
-                pdf_path = alt_path
-
-        if pdf_path.exists():
+        pdf_adp, resolved_pdf_key = StorageManager.resolve_readable_adapter(current_copy.pdf_storage_key, db=db)
+        if pdf_adp.exists(resolved_pdf_key):
+            pdf_path = Path(pdf_adp.resolve_canonical_path(resolved_pdf_key))
             is_stale = check_supplier_copy_stale(db, doc)
             audit.record_event(
                 db=db,
@@ -1072,8 +1215,10 @@ def generate_invoice(
             )
 
     # Legacy fallback: check if we already have frozen PDF saved to disk
-    frozen_pdf_path = Path(settings.STORAGE_PATH) / f"generated_invoice_{doc.id}.pdf"
-    if frozen_pdf_path.exists():
+    legacy_key = f"generated_invoice_{doc.id}.pdf"
+    leg_adp, resolved_leg_key = StorageManager.resolve_readable_adapter(legacy_key, db=db)
+    if leg_adp.exists(resolved_leg_key):
+        frozen_pdf_path = Path(leg_adp.resolve_canonical_path(resolved_leg_key))
         audit.record_event(
             db=db,
             action=AUDIT_DOCUMENT_DOWNLOAD if download else AUDIT_DOCUMENT_VIEW,
@@ -1170,6 +1315,8 @@ Do NOT invent placeholder values like 'Extracted Seller' or '123'."""
                 "X-Invoice-Stale": "false",
             },
         )
+    except HTTPException:
+        raise
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"Failed to generate PDF: {e}")
 
@@ -1258,13 +1405,10 @@ def get_historical_supplier_copy_pdf(
     if not copy_record or not copy_record.pdf_storage_key:
         raise HTTPException(status_code=404, detail=f"Invoice copy version {copy_version} not found")
 
-    pdf_path = Path(settings.STORAGE_PATH) / copy_record.pdf_storage_key
-    if not pdf_path.exists():
-        alt_path = Path("./storage/documents") / copy_record.pdf_storage_key
-        if alt_path.exists():
-            pdf_path = alt_path
-        else:
-            raise HTTPException(status_code=404, detail="Historical PDF file missing from storage")
+    pdf_adp, resolved_pdf_key = StorageManager.resolve_readable_adapter(copy_record.pdf_storage_key, db=db)
+    if not pdf_adp.exists(resolved_pdf_key):
+        raise HTTPException(status_code=404, detail="Historical PDF file missing from storage")
+    pdf_path = Path(pdf_adp.resolve_canonical_path(resolved_pdf_key))
 
     disp = "attachment" if download else "inline"
     audit.record_event(
@@ -1312,6 +1456,10 @@ def _doc_to_out(doc: Document, uploader_name: str) -> DocumentOut:
         deleted_at=doc.deleted_at,
         restored_at=doc.restored_at,
         restored_by=doc.restored_by,
+        scheduled_purge_at=doc.scheduled_purge_at,
+        permanent_delete_status=doc.permanent_delete_status,
+        permanent_delete_error=doc.permanent_delete_error,
+        purged_at=doc.purged_at,
         tenant_id=doc.branch_id,
         invoice_type=getattr(doc, "invoice_type", "Tax Invoice") or "Tax Invoice",
     )

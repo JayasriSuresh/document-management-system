@@ -94,7 +94,9 @@ def can(
     if res_company_id is None or res_company_id != ctx.company_id:
         return False
 
-    # Soft-deleted check (unless explicitly allowed, e.g. for restore operations)
+    # Soft-deleted & purged checks
+    if getattr(resource, "purged_at", None) is not None:
+        return False
     res_deleted_at = getattr(resource, "deleted_at", None)
     if res_deleted_at is not None and not allow_deleted:
         return False
@@ -167,7 +169,9 @@ def scope_filter(
     if hasattr(model, "company_id"):
         query = query.filter(model.company_id == ctx.company_id)
 
-    # 2. Soft-delete filter
+    # 2. Soft-delete & permanent-purge filters
+    if hasattr(model, "purged_at"):
+        query = query.filter(model.purged_at.is_(None))
     if hasattr(model, "deleted_at") and not include_deleted:
         query = query.filter(model.deleted_at.is_(None))
 

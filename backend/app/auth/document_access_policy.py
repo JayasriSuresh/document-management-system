@@ -65,7 +65,12 @@ class DocumentAccessPolicy:
                 detail="Document not found",
             )
 
-        # 2. Soft-delete filtering
+        # 2. Permanent-purge & soft-delete filtering
+        if getattr(document, "purged_at", None) is not None:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail="Document not found",
+            )
         if not allow_deleted and document.deleted_at is not None:
             raise HTTPException(
                 status_code=status.HTTP_404_NOT_FOUND,

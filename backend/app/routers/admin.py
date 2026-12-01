@@ -39,8 +39,15 @@ from app.audit.events import (
     MASTER_ADMIN_COMPANY_QUOTA_UPDATE,
     MASTER_ADMIN_SETTINGS_UPDATE,
     MASTER_ADMIN_ONBOARDING_REVIEW,
+    STORAGE_BACKFILL,
+    STORAGE_LEGACY_CLEANUP,
+    STORAGE_MISSING_RESTORE,
+    STORAGE_QUOTA_UPDATE,
+    STORAGE_RECONCILE,
+    STORAGE_TRASH_PURGE,
     ObjectType,
 )
+from app.services.storage_manager import StorageManager
 from app.auth import get_password_hash
 from app.auth.dependencies import require_permission, requires
 from app.auth.permissions import PLATFORM_MANAGE
@@ -241,9 +248,27 @@ def inspect_uploaded_document(
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Requested document not found.")
 
     doc_meta = docs[document_type]
-    file_path = ONBOARDING_STORAGE_DIR / doc_meta["storage_key"]
-    if not file_path.exists():
+    adp, resolved_k = StorageManager.resolve_readable_adapter(
+        doc_meta["storage_key"], db=db, onboarding=(onboarding.company_id is None)
+    )
+    if not adp.exists(resolved_k) and onboarding.company_id is not None:
+        from app.models import StorageObjectReference
+        ref = (
+            db.query(StorageObjectReference)
+            .filter(
+                StorageObjectReference.company_id == onboarding.company_id,
+                StorageObjectReference.entity_type == "onboarding_document",
+                StorageObjectReference.entity_id == f"{onboarding.id}:{document_type}",
+                StorageObjectReference.lifecycle_state != "purged",
+            )
+            .first()
+        )
+        if ref and ref.storage_object:
+            adp, resolved_k = StorageManager.resolve_readable_adapter(ref.storage_object.storage_key, db=db)
+
+    if not adp.exists(resolved_k):
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="File is missing from disk.")
+    file_path = Path(adp.resolve_canonical_path(resolved_k))
 
     return FileResponse(
         path=file_path,
@@ -596,6 +621,14 @@ def approve_onboarding(
     onboarding.company_id = company.id
     onboarding.reviewed_at = datetime.utcnow()
 
+    # Transfer pre-approval onboarding files into newly provisioned company storage quota
+    StorageManager.transfer_onboarding_to_company(
+        db,
+        onboarding=onboarding,
+        company=company,
+        actor_id=admin_ctx.admin_id,
+    )
+
     history = onboarding.review_history or []
     history.append({
         "action": "approved",
@@ -667,8 +700,13 @@ def get_platform_dashboard(
     suspended_companies = db.query(func.count(Company.id)).filter(Company.status == CompanyStatus.SUSPENDED).scalar() or 0
     total_branches = db.query(func.count(Branch.id)).scalar() or 0
     total_users = db.query(func.count(User.id)).filter(User.status == AccountStatus.ACTIVE).scalar() or 0
-    total_documents = db.query(func.count(Document.id)).filter(Document.deleted_at.is_(None)).scalar() or 0
-    total_storage_bytes = db.query(func.coalesce(func.sum(Document.file_size), 0)).filter(Document.deleted_at.is_(None)).scalar() or 0
+    total_documents = (
+        db.query(func.count(Document.id))
+        .filter(Document.deleted_at.is_(None), Document.purged_at.is_(None))
+        .scalar()
+        or 0
+    )
+    total_storage_bytes = db.query(func.coalesce(func.sum(Company.storage_used_bytes), 0)).scalar() or 0
 
     start_of_month = datetime.utcnow().replace(day=1, hour=0, minute=0, second=0, microsecond=0)
     total_ai_spent_cents = db.query(func.coalesce(func.sum(AIUsageLedger.cost_cents), 0)).filter(
@@ -750,19 +788,18 @@ def list_companies(
         .all()
     )
 
-    # Single aggregate query for document count and total storage
+    # Single aggregate query for document count
     doc_stats_raw = (
         db.query(
             Document.company_id,
             func.count(Document.id),
-            func.coalesce(func.sum(Document.file_size), 0),
         )
-        .filter(Document.deleted_at.is_(None))
+        .filter(Document.deleted_at.is_(None), Document.purged_at.is_(None))
         .group_by(Document.company_id)
         .all()
     )
     doc_counts = {r[0]: r[1] for r in doc_stats_raw}
-    storage_used = {r[0]: int(r[2]) for r in doc_stats_raw}
+    storage_used = {c.id: int(c.storage_used_bytes or 0) for c in companies}
 
     # Single aggregate query for current month AI spend
     start_of_month = datetime.utcnow().replace(day=1, hour=0, minute=0, second=0, microsecond=0)
@@ -796,6 +833,8 @@ def list_companies(
             "max_branches": c.max_branches,
             "max_users": c.max_users,
             "storage_limit_bytes": c.storage_limit_bytes,
+            "storage_reserved_bytes": int(c.storage_reserved_bytes or 0),
+            "is_over_quota": (int(c.storage_used_bytes or 0) + int(c.storage_reserved_bytes or 0)) > int(c.storage_limit_bytes or 0),
             "monthly_ai_budget_cents": c.monthly_ai_budget_cents,
             "monthly_ai_budget_inr": c.monthly_ai_budget_inr or round(((c.monthly_ai_budget_cents or 0) / 100.0) * rate, 2),
             "branch_count": branch_counts.get(c.id, 0),
@@ -831,11 +870,13 @@ def get_company_detail(
 
     branch_count = db.query(func.count(Branch.id)).filter(Branch.company_id == company.id).scalar() or 0
     user_count = db.query(func.count(User.id)).filter(User.company_id == company.id, User.status == AccountStatus.ACTIVE).scalar() or 0
-    doc_count = db.query(func.count(Document.id)).filter(Document.company_id == company.id, Document.deleted_at.is_(None)).scalar() or 0
-    storage_used_bytes = db.query(func.coalesce(func.sum(Document.file_size), 0)).filter(
-        Document.company_id == company.id,
-        Document.deleted_at.is_(None),
-    ).scalar() or 0
+    doc_count = (
+        db.query(func.count(Document.id))
+        .filter(Document.company_id == company.id, Document.deleted_at.is_(None), Document.purged_at.is_(None))
+        .scalar()
+        or 0
+    )
+    storage_used_bytes = int(company.storage_used_bytes or 0)
 
     start_of_month = datetime.utcnow().replace(day=1, hour=0, minute=0, second=0, microsecond=0)
     ai_spent_cents = db.query(func.coalesce(func.sum(AIUsageLedger.cost_cents), 0)).filter(
@@ -1040,6 +1081,7 @@ DEFAULT_SYSTEM_DEFAULTS = {
     "default_max_users": 20,
     "default_storage_limit_bytes": 5368709120,  # 5 GB
     "default_monthly_ai_budget_cents": 2500,     # $25.00
+    "trash_retention_days": 30,
 }
 
 DEFAULT_AI_PROVIDERS = {
@@ -1170,5 +1212,315 @@ def update_system_settings(
     )
 
     return get_system_settings(admin_ctx=admin_ctx, db=db)
+
+
+# ── 14. CENTRALIZED STORAGE ADMINISTRATION & RECONCILIATION ───────────────────
+
+@router.get("/storage/overview")
+@requires(PLATFORM_MANAGE)
+def get_admin_storage_overview(
+    admin_ctx: MasterAdminContext = Depends(require_permission(PLATFORM_MANAGE)),
+    db: Session = Depends(get_db),
+):
+    """Platform-wide storage quota vs physical disk usage overview."""
+    from app.models import StorageObject, StorageObjectReplica, StorageReconciliationItem
+
+    companies = db.query(Company).order_by(Company.name.asc()).all()
+    company_summaries = [StorageManager.get_company_storage_summary(db, c.id) for c in companies]
+
+    total_quota_used = sum(s["used_bytes"] for s in company_summaries)
+    total_quota_reserved = sum(s["reserved_bytes"] for s in company_summaries)
+    total_quota_limit = sum(s["limit_bytes"] for s in company_summaries)
+    total_company_physical = sum(s["physical_bytes"] for s in company_summaries)
+
+    onboarding_bytes = int(
+        db.query(func.coalesce(func.sum(StorageObjectReplica.size_bytes), 0))
+        .join(StorageObject, StorageObject.id == StorageObjectReplica.storage_object_id)
+        .filter(
+            StorageObject.ownership_scope == "onboarding",
+            StorageObjectReplica.status.in_(("active", "pending_cleanup")),
+        )
+        .scalar()
+        or 0
+    )
+
+    open_missing = (
+        db.query(func.count(StorageReconciliationItem.id))
+        .filter(
+            StorageReconciliationItem.discrepancy_type == "missing_physical_file",
+            StorageReconciliationItem.resolution_status == "open",
+        )
+        .scalar()
+        or 0
+    )
+    open_duplicates = (
+        db.query(func.count(StorageReconciliationItem.id))
+        .filter(
+            StorageReconciliationItem.discrepancy_type == "legacy_duplicate_replica",
+            StorageReconciliationItem.resolution_status == "open",
+        )
+        .scalar()
+        or 0
+    )
+    failed_deletes = (
+        db.query(func.count(StorageObject.id))
+        .filter(StorageObject.status.in_(("pending_delete", "delete_failed")))
+        .scalar()
+        or 0
+    )
+
+    return {
+        "architecture_mode": StorageManager.get_architecture_mode(db),
+        "canonical_storage_path": str(settings.canonical_storage_path),
+        "canonical_onboarding_storage_path": str(settings.canonical_onboarding_storage_path),
+        "legacy_storage_paths": [str(p) for p in settings.legacy_storage_paths_list],
+        "trash_retention_days": StorageManager.get_trash_retention_days(db),
+        "total_quota_used_bytes": total_quota_used,
+        "total_quota_reserved_bytes": total_quota_reserved,
+        "total_quota_limit_bytes": total_quota_limit,
+        "total_company_physical_bytes": total_company_physical,
+        "onboarding_physical_bytes": onboarding_bytes,
+        "open_missing_files_count": int(open_missing),
+        "open_legacy_duplicates_count": int(open_duplicates),
+        "pending_or_failed_deletes_count": int(failed_deletes),
+        "companies": company_summaries,
+    }
+
+
+@router.get("/companies/{company_id}/storage")
+@requires(PLATFORM_MANAGE)
+def get_admin_company_storage_detail(
+    company_id: int,
+    admin_ctx: MasterAdminContext = Depends(require_permission(PLATFORM_MANAGE)),
+    db: Session = Depends(get_db),
+):
+    """Detailed storage summary, recent ledger, and open discrepancies for a company."""
+    from app.models import StorageLedger, StorageReconciliationItem
+
+    summary = StorageManager.get_company_storage_summary(db, company_id)
+    ledger = (
+        db.query(StorageLedger)
+        .filter(StorageLedger.company_id == company_id)
+        .order_by(StorageLedger.id.desc())
+        .limit(50)
+        .all()
+    )
+    items = (
+        db.query(StorageReconciliationItem)
+        .filter(StorageReconciliationItem.company_id == company_id)
+        .order_by(StorageReconciliationItem.id.desc())
+        .limit(100)
+        .all()
+    )
+    return {
+        "summary": summary,
+        "ledger": [
+            {
+                "id": l.id,
+                "event_type": l.event_type,
+                "delta_bytes": l.delta_bytes,
+                "balance_after_bytes": l.balance_after_bytes,
+                "storage_object_id": l.storage_object_id,
+                "description": l.description,
+                "created_at": l.created_at.isoformat() if l.created_at else None,
+            }
+            for l in ledger
+        ],
+        "reconciliation_items": [
+            {
+                "id": it.id,
+                "storage_object_id": it.storage_object_id,
+                "discrepancy_type": it.discrepancy_type,
+                "severity": it.severity,
+                "resolution_status": it.resolution_status,
+                "details_json": it.details_json,
+                "created_at": it.created_at.isoformat() if it.created_at else None,
+            }
+            for it in items
+        ],
+    }
+
+
+@router.post("/storage/backfill")
+@requires(PLATFORM_MANAGE)
+def trigger_storage_backfill(
+    request: Request,
+    company_id: Optional[int] = Query(default=None),
+    activate: bool = Query(default=True),
+    admin_ctx: MasterAdminContext = Depends(require_permission(PLATFORM_MANAGE)),
+    db: Session = Depends(get_db),
+):
+    """Idempotently backfill existing persistent files across canonical & legacy roots."""
+    result = StorageManager.run_backfill(
+        db, company_id=company_id, triggered_by=admin_ctx.admin_id, activate=activate
+    )
+    audit.record_event(
+        db=db,
+        action=STORAGE_BACKFILL,
+        request=request,
+        auth_context=admin_ctx,
+        object_type=ObjectType.STORAGE,
+        object_id=str(company_id or "all"),
+        metadata=result,
+    )
+    db.commit()
+    return result
+
+
+@router.post("/storage/reconcile")
+@requires(PLATFORM_MANAGE)
+def trigger_storage_reconciliation(
+    request: Request,
+    company_id: Optional[int] = Query(default=None),
+    admin_ctx: MasterAdminContext = Depends(require_permission(PLATFORM_MANAGE)),
+    db: Session = Depends(get_db),
+):
+    """Run storage verification, missing/restored file recovery, and counter resync."""
+    result = StorageManager.reconcile_storage(
+        db, company_id=company_id, triggered_by=admin_ctx.admin_id
+    )
+    audit.record_event(
+        db=db,
+        action=STORAGE_RECONCILE,
+        request=request,
+        auth_context=admin_ctx,
+        object_type=ObjectType.STORAGE,
+        object_id=str(company_id or "all"),
+        metadata=result,
+    )
+    db.commit()
+    return result
+
+
+@router.post("/storage/cleanup-legacy-replicas")
+@requires(PLATFORM_MANAGE)
+def trigger_legacy_replica_cleanup(
+    request: Request,
+    company_id: Optional[int] = Query(default=None),
+    admin_ctx: MasterAdminContext = Depends(require_permission(PLATFORM_MANAGE)),
+    db: Session = Depends(get_db),
+):
+    """Verify canonical copy + SHA-256 and safely remove redundant legacy mirror copies."""
+    result = StorageManager.cleanup_verified_legacy_replicas(
+        db, company_id=company_id, triggered_by=admin_ctx.admin_id
+    )
+    audit.record_event(
+        db=db,
+        action=STORAGE_LEGACY_CLEANUP,
+        request=request,
+        auth_context=admin_ctx,
+        object_type=ObjectType.STORAGE,
+        object_id=str(company_id or "all"),
+        metadata=result,
+    )
+    db.commit()
+    return result
+
+
+@router.post("/storage/objects/{storage_object_id}/restore-missing")
+@requires(PLATFORM_MANAGE)
+def trigger_missing_object_restore(
+    storage_object_id: int,
+    request: Request,
+    force: bool = Query(default=False),
+    admin_ctx: MasterAdminContext = Depends(require_permission(PLATFORM_MANAGE)),
+    db: Session = Depends(get_db),
+):
+    """Verify and reinstate a previously missing storage object when restored to disk."""
+    result = StorageManager.restore_missing_object(
+        db, storage_object_id=storage_object_id, force=force, restored_by=admin_ctx.admin_id
+    )
+    audit.record_event(
+        db=db,
+        action=STORAGE_MISSING_RESTORE,
+        request=request,
+        auth_context=admin_ctx,
+        object_type=ObjectType.STORAGE,
+        object_id=str(storage_object_id),
+        metadata=result,
+    )
+    db.commit()
+    return result
+
+
+@router.post("/storage/purge-expired-trash")
+@requires(PLATFORM_MANAGE)
+def trigger_expired_trash_purge(
+    request: Request,
+    admin_ctx: MasterAdminContext = Depends(require_permission(PLATFORM_MANAGE)),
+    db: Session = Depends(get_db),
+):
+    """Manually execute automatic purge for documents past their Trash retention deadline."""
+    purged_count = StorageManager.purge_expired_trash(db)
+    audit.record_event(
+        db=db,
+        action=STORAGE_TRASH_PURGE,
+        request=request,
+        auth_context=admin_ctx,
+        object_type=ObjectType.STORAGE,
+        object_id="trash",
+        metadata={"purged_count": purged_count},
+    )
+    db.commit()
+    return {"purged_count": purged_count}
+
+
+@router.get("/storage/reconciliation-items")
+@requires(PLATFORM_MANAGE)
+def list_reconciliation_items(
+    status_filter: Optional[str] = Query(default="open"),
+    discrepancy_type: Optional[str] = Query(default=None),
+    company_id: Optional[int] = Query(default=None),
+    limit: int = Query(default=100, ge=1, le=500),
+    admin_ctx: MasterAdminContext = Depends(require_permission(PLATFORM_MANAGE)),
+    db: Session = Depends(get_db),
+):
+    """List storage reconciliation discrepancies."""
+    from app.models import StorageReconciliationItem
+
+    q = db.query(StorageReconciliationItem)
+    if status_filter and status_filter != "all":
+        q = q.filter(StorageReconciliationItem.resolution_status == status_filter)
+    if discrepancy_type:
+        q = q.filter(StorageReconciliationItem.discrepancy_type == discrepancy_type)
+    if company_id is not None:
+        q = q.filter(StorageReconciliationItem.company_id == company_id)
+
+    items = q.order_by(StorageReconciliationItem.id.desc()).limit(limit).all()
+    return [
+        {
+            "id": it.id,
+            "run_id": it.run_id,
+            "company_id": it.company_id,
+            "storage_object_id": it.storage_object_id,
+            "discrepancy_type": it.discrepancy_type,
+            "severity": it.severity,
+            "resolution_status": it.resolution_status,
+            "details_json": it.details_json,
+            "resolved_at": it.resolved_at.isoformat() if it.resolved_at else None,
+            "created_at": it.created_at.isoformat() if it.created_at else None,
+        }
+        for it in items
+    ]
+
+
+@router.post("/storage/reconciliation-items/{item_id}/ignore")
+@requires(PLATFORM_MANAGE)
+def ignore_reconciliation_item(
+    item_id: int,
+    admin_ctx: MasterAdminContext = Depends(require_permission(PLATFORM_MANAGE)),
+    db: Session = Depends(get_db),
+):
+    """Mark an open reconciliation discrepancy as acknowledged/ignored."""
+    from app.models import StorageReconciliationItem
+
+    item = db.query(StorageReconciliationItem).filter(StorageReconciliationItem.id == item_id).first()
+    if not item:
+        raise HTTPException(status_code=404, detail="Reconciliation item not found")
+    item.resolution_status = "ignored"
+    item.resolved_at = datetime.utcnow()
+    item.resolved_by = admin_ctx.admin_id
+    db.commit()
+    return {"status": "ignored", "id": item_id}
 
 

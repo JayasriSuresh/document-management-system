@@ -9,6 +9,7 @@ import TemplateManagementView from '../components/TemplateManagementView';
 import CompanyAIUsageReportView from '../components/CompanyAIUsageReportView';
 import CompanyJobsView from '../components/CompanyJobsView';
 import DocumentsPage from './DocumentsPage';
+import { formatStorageBytes } from '../components/StorageQuotaBar';
 
 const INDIAN_STATES = [
   'Andhra Pradesh', 'Arunachal Pradesh', 'Assam', 'Bihar', 'Chandigarh',
@@ -780,21 +781,32 @@ function CompanyDashboardView({ switchTab, showToast, branchesList = [] }) {
         </div>
 
         {/* Card 3: Storage */}
-        <div style={{ backgroundColor: '#ffffff', borderRadius: '12px', border: '1px solid #e2e8f0', padding: '20px', boxShadow: '0 1px 3px rgba(0,0,0,0.02)' }}>
+        <div style={{ backgroundColor: '#ffffff', borderRadius: '12px', border: quotas?.is_over_quota ? '1px solid #fecaca' : '1px solid #e2e8f0', padding: '20px', boxShadow: '0 1px 3px rgba(0,0,0,0.02)' }}>
           <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '8px' }}>
             <span style={{ fontSize: '12px', fontWeight: 600, color: '#64748b', textTransform: 'uppercase', letterSpacing: '0.5px' }}>
               Storage Volume
             </span>
-            <div style={{ width: '28px', height: '28px', borderRadius: '6px', backgroundColor: '#fff7ed', color: '#ea580c', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
-              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><ellipse cx="12" cy="5" rx="9" ry="3"/><path d="M21 12c0 1.66-4 3-9 3s-9-1.34-9-3"/><path d="M3 5v14c0 1.66 4 3 9 3s9-1.34 9-3V5"/></svg>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+              {quotas?.is_over_quota && (
+                <span style={{ fontSize: 10.5, fontWeight: 700, padding: '2px 6px', borderRadius: 6, backgroundColor: '#fee2e2', color: '#991b1b' }}>
+                  OVER QUOTA
+                </span>
+              )}
+              <div style={{ width: '28px', height: '28px', borderRadius: '6px', backgroundColor: '#fff7ed', color: '#ea580c', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><ellipse cx="12" cy="5" rx="9" ry="3"/><path d="M21 12c0 1.66-4 3-9 3s-9-1.34-9-3"/><path d="M3 5v14c0 1.66 4 3 9 3s9-1.34 9-3V5"/></svg>
+              </div>
             </div>
           </div>
-          <div style={{ fontSize: '20px', fontWeight: 700, color: '#0f172a' }}>
-            {documents.storage_used_mb !== undefined ? documents.storage_used_mb : ((quotas?.storage_used_bytes || 0) / (1024 * 1024)).toFixed(1)} MB
-            <span style={{ fontSize: '13px', fontWeight: 500, color: '#64748b' }}> / {((quotas?.storage_limit_bytes || 0) / (1024 * 1024 * 1024)).toFixed(0)} GB</span>
+          <div style={{ fontSize: '20px', fontWeight: 700, color: quotas?.is_over_quota ? '#b91c1c' : '#0f172a' }}>
+            {formatStorageBytes(quotas?.storage_used_bytes || 0)}
+            <span style={{ fontSize: '13px', fontWeight: 500, color: '#64748b' }}> / {formatStorageBytes(quotas?.storage_limit_bytes || 0)}</span>
           </div>
           <div style={{ marginTop: '10px', height: '5px', width: '100%', backgroundColor: '#f1f5f9', borderRadius: '3px', overflow: 'hidden' }}>
-            <div style={{ height: '100%', width: `${Math.min(quotas?.storage_usage_pct || 0, 100)}%`, backgroundColor: quotas?.storage_usage_pct > 80 ? '#ef233c' : '#10b981' }} />
+            <div style={{ height: '100%', width: `${Math.min(quotas?.storage_usage_pct || 0, 100)}%`, backgroundColor: quotas?.is_over_quota ? '#dc2626' : (quotas?.storage_usage_pct > 80 ? '#f59e0b' : '#10b981') }} />
+          </div>
+          <div style={{ fontSize: '11px', color: '#64748b', marginTop: '6px', display: 'flex', justifyContent: 'space-between', flexWrap: 'wrap', gap: 4 }}>
+            <span>Trash: {formatStorageBytes(quotas?.soft_deleted_bytes || 0)}</span>
+            <span>Physical: {formatStorageBytes(quotas?.storage_physical_bytes || quotas?.storage_used_bytes || 0)}</span>
           </div>
         </div>
 

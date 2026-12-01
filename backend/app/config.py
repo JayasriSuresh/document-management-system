@@ -5,11 +5,25 @@ All settings are read from environment variables (or .env) via Pydantic Settings
 Production startup validation is enforced in app/main.py via validate_production_config().
 """
 
+import os
 import sys
 import secrets
+from pathlib import Path
 from typing import Literal, Optional
 
+from pydantic import model_validator
 from pydantic_settings import BaseSettings
+
+BACKEND_DIR = Path(__file__).resolve().parents[1]
+PROJECT_ROOT = Path(__file__).resolve().parents[2]
+
+
+def _resolve_storage_dir(raw_path: str, anchor: Path = BACKEND_DIR) -> str:
+    """Resolve storage paths to a deterministic canonical absolute path."""
+    p = Path(raw_path).expanduser()
+    if not p.is_absolute():
+        p = anchor / p
+    return str(p.resolve())
 
 
 _KNOWN_WEAK_SECRETS = {
@@ -28,6 +42,11 @@ class Settings(BaseSettings):
     ACCESS_TOKEN_EXPIRE_MINUTES: int = 15
     REFRESH_TOKEN_EXPIRE_DAYS: int = 7
     STORAGE_PATH: str = "./storage/documents"
+    ONBOARDING_STORAGE_PATH: str = "./storage/onboarding"
+    LEGACY_STORAGE_PATHS: str = ""
+    LEGACY_ONBOARDING_STORAGE_PATHS: str = ""
+    STORAGE_RESERVATION_TTL_SECONDS: int = 900
+    DEFAULT_TRASH_RETENTION_DAYS: int = 30
     GEMINI_API_KEY: Optional[str] = None
 
     # ── Environment mode ─────────────────────────────────────────────────────
@@ -92,7 +111,53 @@ class Settings(BaseSettings):
         env_file = ".env"
         extra = "ignore"
 
+    @model_validator(mode="after")
+    def _normalize_storage_paths(self):
+        self.STORAGE_PATH = _resolve_storage_dir(self.STORAGE_PATH, BACKEND_DIR)
+        self.ONBOARDING_STORAGE_PATH = _resolve_storage_dir(self.ONBOARDING_STORAGE_PATH, BACKEND_DIR)
+        return self
+
     # ── Derived helpers ───────────────────────────────────────────────────────
+    @property
+    def canonical_storage_path(self) -> Path:
+        return Path(_resolve_storage_dir(self.STORAGE_PATH, BACKEND_DIR))
+
+    @property
+    def canonical_onboarding_storage_path(self) -> Path:
+        return Path(_resolve_storage_dir(self.ONBOARDING_STORAGE_PATH, BACKEND_DIR))
+
+    @property
+    def legacy_storage_paths_list(self) -> list[Path]:
+        candidates: list[Path] = []
+        if self.LEGACY_STORAGE_PATHS.strip():
+            for raw in self.LEGACY_STORAGE_PATHS.split(","):
+                if raw.strip():
+                    candidates.append(Path(_resolve_storage_dir(raw.strip(), PROJECT_ROOT)))
+        # Include standard legacy root directories if distinct from canonical root
+        canonical = self.canonical_storage_path
+        for fallback in (
+            (PROJECT_ROOT / "storage" / "documents").resolve(),
+            (BACKEND_DIR / "storage" / "documents").resolve(),
+        ):
+            if fallback != canonical and fallback not in candidates:
+                candidates.append(fallback)
+        return candidates
+
+    @property
+    def legacy_onboarding_paths_list(self) -> list[Path]:
+        candidates: list[Path] = []
+        if self.LEGACY_ONBOARDING_STORAGE_PATHS.strip():
+            for raw in self.LEGACY_ONBOARDING_STORAGE_PATHS.split(","):
+                if raw.strip():
+                    candidates.append(Path(_resolve_storage_dir(raw.strip(), PROJECT_ROOT)))
+        canonical = self.canonical_onboarding_storage_path
+        for fallback in (
+            (PROJECT_ROOT / "storage" / "onboarding").resolve(),
+            (BACKEND_DIR / "storage" / "onboarding").resolve(),
+        ):
+            if fallback != canonical and fallback not in candidates:
+                candidates.append(fallback)
+        return candidates
     @property
     def is_production(self) -> bool:
         return self.APP_ENV == "production"
