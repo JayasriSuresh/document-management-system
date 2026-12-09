@@ -272,6 +272,59 @@ def update_company_admin_policy(
     )
 
 
+@router.get("/api/admin/rbac/role-requests")
+@requires(ROLE_APPROVE_REQUEST)
+def list_platform_role_requests(
+    company_id: Optional[int] = Query(None, ge=1),
+    status_filter: Optional[str] = Query("pending_review", alias="status"),
+    page: int = Query(1, ge=1),
+    page_size: int = Query(25, ge=1, le=100),
+    db: Session = Depends(get_db),
+    admin_ctx: MasterAdminContext = Depends(require_permission(ROLE_APPROVE_REQUEST)),
+):
+    _ensure_platform_ctx(admin_ctx)
+    q = db.query(RoleChangeRequest).filter(RoleChangeRequest.request_type == "grant_global_admin")
+    if company_id is not None:
+        q = q.filter(RoleChangeRequest.company_id == company_id)
+    if status_filter:
+        q = q.filter(RoleChangeRequest.status == status_filter)
+
+    total = q.count()
+    items = (
+        q.order_by(RoleChangeRequest.created_at.desc(), RoleChangeRequest.id.desc())
+        .offset((page - 1) * page_size)
+        .limit(page_size)
+        .all()
+    )
+    comp_ids = {r.company_id for r in items}
+    comp_map = (
+        {c.id: c for c in db.query(Company).filter(Company.id.in_(comp_ids)).all()}
+        if comp_ids
+        else {}
+    )
+    return {
+        "total": total,
+        "page": page,
+        "page_size": page_size,
+        "items": [
+            {
+                "id": r.id,
+                "company_id": r.company_id,
+                "company_name": comp_map[r.company_id].name if r.company_id in comp_map else None,
+                "company_code": comp_map[r.company_id].code if r.company_id in comp_map else None,
+                "request_type": r.request_type,
+                "target_user_id": r.target_user_id,
+                "status": r.status,
+                "reason": r.reason,
+                "decision_reason": r.decision_reason,
+                "created_at": r.created_at,
+                "reviewed_at": r.reviewed_at,
+            }
+            for r in items
+        ],
+    }
+
+
 @router.post("/api/admin/rbac/companies/{company_id}/role-requests/{request_id}/approve")
 @requires(ROLE_APPROVE_REQUEST)
 def master_admin_approve_role_request(
@@ -886,6 +939,52 @@ def list_branch_rbac_users(
         })
 
     return {"total": total, "page": page, "page_size": page_size, "items": items}
+
+
+@router.get("/api/branch/rbac/permissions")
+@requires(ROLE_REQUEST_CHANGE)
+def get_branch_rbac_permission_catalogue(
+    branch_id: Optional[int] = Query(None, ge=1),
+    db: Session = Depends(get_db),
+    ctx: AuthContext = Depends(require_permission(ROLE_REQUEST_CHANGE)),
+):
+    if isinstance(ctx, MasterAdminContext) or not getattr(ctx, "company_id", None):
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Not accessible to Master Admin.")
+    if not ctx.is_global_admin:
+        auth_branches = set(ctx.assigned_branch_ids or ())
+        if not auth_branches:
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="No authorized branch assigned.")
+        if branch_id is not None and branch_id not in auth_branches:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail=f"Permission denied: Branch #{branch_id} is outside your authorized branch scope.",
+            )
+
+    policy_rows = (
+        db.query(CompanyAdminPolicy)
+        .filter(CompanyAdminPolicy.company_id == ctx.company_id)
+        .all()
+    )
+    policy_map = {p.permission_code: p for p in policy_rows}
+    codes = sorted(ALL_PERMISSIONS)
+    items = []
+    for code in codes:
+        meta = PERMISSION_METADATA.get(code, {"category": "General", "description": code})
+        is_platform = code in PLATFORM_TENANT_PROHIBITED
+        is_company_only = code in COMPANY_ONLY_PERMISSIONS
+        pol = policy_map.get(code)
+        delegatable_for_branch = (
+            not is_platform
+            and not is_company_only
+            and bool(pol and pol.can_delegate)
+        )
+        items.append({
+            "code": code,
+            "category": meta["category"],
+            "description": meta["description"],
+            "delegatable_for_branch_role": delegatable_for_branch,
+        })
+    return {"total": len(items), "items": items}
 
 
 @router.get("/api/branch/rbac/uploaders")

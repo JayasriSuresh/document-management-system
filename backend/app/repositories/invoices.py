@@ -73,9 +73,16 @@ class InvoiceRepository(BaseTenantRepository[Invoice]):
         if invoice_type and invoice_type != "all":
             query = query.filter(Invoice.invoice_type == invoice_type)
 
-        # 3. Staff / Uploader Access Rules
-        if not (self.auth_context.is_global_admin or self.auth_context.role == UserRole.ADMIN):
+        # 3. Staff / Uploader / Own-Scope Access Rules
+        is_enforced = getattr(self.auth_context, "rbac_mode", "legacy") == "enforced"
+        has_company_or_branch_scope = (
+            "document.view_company" in self.auth_context.permissions
+            or "document.view_branch" in self.auth_context.permissions
+            or (not is_enforced and (self.auth_context.is_global_admin or self.auth_context.role == UserRole.ADMIN))
+        )
+        if not has_company_or_branch_scope:
             cutoff = datetime.now(timezone.utc) - timedelta(days=30)
+            allowed_branches = self.auth_context.assigned_branch_ids if is_enforced else {self.auth_context.branch_id}
             copy_cond = and_(
                 Invoice.kind == "copy",
                 Invoice.created_at >= cutoff,
@@ -83,7 +90,7 @@ class InvoiceRepository(BaseTenantRepository[Invoice]):
             )
             gen_cond = and_(
                 Invoice.kind == "generated",
-                Invoice.branch_id == self.auth_context.branch_id,
+                Invoice.branch_id.in_(allowed_branches) if is_enforced else Invoice.branch_id == self.auth_context.branch_id,
                 or_(Invoice.status != "draft", Invoice.created_by == self.auth_context.user_id),
             )
             query = query.filter(or_(copy_cond, gen_cond))
@@ -171,10 +178,10 @@ class InvoiceRepository(BaseTenantRepository[Invoice]):
         from app.auth.permissions import DOCUMENT_MOVE_FOLDER
         from app.services.folder_service import FolderService
 
+        is_enforced = getattr(self.auth_context, "rbac_mode", "legacy") == "enforced"
         if not (
-            self.auth_context.is_global_admin
-            or self.auth_context.role == UserRole.ADMIN
-            or DOCUMENT_MOVE_FOLDER in self.auth_context.permissions
+            DOCUMENT_MOVE_FOLDER in self.auth_context.permissions
+            or (not is_enforced and (self.auth_context.is_global_admin or self.auth_context.role == UserRole.ADMIN))
         ):
             raise HTTPException(
                 status_code=status.HTTP_403_FORBIDDEN,
@@ -219,7 +226,11 @@ class InvoiceRepository(BaseTenantRepository[Invoice]):
             FolderService._assert_branch_active(
                 self.db, self.auth_context.company_id, inv.branch_id, "move invoices"
             )
-            if not self.auth_context.is_global_admin:
+            has_company_scope = (
+                "document.view_company" in self.auth_context.permissions
+                or (not is_enforced and self.auth_context.is_global_admin)
+            )
+            if not has_company_scope:
                 if inv.branch_id not in self.auth_context.assigned_branch_ids and inv.branch_id != self.auth_context.branch_id:
                     raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Access denied to invoice branch.")
                 if inv.folder_id is not None:

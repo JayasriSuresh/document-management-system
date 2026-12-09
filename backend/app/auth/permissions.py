@@ -29,6 +29,7 @@ INVOICE_CREATE = "invoice.create"
 INVOICE_SALES_CREATE = "invoice.sales.create"
 INVOICE_SALES_EDIT = "invoice.sales.edit"
 INVOICE_SALES_DISCARD = "invoice.sales.discard"
+INVOICE_SALES_MANAGE_ALL_DRAFTS = "invoice.sales.manage_all_drafts"
 INVOICE_SALES_SUBMIT = "invoice.sales.submit"
 INVOICE_SALES_APPROVE = "invoice.sales.approve"
 INVOICE_SALES_CANCEL = "invoice.sales.cancel"
@@ -131,6 +132,7 @@ ALL_PERMISSIONS: FrozenSet[str] = frozenset({
     INVOICE_SALES_CREATE,
     INVOICE_SALES_EDIT,
     INVOICE_SALES_DISCARD,
+    INVOICE_SALES_MANAGE_ALL_DRAFTS,
     INVOICE_SALES_SUBMIT,
     INVOICE_SALES_APPROVE,
     INVOICE_SALES_CANCEL,
@@ -213,6 +215,7 @@ PERMISSION_METADATA: Dict[str, Dict[str, str]] = {
     INVOICE_SALES_CREATE: {"category": "Sales Invoices", "description": "Create draft outbound sales invoices."},
     INVOICE_SALES_EDIT: {"category": "Sales Invoices", "description": "Edit draft outbound sales invoices."},
     INVOICE_SALES_DISCARD: {"category": "Sales Invoices", "description": "Discard draft outbound sales invoices."},
+    INVOICE_SALES_MANAGE_ALL_DRAFTS: {"category": "Sales Invoices", "description": "Edit or discard another user's draft sales invoice within authorized branch/company scope."},
     INVOICE_SALES_SUBMIT: {"category": "Sales Invoices", "description": "Submit draft sales invoices for approval."},
     INVOICE_SALES_APPROVE: {"category": "Sales Invoices", "description": "Approve or reject submitted sales invoices."},
     INVOICE_SALES_CANCEL: {"category": "Sales Invoices", "description": "Cancel issued sales invoices."},

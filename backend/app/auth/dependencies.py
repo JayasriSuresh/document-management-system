@@ -82,19 +82,20 @@ class PermissionChecker:
         else:
             ctx = _build_auth_context(token, db)
 
-        legacy_allowed = can(ctx, self.permission)
+        mode = getattr(ctx, "rbac_mode", "legacy") if isinstance(ctx, AuthContext) else "legacy"
+        allowed = can(ctx, self.permission)
 
-        if isinstance(ctx, AuthContext) and getattr(ctx, "rbac_mode", "legacy") == "shadow":
+        if isinstance(ctx, AuthContext) and mode == "shadow":
             from app.auth.dynamic_rbac import run_shadow_comparison
             run_shadow_comparison(
                 db,
                 company_id=ctx.company_id,
                 user_id=ctx.user_id,
                 permission_code=self.permission,
-                legacy_allowed=legacy_allowed,
+                legacy_allowed=allowed,
             )
 
-        if not legacy_allowed:
+        if not allowed:
             role_hint = "Staff cannot delete documents. " if (getattr(ctx, "is_staff", False) and self.permission == "document.delete") else ""
             raise HTTPException(
                 status_code=status.HTTP_403_FORBIDDEN,

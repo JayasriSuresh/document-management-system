@@ -258,7 +258,42 @@ class AuthService:
             )
 
         # Enforce portal role eligibility
-        if normalized_portal == "company":
+        rbac_mode = (getattr(user.company, "rbac_mode", "legacy") or "legacy").strip().lower() if user.company else "legacy"
+        if rbac_mode == "enforced":
+            from app.auth.dynamic_rbac import resolve_dynamic_authz
+
+            dyn_res = resolve_dynamic_authz(db, user, user.company)
+            if not dyn_res.allowed:
+                raise HTTPException(
+                    status_code=status.HTTP_403_FORBIDDEN,
+                    detail=dyn_res.reason or "Dynamic RBAC authorization denied.",
+                )
+            if normalized_portal == "company":
+                company_portal_perms = {
+                    "company.manage",
+                    "company.view",
+                    "mfa.manage_company",
+                    "role.create",
+                    "role.approve_request",
+                    "branch.create",
+                    "user.invite",
+                }
+                if dyn_res.role_code != "GLOBAL_ADMIN" and not any(
+                    p in dyn_res.effective_permissions for p in company_portal_perms
+                ):
+                    raise HTTPException(
+                        status_code=status.HTTP_403_FORBIDDEN,
+                        detail="Access denied: Account is not authorized for the Company Admin Portal.",
+                    )
+                target_audience = settings.JWT_AUDIENCE_COMPANY
+            elif normalized_portal == "app":
+                if dyn_res.role_code == "GLOBAL_ADMIN":
+                    raise HTTPException(
+                        status_code=status.HTTP_403_FORBIDDEN,
+                        detail="Access denied: Account is not authorized for the Branch Workspace Portal. Use the Company Portal.",
+                    )
+                target_audience = settings.JWT_AUDIENCE_APP
+        elif normalized_portal == "company":
             if user.role != UserRole.GLOBAL_ADMIN:
                 logger.warning(
                     "Cross-portal access denied: user %s (role=%s) cannot access Company Admin Portal",

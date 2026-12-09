@@ -76,13 +76,27 @@ def get_caller_authorized_branch_ids(auth_ctx: AuthContext, db: Session) -> Set[
     - Branch Admin (ADMIN): Primary branch_id plus any secondary branch with an active ADMIN assignment.
     - Non-admins: Empty set.
     """
-    if auth_ctx.is_global_admin or "company.manage" in auth_ctx.permissions:
+    if auth_ctx.is_global_admin or "company.manage" in auth_ctx.permissions or (
+        getattr(auth_ctx, "rbac_mode", "legacy") == "enforced" and "user.view" in auth_ctx.permissions
+    ):
         return {
             b_id
             for (b_id,) in db.query(Branch.id)
             .filter(Branch.company_id == auth_ctx.company_id)
             .all()
         }
+
+    if getattr(auth_ctx, "rbac_mode", "legacy") == "enforced":
+        branch_user_perms = {
+            "user.view_branch",
+            "user.invite_branch",
+            "user.update_branch",
+            "user.deactivate_branch",
+            "user.activate_branch",
+        }
+        if any(p in auth_ctx.permissions for p in branch_user_perms):
+            return set(auth_ctx.assigned_branch_ids)
+        return set()
 
     is_admin = auth_ctx.role == UserRole.ADMIN
     if not is_admin:
@@ -108,18 +122,29 @@ def get_caller_authorized_branch_ids(auth_ctx: AuthContext, db: Session) -> Set[
 
 def is_target_admin(user: User, db: Session) -> bool:
     """
-    Checks if a target user holds an administrative role (GLOBAL_ADMIN or ADMIN)
-    via their user.role or any active UserRoleAssignment.
+    Checks if a target user holds an administrative or company-wide role
+    via active UserRoleAssignment (CompanyRole) or legacy user.role.
     """
-    if user.role in (UserRole.GLOBAL_ADMIN, UserRole.ADMIN):
+    from app.models import Company, CompanyRole
+    from sqlalchemy import or_
+
+    company = db.query(Company).filter(Company.id == user.company_id).first()
+    is_enforced = ((getattr(company, "rbac_mode", "legacy") or "legacy").strip().lower() == "enforced")
+
+    if not is_enforced and user.role in (UserRole.GLOBAL_ADMIN, UserRole.ADMIN):
         return True
 
     has_admin_assign = (
         db.query(UserRoleAssignment.id)
+        .outerjoin(CompanyRole, UserRoleAssignment.role_id == CompanyRole.id)
         .filter(
             UserRoleAssignment.user_id == user.id,
             UserRoleAssignment.status == "active",
-            UserRoleAssignment.role.in_(("GLOBAL_ADMIN", "ADMIN")),
+            or_(
+                UserRoleAssignment.role.in_(("GLOBAL_ADMIN", "ADMIN")),
+                CompanyRole.code.in_(("GLOBAL_ADMIN", "ADMIN")),
+                CompanyRole.scope_type == "company",
+            ),
         )
         .first()
     )

@@ -125,6 +125,7 @@ async function main() {
   await api.getCompanyAdminPolicy(12);
   await api.updateCompanyAdminPolicy(12, { expected_version: 1, reason: 'Enable upload', updates: [] });
   await api.masterAdminApproveRoleRequest(12, 99, { decision_reason: 'Approved by MA' });
+  await api.listAdminRoleRequests({ companyId: 12, status: 'pending_review', page: 1, pageSize: 25 });
 
   await api.getCompanyRbacPermissions();
   await api.listCompanyRbacRoles({ includeRetired: true, page: 2, pageSize: 25 });
@@ -140,6 +141,7 @@ async function main() {
   await api.rejectCompanyRoleRequest(8, { decision_reason: 'Reject' });
 
   await api.listBranchRbacUsers({ branchId: 3, search: 'alice' });
+  await api.getBranchRbacPermissions(3);
   await api.listBranchUploaders();
   await api.assignBranchUploader(5, { branch_id: 3, reason: 'Assign uploader' });
   await api.revokeBranchUploader(5, { reason: 'Revoke uploader' });
@@ -147,17 +149,19 @@ async function main() {
   await api.listBranchRoleRequests();
   await api.withdrawBranchRoleRequest(11);
 
-  assert.strictEqual(calls.length, 23);
+  assert.strictEqual(calls.length, 25);
   assert.strictEqual(calls[0].url, '/api/admin/rbac/permissions');
   assert.strictEqual(calls[1].url, '/api/admin/rbac/companies/12/admin-policy');
   assert.strictEqual(calls[2].method, 'PUT');
-  assert.strictEqual(calls[4].url, '/api/company/rbac/permissions');
-  assert.ok(calls[5].url.includes('/api/company/rbac/roles?include_retired=true&page=2&page_size=25'));
-  assert.ok(calls[10].url.includes('/api/company/rbac/users?') && calls[10].url.includes('missing_assignment_only=true'));
-  assert.strictEqual(calls[11].method, 'PUT');
-  assert.strictEqual(calls[16].url, '/api/branch/rbac/users?page=1&page_size=25&branch_id=3&search=alice');
-  assert.strictEqual(calls[18].url, '/api/branch/rbac/users/5/uploader');
-  assert.strictEqual(calls[22].url, '/api/branch/rbac/role-requests/11/withdraw');
+  assert.strictEqual(calls[4].url, '/api/admin/rbac/role-requests?company_id=12&status=pending_review&page=1&page_size=25');
+  assert.strictEqual(calls[5].url, '/api/company/rbac/permissions');
+  assert.ok(calls[6].url.includes('/api/company/rbac/roles?include_retired=true&page=2&page_size=25'));
+  assert.ok(calls[11].url.includes('/api/company/rbac/users?') && calls[11].url.includes('missing_assignment_only=true'));
+  assert.strictEqual(calls[12].method, 'PUT');
+  assert.strictEqual(calls[17].url, '/api/branch/rbac/users?page=1&page_size=25&branch_id=3&search=alice');
+  assert.strictEqual(calls[18].url, '/api/branch/rbac/permissions?branch_id=3');
+  assert.strictEqual(calls[20].url, '/api/branch/rbac/users/5/uploader');
+  assert.strictEqual(calls[24].url, '/api/branch/rbac/role-requests/11/withdraw');
 
   // Verify 403 / 409 ApiError propagation
   globalThis.fetch = async () => ({

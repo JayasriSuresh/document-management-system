@@ -439,6 +439,10 @@ def test_branch_admin_cannot_manage_users_outside_scope_or_admins(db: Session):
     # User in completely unauthorized branch
     other_branch_user = User(company_id=40, branch_id=5648, name="Other Branch Staff", email=f"other_{uuid.uuid4().hex[:6]}@example.com", password_hash=ca.password_hash, role=UserRole.STAFF, status=AccountStatus.ACTIVE)
     db.add(other_branch_user)
+    db.flush()
+    sys_roles = RbacService.ensure_company_system_roles(db, 40)
+    db.add(UserBranchAssignment(company_id=40, user_id=other_branch_user.id, branch_id=5648, is_primary=True))
+    db.add(UserRoleAssignment(company_id=40, user_id=other_branch_user.id, role_id=sys_roles["STAFF"].id, role="STAFF", scope_type="branch", scope_id=5648, status="active"))
     db.commit()
 
     res_unauth = client.post(f"/api/branch/users/{other_branch_user.id}/deactivate", headers=ba_headers)
@@ -460,6 +464,10 @@ def test_multibranch_admin_can_manage_users_in_all_authorized_branches(db: Sessi
     pwd_hash = get_password_hash("Pasword@123")
     user_b2 = User(company_id=40, branch_id=5648, name="Branch 2 Staff", email=f"b2_staff_{uuid.uuid4().hex[:6]}@example.com", password_hash=pwd_hash, role=UserRole.STAFF, status=AccountStatus.ACTIVE)
     db.add(user_b2)
+    db.flush()
+    sys_roles = RbacService.ensure_company_system_roles(db, 40)
+    db.add(UserBranchAssignment(company_id=40, user_id=user_b2.id, branch_id=5648, is_primary=True))
+    db.add(UserRoleAssignment(company_id=40, user_id=user_b2.id, role_id=sys_roles["STAFF"].id, role="STAFF", scope_type="branch", scope_id=5648, status="active"))
     db.commit()
 
     _, ba_headers = _login("samrethi@example.com", portal="app")

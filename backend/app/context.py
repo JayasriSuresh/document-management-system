@@ -64,17 +64,25 @@ class AuthContext:
     permissions: Set[str] = field(default_factory=set)
     assignments: tuple = field(default_factory=tuple)
     rbac_mode: str = "legacy"
+    dynamic_role_code: Optional[str] = None
+    dynamic_branch_ids: Optional[tuple] = None
 
     @property
     def is_global_admin(self) -> bool:
+        if self.rbac_mode == "enforced":
+            return self.dynamic_role_code == "GLOBAL_ADMIN"
         return self.role == UserRole.GLOBAL_ADMIN
 
     @property
     def is_admin(self) -> bool:
+        if self.rbac_mode == "enforced":
+            return self.dynamic_role_code in ("ADMIN", "GLOBAL_ADMIN")
         return self.role in (UserRole.ADMIN, UserRole.GLOBAL_ADMIN)
 
     @property
     def is_staff(self) -> bool:
+        if self.rbac_mode == "enforced":
+            return self.dynamic_role_code == "STAFF"
         return self.role == UserRole.STAFF
 
     @property
@@ -85,10 +93,14 @@ class AuthContext:
     def assigned_branch_ids(self) -> Set[int]:
         """
         Set of all branch IDs the user is authorized to access.
-        For GLOBAL_ADMIN or users with company-wide document view, this is empty/None representing company-wide access.
+        For GLOBAL_ADMIN or users with company-wide document view, this is empty representing company-wide access.
         For branch-scoped roles, includes the primary branch_id plus any secondary branches
-        from UserRoleAssignment records.
+        from UserRoleAssignment records (or UserBranchAssignment in enforced mode).
         """
+        if self.rbac_mode == "enforced":
+            if "document.view_company" in self.permissions:
+                return set()
+            return set(self.dynamic_branch_ids or ())
         if self.is_global_admin or "document.view_company" in self.permissions:
             return set()
         branches = {self.branch_id}
@@ -367,7 +379,34 @@ def _build_auth_context(
             )
 
     # ── Resolve Module 4 Role Assignments & Effective Permissions ──────────
-    perms, assignment_records = resolve_user_permissions_and_assignments(user, db)
+    rbac_mode = (getattr(company, "rbac_mode", "legacy") or "legacy").strip().lower()
+    dynamic_role_code: Optional[str] = None
+    dynamic_branch_ids: Optional[tuple] = None
+
+    if rbac_mode == "enforced":
+        from app.auth.dynamic_rbac import resolve_dynamic_authz
+
+        dyn_res = resolve_dynamic_authz(db, user, company)
+        if not dyn_res.allowed:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail=dyn_res.reason or "Dynamic RBAC authorization denied.",
+            )
+        perms = set(dyn_res.effective_permissions)
+        dynamic_role_code = dyn_res.role_code
+        dynamic_branch_ids = tuple(sorted(dyn_res.assigned_branch_ids))
+        scope_type = "company" if (dyn_res.role_code == "GLOBAL_ADMIN" or "document.view_company" in perms) else "branch"
+        assignment_records = [
+            {
+                "role": dyn_res.role_code,
+                "role_id": dyn_res.role_id,
+                "scope_type": scope_type,
+                "scope_id": bid if scope_type == "branch" else company.id,
+            }
+            for bid in (dyn_res.assigned_branch_ids or ([branch.id] if scope_type == "company" else []))
+        ]
+    else:
+        perms, assignment_records = resolve_user_permissions_and_assignments(user, db)
 
     auth_ctx = AuthContext(
         user_id=user.id,
@@ -387,7 +426,9 @@ def _build_auth_context(
         token_version=user.token_version,
         permissions=perms,
         assignments=tuple(assignment_records),
-        rbac_mode=getattr(company, "rbac_mode", "legacy") or "legacy",
+        rbac_mode=rbac_mode,
+        dynamic_role_code=dynamic_role_code,
+        dynamic_branch_ids=dynamic_branch_ids,
     )
 
     if not allow_suspended:
@@ -459,7 +500,22 @@ def require_portal(portal: str, allow_unenrolled_mfa: bool = False):
             return _build_master_admin_context(token, db, allow_unenrolled_mfa=allow_unenrolled_mfa)
         elif portal == "company":
             ctx = _build_auth_context(token, db, audience=settings.JWT_AUDIENCE_COMPANY)
-            if ctx.role != UserRole.GLOBAL_ADMIN:
+            if ctx.rbac_mode == "enforced":
+                company_portal_perms = {
+                    "company.manage",
+                    "company.view",
+                    "mfa.manage_company",
+                    "role.create",
+                    "role.approve_request",
+                    "branch.create",
+                    "user.invite",
+                }
+                if not ctx.is_global_admin and not any(p in ctx.permissions for p in company_portal_perms):
+                    raise HTTPException(
+                        status_code=status.HTTP_403_FORBIDDEN,
+                        detail="Access denied: Company Admin Portal access required.",
+                    )
+            elif ctx.role != UserRole.GLOBAL_ADMIN:
                 raise HTTPException(
                     status_code=status.HTTP_403_FORBIDDEN,
                     detail="Access denied: Company Admin Portal access required.",
@@ -467,7 +523,13 @@ def require_portal(portal: str, allow_unenrolled_mfa: bool = False):
             return ctx
         elif portal == "app":
             ctx = _build_auth_context(token, db, audience=settings.JWT_AUDIENCE_APP)
-            if ctx.role not in (UserRole.ADMIN, UserRole.STAFF):
+            if ctx.rbac_mode == "enforced":
+                if ctx.dynamic_role_code == "UPLOADER":
+                    raise HTTPException(
+                        status_code=status.HTTP_403_FORBIDDEN,
+                        detail="Access denied: Branch Workspace access required.",
+                    )
+            elif ctx.role not in (UserRole.ADMIN, UserRole.STAFF):
                 raise HTTPException(
                     status_code=status.HTTP_403_FORBIDDEN,
                     detail="Access denied: Branch Workspace access required.",

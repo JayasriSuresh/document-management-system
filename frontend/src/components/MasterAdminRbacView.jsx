@@ -2,6 +2,7 @@ import React, { useState, useEffect, useMemo, useCallback } from 'react';
 import { api } from '../api';
 import ConfirmModal from './ConfirmModal';
 import {
+  REQUEST_STATUS_BADGE,
   groupPermissionsByCategory,
   computePolicyDiff,
   formatRbacError,
@@ -29,12 +30,42 @@ export default function MasterAdminRbacView({ companies: propCompanies = null, o
   const [confirmSaveOpen, setConfirmSaveOpen] = useState(false);
   const [feedback, setFeedback] = useState(null);
 
-  // Master Admin fallback approval for grant_global_admin
-  const [approvalCompanyId, setApprovalCompanyId] = useState('');
-  const [approvalRequestId, setApprovalRequestId] = useState('');
+  // Master Admin escalated role-request review queue (grant_global_admin)
+  const [adminRequests, setAdminRequests] = useState([]);
+  const [adminReqTotal, setAdminReqTotal] = useState(0);
+  const [adminReqPage, setAdminReqPage] = useState(1);
+  const [adminReqCompanyFilter, setAdminReqCompanyFilter] = useState('');
+  const [adminReqStatusFilter, setAdminReqStatusFilter] = useState('pending_review');
+  const [adminReqLoading, setAdminReqLoading] = useState(false);
+  const [adminReqError, setAdminReqError] = useState('');
+  const [approveTarget, setApproveTarget] = useState(null);
   const [approvalReason, setApprovalReason] = useState('');
   const [approving, setApproving] = useState(false);
-  const [confirmApproveOpen, setConfirmApproveOpen] = useState(false);
+
+  const loadAdminRequests = useCallback(async () => {
+    setAdminReqLoading(true);
+    setAdminReqError('');
+    try {
+      const res = await api.listAdminRoleRequests({
+        companyId: adminReqCompanyFilter,
+        status: adminReqStatusFilter,
+        page: adminReqPage,
+        pageSize: 25,
+      });
+      setAdminRequests(res?.items || []);
+      setAdminReqTotal(res?.total || 0);
+    } catch (err) {
+      setAdminReqError(formatRbacError(err, 'Failed to load escalated role requests.'));
+    } finally {
+      setAdminReqLoading(false);
+    }
+  }, [adminReqCompanyFilter, adminReqStatusFilter, adminReqPage]);
+
+  useEffect(() => {
+    if (subTab === 'approvals') {
+      loadAdminRequests();
+    }
+  }, [subTab, loadAdminRequests]);
 
   const notify = useCallback((msg, type = 'success') => {
     setFeedback({ msg, type });
@@ -197,21 +228,23 @@ export default function MasterAdminRbacView({ companies: propCompanies = null, o
   };
 
   const handleMasterApproveRequest = async () => {
+    if (!approveTarget) return;
     setApproving(true);
     setFeedback(null);
     try {
       const res = await api.masterAdminApproveRoleRequest(
-        Number(approvalCompanyId),
-        Number(approvalRequestId),
+        approveTarget.company_id,
+        approveTarget.id,
         { decision_reason: approvalReason.trim() }
       );
-      setConfirmApproveOpen(false);
-      setApprovalRequestId('');
+      setApproveTarget(null);
       setApprovalReason('');
       notify(`Role request #${res.id} approved (${res.status}).`, 'success');
+      loadAdminRequests();
     } catch (err) {
-      setConfirmApproveOpen(false);
+      setApproveTarget(null);
       notify(formatRbacError(err, 'Failed to approve role request.'), 'error');
+      loadAdminRequests();
     } finally {
       setApproving(false);
     }
@@ -365,57 +398,114 @@ export default function MasterAdminRbacView({ companies: propCompanies = null, o
           )}
         </div>
       ) : subTab === 'approvals' ? (
-        <div className="card" style={{ padding: '1.25rem', maxWidth: '640px' }}>
-          <h3 style={{ margin: 0, fontSize: '1rem', fontWeight: 700 }}>Platform Fallback Approval (GLOBAL_ADMIN Grants)</h3>
-          <p style={{ margin: '0.35rem 0 1rem', fontSize: '0.8125rem', color: '#64748b' }}>
-            Approve a pending <code>grant_global_admin</code> request when no independent Company Admin approver is available in that tenant.
-          </p>
-          <div style={{ display: 'flex', flexDirection: 'column', gap: '0.85rem' }}>
-            <label style={{ display: 'flex', flexDirection: 'column', gap: '0.25rem', fontSize: '0.8125rem', fontWeight: 600 }}>
-              Company
+        <div className="card" style={{ padding: '1.25rem', display: 'flex', flexDirection: 'column', gap: '1rem' }}>
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', flexWrap: 'wrap', gap: '0.75rem' }}>
+            <div>
+              <h3 style={{ margin: 0, fontSize: '1rem', fontWeight: 700 }}>Platform Role Request Queue (GLOBAL_ADMIN Grants)</h3>
+              <p style={{ margin: '0.25rem 0 0', fontSize: '0.8125rem', color: '#64748b' }}>
+                Review escalated <code>grant_global_admin</code> requests when no independent Company Admin approver is available.
+              </p>
+            </div>
+            <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap' }}>
               <select
-                value={approvalCompanyId}
-                onChange={(e) => setApprovalCompanyId(e.target.value)}
-                style={{ padding: '0.5rem', border: '1px solid #cbd5e1', borderRadius: '6px' }}
+                value={adminReqCompanyFilter}
+                onChange={(e) => { setAdminReqCompanyFilter(e.target.value); setAdminReqPage(1); }}
+                aria-label="Filter requests by company"
+                style={{ padding: '0.45rem 0.65rem', border: '1px solid #cbd5e1', borderRadius: '6px' }}
               >
-                <option value="">-- Select company --</option>
+                <option value="">All Companies</option>
                 {companies.map((c) => (
                   <option key={c.id} value={c.id}>{c.name} ({c.code})</option>
                 ))}
               </select>
-            </label>
-            <label style={{ display: 'flex', flexDirection: 'column', gap: '0.25rem', fontSize: '0.8125rem', fontWeight: 600 }}>
-              Role Change Request ID
-              <input
-                type="number"
-                min="1"
-                value={approvalRequestId}
-                onChange={(e) => setApprovalRequestId(e.target.value)}
-                placeholder="e.g. 42"
-                style={{ padding: '0.5rem', border: '1px solid #cbd5e1', borderRadius: '6px' }}
-              />
-            </label>
-            <label style={{ display: 'flex', flexDirection: 'column', gap: '0.25rem', fontSize: '0.8125rem', fontWeight: 600 }}>
-              Decision Reason (min 3 characters)
-              <textarea
-                rows={2}
-                value={approvalReason}
-                onChange={(e) => setApprovalReason(e.target.value)}
-                placeholder="Document governance verification for granting GLOBAL_ADMIN..."
-                style={{ padding: '0.5rem', border: '1px solid #cbd5e1', borderRadius: '6px' }}
-              />
-            </label>
-            <div>
-              <button
-                type="button"
-                className="btn btn-primary"
-                disabled={!approvalCompanyId || !approvalRequestId || approvalReason.trim().length < 3 || approving}
-                onClick={() => setConfirmApproveOpen(true)}
+              <select
+                value={adminReqStatusFilter}
+                onChange={(e) => { setAdminReqStatusFilter(e.target.value); setAdminReqPage(1); }}
+                aria-label="Filter requests by status"
+                style={{ padding: '0.45rem 0.65rem', border: '1px solid #cbd5e1', borderRadius: '6px' }}
               >
-                {approving ? 'Approving...' : 'Approve Role Request'}
+                <option value="pending_review">Pending Review</option>
+                <option value="approved">Approved</option>
+                <option value="rejected">Rejected</option>
+                <option value="withdrawn">Withdrawn</option>
+                <option value="">All Statuses</option>
+              </select>
+              <button type="button" className="btn btn-secondary" onClick={loadAdminRequests}>
+                Refresh
               </button>
             </div>
           </div>
+
+          {adminReqLoading ? (
+            <div style={{ padding: '2rem', textAlign: 'center', color: '#64748b' }}>Loading escalated role requests...</div>
+          ) : adminReqError ? (
+            <div style={{ padding: '1rem', color: '#991b1b' }}>
+              {adminReqError} <button type="button" className="btn btn-secondary" onClick={loadAdminRequests}>Retry</button>
+            </div>
+          ) : adminRequests.length === 0 ? (
+            <div style={{ padding: '2rem', textAlign: 'center', color: '#64748b' }}>No escalated role requests found.</div>
+          ) : (
+            <div style={{ overflowX: 'auto' }}>
+              <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '0.8125rem' }}>
+                <thead>
+                  <tr style={{ textAlign: 'left', borderBottom: '1px solid #e2e8f0', color: '#64748b' }}>
+                    <th style={{ padding: '0.5rem 0.75rem' }}>Request</th>
+                    <th style={{ padding: '0.5rem 0.75rem' }}>Company</th>
+                    <th style={{ padding: '0.5rem 0.75rem' }}>Target User</th>
+                    <th style={{ padding: '0.5rem 0.75rem' }}>Reason</th>
+                    <th style={{ padding: '0.5rem 0.75rem' }}>Status</th>
+                    <th style={{ padding: '0.5rem 0.75rem', textAlign: 'right' }}>Action</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {adminRequests.map((req) => {
+                    const badge = REQUEST_STATUS_BADGE[req.status] || REQUEST_STATUS_BADGE.pending_review;
+                    return (
+                      <tr key={req.id} style={{ borderBottom: '1px solid #f1f5f9' }}>
+                        <td style={{ padding: '0.55rem 0.75rem', fontWeight: 700 }}>
+                          #{req.id} · {req.request_type}
+                        </td>
+                        <td style={{ padding: '0.55rem 0.75rem' }}>
+                          {req.company_name || `Company #${req.company_id}`} {req.company_code ? `(${req.company_code})` : ''}
+                        </td>
+                        <td style={{ padding: '0.55rem 0.75rem' }}>
+                          {req.target_user_id ? `User #${req.target_user_id}` : '—'}
+                        </td>
+                        <td style={{ padding: '0.55rem 0.75rem' }}>
+                          <div>{req.reason}</div>
+                          {req.decision_reason && <div style={{ fontSize: '0.75rem', color: '#64748b' }}>Decision: {req.decision_reason}</div>}
+                        </td>
+                        <td style={{ padding: '0.55rem 0.75rem' }}>
+                          <span style={{ padding: '2px 8px', borderRadius: '999px', backgroundColor: badge.bg, color: badge.color, fontSize: '0.72rem', fontWeight: 600 }}>
+                            {badge.label}
+                          </span>
+                        </td>
+                        <td style={{ padding: '0.55rem 0.75rem', textAlign: 'right' }}>
+                          {req.status === 'pending_review' && (
+                            <button
+                              type="button"
+                              className="btn btn-primary"
+                              onClick={() => { setApproveTarget(req); setApprovalReason(''); }}
+                            >
+                              Approve
+                            </button>
+                          )}
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          )}
+
+          {adminReqTotal > 25 && (
+            <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '0.5rem', alignItems: 'center' }}>
+              <button type="button" className="btn btn-secondary" disabled={adminReqPage <= 1} onClick={() => setAdminReqPage((p) => p - 1)}>Previous</button>
+              <span style={{ fontSize: '0.8rem', color: '#64748b' }}>Page {adminReqPage}</span>
+              <button type="button" className="btn btn-secondary" disabled={adminReqPage * 25 >= adminReqTotal} onClick={() => setAdminReqPage((p) => p + 1)}>Next</button>
+            </div>
+          )}
         </div>
       ) : (
         <div style={{ display: 'flex', flexDirection: 'column', gap: '1rem' }}>
@@ -640,14 +730,26 @@ export default function MasterAdminRbacView({ companies: propCompanies = null, o
       />
 
       <ConfirmModal
-        isOpen={confirmApproveOpen}
+        isOpen={Boolean(approveTarget)}
         title="Confirm Master Admin Role Request Approval"
-        message={`Approve role change request #${approvalRequestId} for company #${approvalCompanyId}?`}
+        message={`Approve role change request #${approveTarget?.id || ''} (${approveTarget?.request_type || ''}) for ${approveTarget?.company_name || `company #${approveTarget?.company_id || ''}`}?`}
+        details={
+          <label style={{ display: 'flex', flexDirection: 'column', gap: '0.25rem', fontSize: '0.8rem', fontWeight: 600 }}>
+            Decision Reason * (min 3 characters)
+            <input
+              type="text"
+              value={approvalReason}
+              onChange={(e) => setApprovalReason(e.target.value)}
+              placeholder="Document governance verification for granting GLOBAL_ADMIN..."
+              style={{ padding: '0.45rem 0.65rem', border: '1px solid #cbd5e1', borderRadius: '6px' }}
+            />
+          </label>
+        }
         confirmText={approving ? 'Approving...' : 'Approve Request'}
         variant="primary"
-        loading={approving}
+        loading={approving || approvalReason.trim().length < 3}
         onConfirm={handleMasterApproveRequest}
-        onCancel={() => setConfirmApproveOpen(false)}
+        onCancel={() => setApproveTarget(null)}
       />
     </div>
   );

@@ -92,7 +92,12 @@ class FolderService:
 
     @staticmethod
     def _permitted_branch_ids(ctx: AuthContext) -> Optional[Set[int]]:
-        """Return None for company-wide access (GLOBAL_ADMIN) or explicit permitted branch IDs."""
+        """Return None for company-wide access or explicit permitted branch IDs."""
+        is_enforced = getattr(ctx, "rbac_mode", "legacy") == "enforced"
+        if is_enforced:
+            if "document.view_company" in ctx.permissions:
+                return None
+            return set(ctx.assigned_branch_ids)
         if ctx.is_global_admin:
             return None
         if ctx.role == UserRole.ADMIN:
@@ -111,6 +116,23 @@ class FolderService:
     @classmethod
     def _assert_writable(cls, ctx: AuthContext, folder: Optional[Folder]) -> Folder:
         folder = cls._assert_readable(ctx, folder)
+        is_enforced = getattr(ctx, "rbac_mode", "legacy") == "enforced"
+        if is_enforced:
+            if "document.view_company" in ctx.permissions:
+                return folder
+            if any(p in ctx.permissions for p in ("document.view_branch", "folder.manage", "document.move_folder", "document.copy")):
+                if folder.branch_id is None:
+                    raise HTTPException(
+                        status_code=status.HTTP_403_FORBIDDEN,
+                        detail="Only Company Administrators can manage company-wide folders.",
+                    )
+                if folder.branch_id not in ctx.assigned_branch_ids:
+                    raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Folder not found.")
+                return folder
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="You do not have permission to manage folders.",
+            )
         if ctx.is_global_admin:
             return folder
         if ctx.role == UserRole.ADMIN:
@@ -134,8 +156,10 @@ class FolderService:
         ctx: AuthContext,
         branch_id: Optional[int],
     ) -> Optional[Branch]:
+        is_enforced = getattr(ctx, "rbac_mode", "legacy") == "enforced"
+        is_company_scope = ("document.view_company" in ctx.permissions) if is_enforced else ctx.is_global_admin
         if branch_id is None:
-            if not ctx.is_global_admin:
+            if not is_company_scope:
                 raise HTTPException(
                     status_code=status.HTTP_403_FORBIDDEN,
                     detail="Only Company Administrators can manage company-wide folders.",
@@ -149,7 +173,7 @@ class FolderService:
         )
         if not branch:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Branch not found.")
-        if not ctx.is_global_admin and branch_id not in ctx.assigned_branch_ids:
+        if not is_company_scope and branch_id not in ctx.assigned_branch_ids:
             raise HTTPException(
                 status_code=status.HTTP_403_FORBIDDEN,
                 detail="Permission denied: Branch is outside your assigned scope.",
@@ -1262,7 +1286,9 @@ class FolderService:
         pre_verified = DocumentAccessPolicy.verify_document_access(
             ctx, DOCUMENT_COPY, pre_doc, allow_deleted=True
         )
-        if pre_verified.folder_id is not None and not ctx.is_global_admin:
+        is_enforced = getattr(ctx, "rbac_mode", "legacy") == "enforced"
+        is_company_scope = ("document.view_company" in ctx.permissions) if is_enforced else ctx.is_global_admin
+        if pre_verified.folder_id is not None and not is_company_scope:
             pre_src_folder = (
                 db.query(Folder)
                 .filter(
@@ -1309,7 +1335,7 @@ class FolderService:
         )
 
         # 3. Revalidate source folder scope & branch state under locks
-        if doc.folder_id is not None and not ctx.is_global_admin:
+        if doc.folder_id is not None and not is_company_scope:
             src_folder = (
                 db.query(Folder)
                 .filter(
@@ -1328,7 +1354,7 @@ class FolderService:
         if dest_folder is not None and dest_folder.branch_id is not None:
             dest_branch_id = dest_folder.branch_id
             cross_branch = (dest_branch_id != doc.branch_id)
-            if cross_branch and not ctx.is_global_admin:
+            if cross_branch and not is_company_scope:
                 raise HTTPException(
                     status_code=status.HTTP_403_FORBIDDEN,
                     detail="Permission denied: Branch Administrators cannot copy documents across branches.",
@@ -1473,7 +1499,9 @@ class FolderService:
             cls._assert_branch_active(db, ctx.company_id, dest_branch_id, "copy folders")
 
         # Branch Administrators are strictly restricted to same-branch copies within assigned scope
-        if not ctx.is_global_admin:
+        is_enforced = getattr(ctx, "rbac_mode", "legacy") == "enforced"
+        is_company_scope = ("document.view_company" in ctx.permissions) if is_enforced else ctx.is_global_admin
+        if not is_company_scope:
             if src_folder.branch_id is None:
                 raise HTTPException(
                     status_code=status.HTTP_403_FORBIDDEN,
@@ -1488,7 +1516,7 @@ class FolderService:
         # Validate company-wide & cross-branch rules when copying documents
         cross_branch_reassigned = False
         if include_documents:
-            if src_folder.branch_id is None and not ctx.is_global_admin:
+            if src_folder.branch_id is None and not is_company_scope:
                 raise HTTPException(
                     status_code=status.HTTP_403_FORBIDDEN,
                     detail="Only Company Administrators can copy company-wide folders with documents.",

@@ -81,8 +81,9 @@ class DocumentAccessPolicy:
             )
 
         # 3. Check scope (branch / ownership / 30-day cutoff)
-        is_company_scope = DOCUMENT_VIEW_COMPANY in ctx.permissions or ctx.is_global_admin
-        is_branch_scope = DOCUMENT_VIEW_BRANCH in ctx.permissions or ctx.role == UserRole.ADMIN
+        is_enforced = getattr(ctx, "rbac_mode", "legacy") == "enforced"
+        is_company_scope = DOCUMENT_VIEW_COMPANY in ctx.permissions or (not is_enforced and ctx.is_global_admin)
+        is_branch_scope = DOCUMENT_VIEW_BRANCH in ctx.permissions or (not is_enforced and ctx.role == UserRole.ADMIN)
 
         if is_company_scope:
             # Full company access
@@ -96,8 +97,14 @@ class DocumentAccessPolicy:
                     detail="Document not found",
                 )
         else:
-            # Uploader / Staff scope: own uploads only within assigned branch
-            if document.branch_id != ctx.branch_id or document.uploaded_by != ctx.user_id:
+            # Uploader / Staff scope: own uploads only within assigned branch(es)
+            if is_enforced and "document.view_own" not in ctx.permissions:
+                raise HTTPException(
+                    status_code=status.HTTP_404_NOT_FOUND,
+                    detail="Document not found",
+                )
+            allowed_branches = ctx.assigned_branch_ids if is_enforced else {ctx.branch_id}
+            if document.branch_id not in allowed_branches or document.uploaded_by != ctx.user_id:
                 raise HTTPException(
                     status_code=status.HTTP_404_NOT_FOUND,
                     detail="Document not found",
@@ -119,7 +126,7 @@ class DocumentAccessPolicy:
         # 4. Action-level permission check
         if not can(ctx, permission, document, allow_deleted=allow_deleted):
             # Known user in scope, but lacks the specific action permission (e.g. staff deleting)
-            if permission == DOCUMENT_DELETE and ctx.role == UserRole.STAFF:
+            if permission == DOCUMENT_DELETE and getattr(ctx, "is_staff", False):
                 raise HTTPException(
                     status_code=status.HTTP_403_FORBIDDEN,
                     detail="Staff cannot delete documents",
@@ -168,10 +175,11 @@ class DocumentAccessPolicy:
             )
 
         # 3. Scope & Access Evaluation based on Invoice Kind:
+        is_enforced = getattr(ctx, "rbac_mode", "legacy") == "enforced"
         if getattr(invoice, "kind", "copy") == "generated":
             # Outbound Sales Invoices: EXEMPT from 30-day cutoff
-            is_company_scope = DOCUMENT_VIEW_COMPANY in ctx.permissions or ctx.is_global_admin
-            is_branch_scope = DOCUMENT_VIEW_BRANCH in ctx.permissions or ctx.role == UserRole.ADMIN
+            is_company_scope = DOCUMENT_VIEW_COMPANY in ctx.permissions or (not is_enforced and ctx.is_global_admin)
+            is_branch_scope = DOCUMENT_VIEW_BRANCH in ctx.permissions or (not is_enforced and ctx.role == UserRole.ADMIN)
 
             if is_company_scope:
                 pass
@@ -184,7 +192,8 @@ class DocumentAccessPolicy:
                     )
             else:
                 # Staff / Uploader scope: branch check + draft ownership check
-                if invoice.branch_id != ctx.branch_id:
+                allowed_branches = (ctx.assigned_branch_ids or {ctx.branch_id}) if is_enforced else {ctx.branch_id}
+                if invoice.branch_id not in allowed_branches:
                     raise HTTPException(
                         status_code=status.HTTP_404_NOT_FOUND,
                         detail="Invoice not found",
@@ -204,8 +213,8 @@ class DocumentAccessPolicy:
             DocumentAccessPolicy.verify_document_access(ctx, permission, invoice.document)
         else:
             # Fallback direct invoice copy scope check
-            is_company_scope = DOCUMENT_VIEW_COMPANY in ctx.permissions or ctx.is_global_admin
-            is_branch_scope = DOCUMENT_VIEW_BRANCH in ctx.permissions or ctx.role == UserRole.ADMIN
+            is_company_scope = DOCUMENT_VIEW_COMPANY in ctx.permissions or (not is_enforced and ctx.is_global_admin)
+            is_branch_scope = DOCUMENT_VIEW_BRANCH in ctx.permissions or (not is_enforced and ctx.role == UserRole.ADMIN)
 
             if is_company_scope:
                 pass
@@ -217,7 +226,13 @@ class DocumentAccessPolicy:
                         detail="Invoice not found",
                     )
             else:
-                if invoice.branch_id != ctx.branch_id or invoice.uploaded_by != ctx.user_id:
+                if is_enforced and "document.view_own" not in ctx.permissions:
+                    raise HTTPException(
+                        status_code=status.HTTP_404_NOT_FOUND,
+                        detail="Invoice not found",
+                    )
+                allowed_branches = ctx.assigned_branch_ids if is_enforced else {ctx.branch_id}
+                if invoice.branch_id not in allowed_branches or invoice.uploaded_by != ctx.user_id:
                     raise HTTPException(
                         status_code=status.HTTP_404_NOT_FOUND,
                         detail="Invoice not found",

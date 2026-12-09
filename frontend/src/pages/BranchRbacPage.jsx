@@ -7,6 +7,7 @@ import {
   ASSIGNMENT_STATUS_BADGE,
   REQUEST_STATUS_BADGE,
   formatRbacError,
+  groupPermissionsByCategory,
 } from '../utils/rbacHelpers';
 
 export default function BranchRbacPage({ defaultTab = 'uploaders' }) {
@@ -134,9 +135,12 @@ export default function BranchRbacPage({ defaultTab = 'uploaders' }) {
     expected_role_version: '',
     proposed_name: '',
     proposed_description: '',
-    requested_permissions_text: '',
+    requested_permissions: [],
     reason: '',
   });
+  const [branchPerms, setBranchPerms] = useState([]);
+  const [branchPermsLoading, setBranchPermsLoading] = useState(false);
+  const [branchPermSearch, setBranchPermSearch] = useState('');
   const [submittingReq, setSubmittingReq] = useState(false);
   const [withdrawTarget, setWithdrawTarget] = useState(null);
   const [withdrawing, setWithdrawing] = useState(false);
@@ -144,20 +148,24 @@ export default function BranchRbacPage({ defaultTab = 'uploaders' }) {
   const loadRequestsAndRoles = useCallback(async () => {
     setRequestsLoading(true);
     setRequestsError('');
+    setBranchPermsLoading(true);
     try {
-      const [reqRes, rolesRes] = await Promise.all([
+      const [reqRes, rolesRes, permsRes] = await Promise.all([
         api.listBranchRoleRequests({ page: requestsPage, pageSize: 25 }),
         api.listCompanyRbacRoles({ includeRetired: false, page: 1, pageSize: 100 }).catch(() => ({ items: [] })),
+        api.getBranchRbacPermissions(reqForm.branch_id).catch(() => ({ items: [] })),
       ]);
       setRequests(reqRes?.items || []);
       setRequestsTotal(reqRes?.total || 0);
       setRoles(rolesRes?.items || []);
+      setBranchPerms(permsRes?.items || []);
     } catch (err) {
       setRequestsError(formatRbacError(err, 'Failed to load role change requests.'));
     } finally {
       setRequestsLoading(false);
+      setBranchPermsLoading(false);
     }
-  }, [requestsPage]);
+  }, [requestsPage, reqForm.branch_id]);
 
   useEffect(() => {
     if (activeTab === 'requests') {
@@ -171,24 +179,22 @@ export default function BranchRbacPage({ defaultTab = 'uploaders' }) {
     }
   }, [visibleBranchOptions, reqForm.branch_id]);
 
-  // Known permission codes observed from existing company roles (never hardcoded)
-  const observedPermissionCodes = useMemo(() => {
-    const s = new Set();
-    for (const r of roles) {
-      for (const p of r.permissions || []) s.add(p);
-    }
-    return Array.from(s).sort();
-  }, [roles]);
+  const groupedBranchPerms = useMemo(
+    () => groupPermissionsByCategory(branchPerms, branchPermSearch),
+    [branchPerms, branchPermSearch]
+  );
 
-  const toggleSuggestedPermission = (code) => {
-    const current = reqForm.requested_permissions_text
-      .split(',')
-      .map((x) => x.trim())
-      .filter(Boolean);
-    const next = current.includes(code)
-      ? current.filter((x) => x !== code)
-      : [...current, code];
-    setReqForm((f) => ({ ...f, requested_permissions_text: next.join(', ') }));
+  const toggleRequestedPermission = (code, delegatable) => {
+    if (!delegatable) return;
+    setReqForm((f) => {
+      const exists = f.requested_permissions.includes(code);
+      return {
+        ...f,
+        requested_permissions: exists
+          ? f.requested_permissions.filter((p) => p !== code)
+          : [...f.requested_permissions, code],
+      };
+    });
   };
 
   const handleSubmitRequest = async (e) => {
@@ -196,10 +202,6 @@ export default function BranchRbacPage({ defaultTab = 'uploaders' }) {
     setSubmittingReq(true);
     setFeedback(null);
     try {
-      const perms = reqForm.requested_permissions_text
-        .split(',')
-        .map((x) => x.trim())
-        .filter(Boolean);
       const payload = {
         request_type: reqForm.request_type,
         branch_id: reqForm.branch_id ? Number(reqForm.branch_id) : null,
@@ -208,7 +210,7 @@ export default function BranchRbacPage({ defaultTab = 'uploaders' }) {
         expected_role_version: reqForm.expected_role_version ? Number(reqForm.expected_role_version) : null,
         proposed_name: reqForm.proposed_name.trim() || null,
         proposed_description: reqForm.proposed_description.trim() || null,
-        requested_permissions: perms.length > 0 ? perms : null,
+        requested_permissions: reqForm.requested_permissions.length > 0 ? reqForm.requested_permissions : null,
         reason: reqForm.reason.trim(),
       };
       const created = await api.submitBranchRoleRequest(payload);
@@ -223,7 +225,7 @@ export default function BranchRbacPage({ defaultTab = 'uploaders' }) {
         expected_role_version: '',
         proposed_name: '',
         proposed_description: '',
-        requested_permissions_text: '',
+        requested_permissions: [],
         reason: '',
       }));
       loadRequestsAndRoles();
@@ -563,42 +565,62 @@ export default function BranchRbacPage({ defaultTab = 'uploaders' }) {
                       style={{ padding: '0.45rem 0.6rem', border: '1px solid #cbd5e1', borderRadius: '6px' }}
                     />
                   </label>
-                  <label style={{ display: 'flex', flexDirection: 'column', gap: '0.25rem', fontSize: '0.8rem', fontWeight: 600 }}>
-                    Requested Permissions (comma-separated, validated by Company Admin & policy)
-                    <textarea
-                      rows={2}
-                      value={reqForm.requested_permissions_text}
-                      onChange={(e) => setReqForm((f) => ({ ...f, requested_permissions_text: e.target.value }))}
-                      placeholder="e.g. document.upload, document.search"
-                      style={{ padding: '0.45rem 0.6rem', border: '1px solid #cbd5e1', borderRadius: '6px', fontFamily: 'monospace', fontSize: '0.78rem' }}
-                    />
-                  </label>
-                  {observedPermissionCodes.length > 0 && (
-                    <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.3rem', maxHeight: '110px', overflowY: 'auto', padding: '0.35rem', border: '1px solid #e2e8f0', borderRadius: '6px' }}>
-                      {observedPermissionCodes.map((code) => {
-                        const selected = reqForm.requested_permissions_text.split(',').map((x) => x.trim()).includes(code);
-                        return (
-                          <button
-                            key={code}
-                            type="button"
-                            onClick={() => toggleSuggestedPermission(code)}
-                            style={{
-                              padding: '2px 6px',
-                              borderRadius: '4px',
-                              border: selected ? '1px solid #dc2626' : '1px solid #cbd5e1',
-                              backgroundColor: selected ? '#fef2f2' : '#f8fafc',
-                              color: selected ? '#b91c1c' : '#334155',
-                              fontSize: '0.72rem',
-                              fontFamily: 'monospace',
-                              cursor: 'pointer',
-                            }}
-                          >
-                            {code}
-                          </button>
-                        );
-                      })}
+                  <div>
+                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '0.35rem', gap: '0.5rem', flexWrap: 'wrap' }}>
+                      <span style={{ fontSize: '0.8rem', fontWeight: 600 }}>
+                        Requested Branch Permissions ({reqForm.requested_permissions.length} selected)
+                      </span>
+                      <input
+                        type="search"
+                        value={branchPermSearch}
+                        onChange={(e) => setBranchPermSearch(e.target.value)}
+                        placeholder="Search permissions..."
+                        aria-label="Search branch permission catalogue"
+                        style={{ padding: '0.3rem 0.55rem', border: '1px solid #cbd5e1', borderRadius: '6px', fontSize: '0.78rem' }}
+                      />
                     </div>
-                  )}
+                    {branchPermsLoading ? (
+                      <div style={{ padding: '0.75rem', color: '#64748b', fontSize: '0.8rem' }}>Loading permission catalogue...</div>
+                    ) : (
+                      <div style={{ maxHeight: '220px', overflowY: 'auto', padding: '0.45rem', border: '1px solid #e2e8f0', borderRadius: '6px' }}>
+                        {groupedBranchPerms.map(({ category, perms }) => (
+                          <div key={category} style={{ marginBottom: '0.5rem' }}>
+                            <div style={{ fontWeight: 700, fontSize: '0.74rem', color: '#475569', marginBottom: '0.2rem' }}>{category}</div>
+                            {perms.map((item) => {
+                              const checked = reqForm.requested_permissions.includes(item.code);
+                              const allowed = Boolean(item.delegatable_for_branch_role);
+                              return (
+                                <label
+                                  key={item.code}
+                                  style={{
+                                    display: 'flex',
+                                    alignItems: 'flex-start',
+                                    gap: '0.4rem',
+                                    padding: '0.2rem 0.3rem',
+                                    fontSize: '0.76rem',
+                                    opacity: allowed ? 1 : 0.55,
+                                    cursor: allowed ? 'pointer' : 'not-allowed',
+                                  }}
+                                >
+                                  <input
+                                    type="checkbox"
+                                    checked={checked}
+                                    disabled={!allowed}
+                                    onChange={() => toggleRequestedPermission(item.code, allowed)}
+                                  />
+                                  <div>
+                                    <span style={{ fontFamily: 'monospace', fontWeight: 600 }}>{item.code}</span>
+                                    <span style={{ color: '#64748b' }}> — {item.description}</span>
+                                    {!allowed && <div style={{ fontSize: '0.7rem', color: '#b91c1c' }}>Not delegatable for branch roles</div>}
+                                  </div>
+                                </label>
+                              );
+                            })}
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </div>
                 </>
               )}
 

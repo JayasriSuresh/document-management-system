@@ -234,17 +234,29 @@ def _resolve_caller_identity(
 
 
 def _resolve_user_effective_roles(user: User, db: Session) -> set[str]:
-    from app.models import UserRoleAssignment
-    roles = set()
-    if user.role:
+    from app.models import Company, CompanyRole, UserRoleAssignment
+
+    company = db.query(Company).filter(Company.id == user.company_id).first()
+    is_enforced = ((getattr(company, "rbac_mode", "legacy") or "legacy").strip().lower() == "enforced")
+
+    roles: set[str] = set()
+    if not is_enforced and user.role:
         roles.add(user.role.value if hasattr(user.role, "value") else str(user.role))
+
     db_assignments = (
-        db.query(UserRoleAssignment.role)
-        .filter(UserRoleAssignment.user_id == user.id)
+        db.query(UserRoleAssignment.role, CompanyRole.code)
+        .outerjoin(CompanyRole, UserRoleAssignment.role_id == CompanyRole.id)
+        .filter(
+            UserRoleAssignment.user_id == user.id,
+            UserRoleAssignment.status == "active",
+        )
         .all()
     )
-    for (r,) in db_assignments:
-        roles.add(r)
+    for legacy_r, dyn_code in db_assignments:
+        if dyn_code:
+            roles.add(dyn_code)
+        elif not is_enforced and legacy_r:
+            roles.add(legacy_r)
     return roles
 
 

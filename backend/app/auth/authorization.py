@@ -104,25 +104,27 @@ def can(
     res_branch_id = getattr(resource, "branch_id", None)
     res_uploaded_by = getattr(resource, "uploaded_by", None)
     res_created_at = getattr(resource, "created_at", None)
+    is_enforced = getattr(ctx, "rbac_mode", "legacy") == "enforced"
 
     # ── Company-Wide Scope ───────────────────────────────────────────────────
     # If user has document.view_company, they can access resources across any branch in their company
-    if DOCUMENT_VIEW_COMPANY in ctx.permissions or ctx.is_global_admin:
+    if DOCUMENT_VIEW_COMPANY in ctx.permissions or (not is_enforced and ctx.is_global_admin):
         return True
 
     # ── Branch-Level Scope ───────────────────────────────────────────────────
     # If user has document.view_branch, resource must be in their assigned branch(es)
-    if DOCUMENT_VIEW_BRANCH in ctx.permissions or ctx.role == ROLE_ADMIN:
+    if DOCUMENT_VIEW_BRANCH in ctx.permissions or (not is_enforced and ctx.role == ROLE_ADMIN):
         assigned_branches = ctx.assigned_branch_ids
         if res_branch_id is not None and res_branch_id not in assigned_branches:
             return False
         return True
 
     # ── Own-Document Scope (Uploader / Staff 30-Day Policy) ───────────────────
-    # Restricted to: same company + same branch + own uploads + uploaded within 30 days
-    if DOCUMENT_VIEW_OWN in ctx.permissions or ctx.role in (ROLE_STAFF, ROLE_UPLOADER):
+    # Restricted to: same company + same branch(es) + own uploads + uploaded within 30 days
+    if DOCUMENT_VIEW_OWN in ctx.permissions or (not is_enforced and ctx.role in (ROLE_STAFF, ROLE_UPLOADER)):
         # 1. Branch check
-        if res_branch_id is not None and res_branch_id != ctx.branch_id:
+        allowed_branches = ctx.assigned_branch_ids if is_enforced else {ctx.branch_id}
+        if res_branch_id is not None and res_branch_id not in allowed_branches:
             return False
 
         # 2. Ownership check
@@ -183,21 +185,26 @@ def scope_filter(
                 )
             )
 
+    is_enforced = getattr(ctx, "rbac_mode", "legacy") == "enforced"
+
     # 3. Company-Wide Scope
-    if DOCUMENT_VIEW_COMPANY in ctx.permissions or ctx.is_global_admin:
+    if DOCUMENT_VIEW_COMPANY in ctx.permissions or (not is_enforced and ctx.is_global_admin):
         return query
 
     # 4. Branch-Level Scope (ADMIN)
-    if DOCUMENT_VIEW_BRANCH in ctx.permissions or ctx.role == ROLE_ADMIN:
+    if DOCUMENT_VIEW_BRANCH in ctx.permissions or (not is_enforced and ctx.role == ROLE_ADMIN):
         if hasattr(model, "branch_id"):
             assigned_branches = ctx.assigned_branch_ids
             query = query.filter(model.branch_id.in_(assigned_branches))
         return query
 
     # 5. Own-Document Scope (UPLOADER / STAFF)
-    if DOCUMENT_VIEW_OWN in ctx.permissions or ctx.role in (ROLE_STAFF, ROLE_UPLOADER):
+    if DOCUMENT_VIEW_OWN in ctx.permissions or (not is_enforced and ctx.role in (ROLE_STAFF, ROLE_UPLOADER)):
         if hasattr(model, "branch_id"):
-            query = query.filter(model.branch_id == ctx.branch_id)
+            if is_enforced:
+                query = query.filter(model.branch_id.in_(ctx.assigned_branch_ids))
+            else:
+                query = query.filter(model.branch_id == ctx.branch_id)
         if hasattr(model, "uploaded_by"):
             query = query.filter(model.uploaded_by == ctx.user_id)
         if hasattr(model, "created_at"):

@@ -43,6 +43,7 @@ from app.audit.service import audit
 from app.auth.permissions import (
     INVOICE_SALES_CREATE,
     INVOICE_SALES_EDIT,
+    INVOICE_SALES_MANAGE_ALL_DRAFTS,
     INVOICE_SALES_DISCARD,
     INVOICE_SALES_SUBMIT,
     INVOICE_SALES_APPROVE,
@@ -700,18 +701,29 @@ def update_sales_invoice_draft(
     if not invoice or invoice.kind != "generated":
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Sales invoice not found")
 
+    DocumentAccessPolicy.verify_invoice_access(ctx, INVOICE_SALES_EDIT, invoice)
+
     if invoice.status != "draft":
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail=f"Cannot edit invoice in status '{invoice.status}'. Only drafts can be modified.",
         )
 
-    # Staff draft ownership check
-    if ctx.role == UserRole.STAFF and invoice.created_by != ctx.user_id:
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail="Staff users can only edit their own drafts",
-        )
+    # Draft ownership check: creator can edit own draft (already gated by INVOICE_SALES_EDIT);
+    # editing another user's draft requires INVOICE_SALES_MANAGE_ALL_DRAFTS.
+    if invoice.created_by != ctx.user_id:
+        is_enforced = getattr(ctx, "rbac_mode", "legacy") == "enforced"
+        if is_enforced:
+            if INVOICE_SALES_MANAGE_ALL_DRAFTS not in ctx.permissions:
+                raise HTTPException(
+                    status_code=status.HTTP_403_FORBIDDEN,
+                    detail="Permission denied: Missing required permission 'invoice.sales.manage_all_drafts' to edit another user's draft",
+                )
+        elif ctx.role == UserRole.STAFF or INVOICE_SALES_MANAGE_ALL_DRAFTS not in ctx.permissions:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Staff users can only edit their own drafts",
+            )
 
     sales_detail = invoice.sales_detail
     if not sales_detail:
@@ -896,17 +908,27 @@ def discard_sales_invoice_draft(
     if not invoice or invoice.kind != "generated":
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Sales invoice not found")
 
+    DocumentAccessPolicy.verify_invoice_access(ctx, INVOICE_SALES_DISCARD, invoice)
+
     if invoice.status != "draft":
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail=f"Cannot discard invoice in status '{invoice.status}'. Only drafts can be discarded.",
         )
 
-    if ctx.role == UserRole.STAFF and invoice.created_by != ctx.user_id:
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail="Staff users can only discard their own drafts",
-        )
+    if invoice.created_by != ctx.user_id:
+        is_enforced = getattr(ctx, "rbac_mode", "legacy") == "enforced"
+        if is_enforced:
+            if INVOICE_SALES_MANAGE_ALL_DRAFTS not in ctx.permissions:
+                raise HTTPException(
+                    status_code=status.HTTP_403_FORBIDDEN,
+                    detail="Permission denied: Missing required permission 'invoice.sales.manage_all_drafts' to discard another user's draft",
+                )
+        elif ctx.role == UserRole.STAFF or INVOICE_SALES_MANAGE_ALL_DRAFTS not in ctx.permissions:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Staff users can only discard their own drafts",
+            )
 
     invoice.deleted_at = datetime.now(timezone.utc)
     invoice.updated_at = datetime.now(timezone.utc)

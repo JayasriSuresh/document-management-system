@@ -2102,6 +2102,17 @@ export const api = {
     });
   },
 
+  listAdminRoleRequests: async ({ companyId = '', status = 'pending_review', page = 1, pageSize = 25 } = {}) => {
+    const q = new URLSearchParams();
+    if (companyId) q.set('company_id', String(companyId));
+    if (status) q.set('status', status);
+    q.set('page', String(page));
+    q.set('page_size', String(pageSize));
+    return wrappedFetch(`${API_BASE}/api/admin/rbac/role-requests?${q.toString()}`, {
+      headers: getHeaders(),
+    });
+  },
+
   // ── Dynamic RBAC — Company Admin ──────────────────────────────────────────
   getCompanyRbacPermissions: async () => {
     return wrappedFetch(`${API_BASE}/api/company/rbac/permissions`, {
@@ -2225,6 +2236,15 @@ export const api = {
     if (search && search.trim()) q.set('search', search.trim());
     if (status) q.set('status', status);
     return wrappedFetch(`${API_BASE}/api/branch/rbac/users?${q.toString()}`, {
+      headers: getHeaders(),
+    });
+  },
+
+  getBranchRbacPermissions: async (branchId = '') => {
+    const q = new URLSearchParams();
+    if (branchId) q.set('branch_id', String(branchId));
+    const qs = q.toString();
+    return wrappedFetch(`${API_BASE}/api/branch/rbac/permissions${qs ? `?${qs}` : ''}`, {
       headers: getHeaders(),
     });
   },

@@ -276,7 +276,7 @@ def resolve_dynamic_authz(
     )
 
     all_member_branch_ids = {r.branch_id for r in branch_rows}
-    active_branch_ids = {r.branch_id for r in branch_rows if r.status == "active"}
+    active_branch_ids = {r.branch_id for r in branch_rows if (r.status or "").strip().lower() == "active"}
 
     if role.requires_single_branch:
         if len(branch_rows) != 1 or branch_rows[0].branch_id != user.branch_id or not branch_rows[0].is_primary:
