@@ -9,7 +9,7 @@ Provides the single authoritative policy layer:
 from datetime import datetime, timedelta, timezone
 from typing import Any, Optional, Set, Union
 from sqlalchemy.orm import Query
-from sqlalchemy import text
+from sqlalchemy import and_, or_, text
 
 from app.auth.permissions import (
     DOCUMENT_DELETE,
@@ -172,8 +172,16 @@ def scope_filter(
     # 2. Soft-delete & permanent-purge filters
     if hasattr(model, "purged_at"):
         query = query.filter(model.purged_at.is_(None))
-    if hasattr(model, "deleted_at") and not include_deleted:
-        query = query.filter(model.deleted_at.is_(None))
+    if not include_deleted:
+        if hasattr(model, "deleted_at"):
+            query = query.filter(model.deleted_at.is_(None))
+        if hasattr(model, "permanent_delete_status"):
+            query = query.filter(
+                or_(
+                    model.permanent_delete_status.is_(None),
+                    ~model.permanent_delete_status.in_(("pending_delete", "deleting", "delete_failed", "purged")),
+                )
+            )
 
     # 3. Company-Wide Scope
     if DOCUMENT_VIEW_COMPANY in ctx.permissions or ctx.is_global_admin:

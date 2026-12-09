@@ -19,9 +19,11 @@ from sqlalchemy import (
     CheckConstraint,
     Date,
     Numeric,
+    SmallInteger,
     text,
     and_,
 )
+from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import relationship, synonym, foreign
 from sqlalchemy.dialects.postgresql import JSONB, TSVECTOR
 
@@ -102,6 +104,9 @@ class Company(Base):
 
     # ── Approval Policy ───────────────────────────────────────────────────────
     invoice_approval_policy = Column(String(50), nullable=False, default="admin_only")
+    admin_policy_version = Column(Integer, nullable=False, default=1)
+    rbac_mode = Column(String(16), nullable=False, default="legacy")
+    rbac_writes_frozen = Column(Boolean, nullable=False, default=False)
 
     created_at = Column(DateTime, default=datetime.utcnow)
     updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
@@ -122,6 +127,7 @@ class Company(Base):
             "storage_warning_threshold_pct >= 1 AND storage_warning_threshold_pct <= 100",
             name="chk_company_storage_warning_pct",
         ),
+        CheckConstraint("rbac_mode IN ('legacy', 'shadow', 'enforced')", name="chk_companies_rbac_mode"),
     )
 
 
@@ -205,6 +211,7 @@ class MasterAdmin(Base):
     )
     token_version = Column(Integer, nullable=False, default=1)
     must_change_password = Column(Boolean, nullable=False, default=False)
+    mfa_reset_required = Column(Boolean, nullable=False, default=False)
     failed_attempts = Column(Integer, nullable=False, default=0)
     locked_until = Column(DateTime, nullable=True)
     created_at = Column(DateTime, default=datetime.utcnow)
@@ -237,12 +244,15 @@ class User(Base):
         default=AccountStatus.ACTIVE,
     )
     token_version = Column(Integer, nullable=False, default=1)
+    authz_version = Column(Integer, nullable=False, default=1)
     must_change_password = Column(Boolean, nullable=False, default=False)
+    mfa_reset_required = Column(Boolean, nullable=False, default=False)
     failed_attempts = Column(Integer, nullable=False, default=0)
     locked_until = Column(DateTime, nullable=True)
     created_at = Column(DateTime, default=datetime.utcnow)
 
     __table_args__ = (
+        UniqueConstraint("company_id", "id", name="uq_users_company_id_id"),
         ForeignKeyConstraint(
             ["company_id", "branch_id"],
             ["branches.company_id", "branches.id"],
@@ -290,25 +300,47 @@ class UserRoleAssignment(Base):
         nullable=False,
         index=True,
     )
+    company_id = Column(Integer, nullable=True)
+    role_id = Column(Integer, nullable=True, index=True)
     role = Column(String(64), nullable=False, index=True)
     scope_type = Column(String(32), nullable=False, index=True)  # "company" or "branch"
     scope_id = Column(Integer, nullable=False, index=True)
+    status = Column(String(16), nullable=False, default="active")
+    expires_at = Column(DateTime, nullable=True)
     created_by = Column(
         Integer,
         ForeignKey("users.id", ondelete="SET NULL", name="fk_role_assignments_created_by"),
         nullable=True,
     )
     created_at = Column(DateTime, default=datetime.utcnow)
+    revoked_at = Column(DateTime, nullable=True)
+    revoked_by = Column(Integer, ForeignKey("users.id", ondelete="SET NULL", name="fk_ura_revoked_by"), nullable=True)
+    revoke_reason = Column(Text, nullable=True)
 
     __table_args__ = (
-        UniqueConstraint("user_id", "role", "scope_type", "scope_id", name="uq_user_role_scope"),
         CheckConstraint("scope_type IN ('company', 'branch')", name="chk_role_assignment_scope_type"),
+        CheckConstraint("status IN ('active', 'revoked', 'expired')", name="chk_ura_status"),
+        ForeignKeyConstraint(
+            ["company_id", "user_id"],
+            ["users.company_id", "users.id"],
+            name="fk_ura_company_user",
+            ondelete="CASCADE",
+        ),
+        ForeignKeyConstraint(
+            ["company_id", "role_id"],
+            ["company_roles.company_id", "company_roles.id"],
+            name="fk_ura_company_role",
+            ondelete="RESTRICT",
+        ),
         Index("ix_user_role_assignments_user_role", "user_id", "role"),
         Index("ix_user_role_assignments_scope", "scope_type", "scope_id"),
+        Index("ix_ura_company_status", "company_id", "status"),
     )
 
-    user = relationship("User", foreign_keys=[user_id], back_populates="role_assignments")
+    user = relationship("User", foreign_keys=[user_id], back_populates="role_assignments", overlaps="company_role")
     creator = relationship("User", foreign_keys=[created_by])
+    revoker = relationship("User", foreign_keys=[revoked_by])
+    company_role = relationship("CompanyRole", foreign_keys=[company_id, role_id], overlaps="user,role_assignments")
 
 
 # ── Document ──────────────────────────────────────────────────────────────────
@@ -362,18 +394,45 @@ class Document(Base):
     currency = Column(String(10), nullable=True, default="INR")
     search_vector = Column(TSVECTOR, nullable=True)
 
-    # Module 13 Expense Category
+    # Module 13 Expense Category & Track 1 Company Document Type
     category_id = Column(Integer, ForeignKey("expense_categories.id", ondelete="SET NULL"), nullable=True)
-    invoice_type = Column(String(64), nullable=True, default="Tax Invoice", index=True)
+    document_type_id = Column(Integer, nullable=True, index=True)
+    invoice_type = Column(String(64), nullable=True, default=None, index=True)
+    # Track 2 Phase 2A Folder Management (NULL = Unfiled)
+    folder_id = Column(Integer, nullable=True)
+    # Track 2 Phase 2B Logical Copy Provenance
+    copied_from_document_id = Column(Integer, nullable=True)
 
     __table_args__ = (
+        UniqueConstraint("company_id", "id", name="uq_users_company_id_id"),
         ForeignKeyConstraint(
             ["company_id", "branch_id"],
             ["branches.company_id", "branches.id"],
             name="fk_documents_company_branch",
             ondelete="CASCADE",
         ),
+        ForeignKeyConstraint(
+            ["company_id", "document_type_id"],
+            ["company_document_types.company_id", "company_document_types.id"],
+            name="fk_documents_company_document_type",
+            ondelete="RESTRICT",
+        ),
+        ForeignKeyConstraint(
+            ["company_id", "folder_id"],
+            ["folders.company_id", "folders.id"],
+            name="fk_documents_company_folder",
+        ),
+        ForeignKeyConstraint(
+            ["company_id", "copied_from_document_id"],
+            ["documents.company_id", "documents.id"],
+            name="fk_documents_company_copied_from",
+        ),
+        CheckConstraint(
+            "copied_from_document_id IS NULL OR copied_from_document_id <> id",
+            name="chk_documents_no_self_copy",
+        ),
         UniqueConstraint("company_id", "id", name="uq_documents_company_id"),
+        Index("ix_documents_company_doc_type", "company_id", "document_type_id"),
         Index("ix_documents_company_branch", "company_id", "branch_id"),
         Index("ix_documents_company_created", "company_id", "created_at"),
         Index("ix_documents_company_branch_created", "company_id", "branch_id", "created_at"),
@@ -387,6 +446,27 @@ class Document(Base):
             "sha256",
             postgresql_where=text("deleted_at IS NULL AND sha256 IS NOT NULL"),
         ),
+        Index(
+            "ix_documents_company_copied_from",
+            "company_id",
+            "copied_from_document_id",
+            postgresql_where=text("copied_from_document_id IS NOT NULL"),
+        ),
+        Index(
+            "ix_documents_company_folder_created",
+            "company_id",
+            "folder_id",
+            text("created_at DESC"),
+            text("id DESC"),
+            postgresql_where=text("deleted_at IS NULL AND purged_at IS NULL"),
+        ),
+        Index(
+            "ix_documents_folder_branch",
+            "company_id",
+            "branch_id",
+            "folder_id",
+            postgresql_where=text("deleted_at IS NULL AND purged_at IS NULL"),
+        ),
     )
 
     company = relationship("Company", back_populates="documents", overlaps="branch,documents")
@@ -399,6 +479,25 @@ class Document(Base):
     template_version = relationship("TemplateVersion", foreign_keys=[template_version_id])
     extraction = relationship("DocumentExtraction", back_populates="document", cascade="all, delete-orphan", uselist=False)
     expense_category = relationship("ExpenseCategory", back_populates="documents")
+    company_document_type = relationship(
+        "CompanyDocumentType",
+        foreign_keys=[company_id, document_type_id],
+        primaryjoin="and_(Document.company_id == CompanyDocumentType.company_id, Document.document_type_id == CompanyDocumentType.id)",
+        overlaps="company,documents,branch,invoice_record",
+    )
+    folder = relationship(
+        "Folder",
+        foreign_keys=[company_id, folder_id],
+        primaryjoin="and_(Document.company_id == Folder.company_id, Document.folder_id == Folder.id)",
+        overlaps="company,documents,branch,company_document_type,invoice_record",
+    )
+    copied_from_document = relationship(
+        "Document",
+        remote_side="[Document.company_id, Document.id]",
+        foreign_keys=[company_id, copied_from_document_id],
+        primaryjoin="and_(Document.company_id == remote(Document.company_id), Document.copied_from_document_id == remote(Document.id))",
+        overlaps="company,documents,branch,company_document_type,folder,invoice_record",
+    )
     supplier_copies = relationship(
         "SupplierInvoiceCopy",
         back_populates="document",
@@ -438,6 +537,7 @@ class Invoice(Base):
         index=True,
     )
     branch_id = Column(Integer, nullable=False, index=True)
+    folder_id = Column(Integer, nullable=True, index=True)
     kind = Column(String(20), nullable=False, default="copy")
     status = Column(String(30), nullable=False, default="available")
 
@@ -472,6 +572,7 @@ class Invoice(Base):
     file_size = Column(BigInteger, nullable=True, default=0)
 
     __table_args__ = (
+        UniqueConstraint("company_id", "id", name="uq_users_company_id_id"),
         ForeignKeyConstraint(
             ["company_id", "branch_id"],
             ["branches.company_id", "branches.id"],
@@ -484,6 +585,11 @@ class Invoice(Base):
             name="fk_invoices_gst_registration",
             ondelete="RESTRICT",
         ),
+        ForeignKeyConstraint(
+            ["company_id", "folder_id"],
+            ["folders.company_id", "folders.id"],
+            name="fk_invoices_company_folder",
+        ),
         UniqueConstraint("company_id", "id", name="uq_invoices_company_id"),
         UniqueConstraint("company_id", "id", "gst_registration_id", name="uq_invoices_comp_id_gst"),
         CheckConstraint(
@@ -492,11 +598,24 @@ class Invoice(Base):
         ),
         Index("ix_invoices_company_branch", "company_id", "branch_id"),
         Index("ix_invoices_company_created", "company_id", "created_at"),
+        Index(
+            "ix_invoices_company_folder_created",
+            "company_id",
+            "folder_id",
+            text("created_at DESC"),
+            postgresql_where=text("deleted_at IS NULL"),
+        ),
     )
 
     document = relationship("Document", back_populates="invoice_record")
     company = relationship("Company", back_populates="invoices", overlaps="branch,invoices")
     branch = relationship("Branch", foreign_keys=[branch_id], overlaps="company,invoices")
+    folder = relationship(
+        "Folder",
+        foreign_keys=[company_id, folder_id],
+        primaryjoin="and_(Invoice.company_id == Folder.company_id, Invoice.folder_id == Folder.id)",
+        overlaps="company,invoices,branch,gst_registration,document",
+    )
     gst_registration = relationship(
         "GstRegistration",
         foreign_keys=[gst_registration_id],
@@ -704,6 +823,7 @@ class NumberSequence(Base):
     updated_at = Column(DateTime(timezone=True), default=datetime.utcnow, onupdate=datetime.utcnow)
 
     __table_args__ = (
+        UniqueConstraint("company_id", "id", name="uq_users_company_id_id"),
         ForeignKeyConstraint(
             ["company_id", "gst_registration_id"],
             ["gst_registrations.company_id", "gst_registrations.id"],
@@ -742,6 +862,7 @@ class SupplierInvoiceCopy(Base):
     created_at = Column(DateTime(timezone=True), default=datetime.utcnow)
 
     __table_args__ = (
+        UniqueConstraint("company_id", "id", name="uq_users_company_id_id"),
         ForeignKeyConstraint(
             ["company_id", "invoice_id"],
             ["invoices.company_id", "invoices.id"],
@@ -812,6 +933,7 @@ class OutboundSalesInvoice(Base):
     updated_at = Column(DateTime(timezone=True), default=datetime.utcnow, onupdate=datetime.utcnow)
 
     __table_args__ = (
+        UniqueConstraint("company_id", "id", name="uq_users_company_id_id"),
         ForeignKeyConstraint(
             ["company_id", "invoice_id", "gst_registration_id"],
             ["invoices.company_id", "invoices.id", "invoices.gst_registration_id"],
@@ -949,6 +1071,7 @@ class SalesInvoiceSignature(Base):
     updated_at = Column(DateTime(timezone=True), default=datetime.utcnow, onupdate=datetime.utcnow, nullable=False)
 
     __table_args__ = (
+        UniqueConstraint("company_id", "id", name="uq_users_company_id_id"),
         ForeignKeyConstraint(
             ["company_id", "invoice_id"],
             ["invoices.company_id", "invoices.id"],
@@ -1112,6 +1235,7 @@ class Invitation(Base):
     created_at = Column(DateTime, default=datetime.utcnow)
 
     __table_args__ = (
+        UniqueConstraint("company_id", "id", name="uq_users_company_id_id"),
         ForeignKeyConstraint(
             ["company_id", "branch_id"],
             ["branches.company_id", "branches.id"],
@@ -1889,6 +2013,7 @@ class StorageObjectReference(Base):
     updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow, nullable=False)
 
     __table_args__ = (
+        UniqueConstraint("company_id", "id", name="uq_users_company_id_id"),
         ForeignKeyConstraint(
             ["storage_object_id", "owner_key"],
             ["storage_objects.id", "storage_objects.owner_key"],
@@ -2062,6 +2187,638 @@ class StorageReconciliationItem(Base):
     created_at = Column(DateTime, default=datetime.utcnow, nullable=False)
 
     run = relationship("StorageReconciliationRun", back_populates="items")
+
+
+# ── Admin-Approved MFA Reset Requests & Transactional Outbox ────────────────
+
+class MfaResetRequest(Base):
+    """
+    Administrator-approved MFA reset workflow request.
+    Tracks request metadata, escalation, decision history, email-verified enrollment window,
+    and concurrent safety constraints.
+    """
+    __tablename__ = "mfa_reset_requests"
+
+    id = Column(Integer, primary_key=True, index=True)
+    identity_type = Column(String(32), nullable=False)  # "user" or "master_admin"
+    user_id = Column(
+        Integer,
+        ForeignKey("users.id", ondelete="CASCADE", name="fk_mfa_reset_req_user_id"),
+        nullable=True,
+        index=True,
+    )
+    master_admin_id = Column(
+        Integer,
+        ForeignKey("master_admins.id", ondelete="CASCADE", name="fk_mfa_reset_req_master_admin_id"),
+        nullable=True,
+        index=True,
+    )
+    company_id = Column(
+        Integer,
+        ForeignKey("companies.id", ondelete="CASCADE", name="fk_mfa_reset_req_company_id"),
+        nullable=True,
+        index=True,
+    )
+    branch_id = Column(
+        Integer,
+        ForeignKey("branches.id", ondelete="SET NULL", name="fk_mfa_reset_req_branch_id"),
+        nullable=True,
+        index=True,
+    )
+    requester_role = Column(String(64), nullable=False)
+    requester_highest_tier = Column(String(32), nullable=False)  # STAFF|UPLOADER|ADMIN|GLOBAL_ADMIN|MASTER_ADMIN
+    source = Column(String(32), nullable=False, default="user_request")  # user_request|break_glass_cli
+    reason = Column(Text, nullable=False)
+    status = Column(String(32), nullable=False, default="PENDING", index=True)
+
+    # Request provenance context
+    request_ip = Column(String(64), nullable=True)
+    request_user_agent = Column(String(512), nullable=True)
+    request_device_info = Column(String(255), nullable=True)
+    created_at = Column(DateTime, nullable=False, default=datetime.utcnow, index=True)
+    expires_at = Column(DateTime, nullable=False, index=True)
+
+    # Escalation tracking (visibility-based escalation)
+    initial_approver_tier = Column(String(32), nullable=False)  # BRANCH_ADMIN|COMPANY_ADMIN|MASTER_ADMIN
+    current_escalation_tier = Column(String(32), nullable=False, index=True)
+    escalated_at = Column(DateTime, nullable=True)
+    escalation_level_count = Column(Integer, nullable=False, default=0)
+
+    # Decision provenance & independent verification guard
+    decided_by_type = Column(String(32), nullable=True)  # user|master_admin|system_break_glass
+    decided_by_user_id = Column(
+        Integer,
+        ForeignKey("users.id", ondelete="SET NULL", name="fk_mfa_reset_req_decided_user_id"),
+        nullable=True,
+    )
+    decided_by_master_admin_id = Column(
+        Integer,
+        ForeignKey("master_admins.id", ondelete="SET NULL", name="fk_mfa_reset_req_decided_master_id"),
+        nullable=True,
+    )
+    decided_by_role = Column(String(64), nullable=True)
+    decided_by_scope = Column(String(255), nullable=True)
+    decided_at = Column(DateTime, nullable=True)
+    decision_ip = Column(String(64), nullable=True)
+    decision_user_agent = Column(String(512), nullable=True)
+    decision_note = Column(Text, nullable=True)
+    identity_verified_confirmed = Column(Boolean, nullable=False, default=False)
+    admin_mfa_verified_at = Column(DateTime, nullable=True)
+
+    # Cooldown, email verification, and enrollment window tracking
+    cooldown_until = Column(DateTime, nullable=True, index=True)
+    enrollment_window_expires_at = Column(DateTime, nullable=True, index=True)
+    resend_count = Column(Integer, nullable=False, default=0)
+    last_resend_at = Column(DateTime, nullable=True)
+    email_verified_at = Column(DateTime, nullable=True)
+    completed_at = Column(DateTime, nullable=True)
+    completed_ip = Column(String(64), nullable=True)
+    failure_code = Column(String(64), nullable=True)
+
+    __table_args__ = (
+        CheckConstraint(
+            "(identity_type = 'user' AND user_id IS NOT NULL AND master_admin_id IS NULL) OR "
+            "(identity_type = 'master_admin' AND master_admin_id IS NOT NULL AND user_id IS NULL)",
+            name="chk_mfa_reset_req_exclusive_identity",
+        ),
+        CheckConstraint(
+            "(decided_by_user_id IS NULL OR user_id IS NULL OR decided_by_user_id <> user_id) AND "
+            "(decided_by_master_admin_id IS NULL OR master_admin_id IS NULL OR decided_by_master_admin_id <> master_admin_id)",
+            name="chk_mfa_reset_req_no_self_decision",
+        ),
+        CheckConstraint(
+            "status IN ('PENDING', 'APPROVED', 'DENIED', 'EXPIRED', 'EMAIL_VERIFIED', 'RESET_COMPLETED', 'RESET_FAILED')",
+            name="chk_mfa_reset_req_status",
+        ),
+        Index(
+            "uq_mfa_reset_active_user",
+            "user_id",
+            unique=True,
+            postgresql_where=text("status IN ('PENDING', 'APPROVED', 'EMAIL_VERIFIED') AND user_id IS NOT NULL"),
+        ),
+        Index(
+            "uq_mfa_reset_active_master_admin",
+            "master_admin_id",
+            unique=True,
+            postgresql_where=text("status IN ('PENDING', 'APPROVED', 'EMAIL_VERIFIED') AND master_admin_id IS NOT NULL"),
+        ),
+    )
+
+    user = relationship("User", foreign_keys=[user_id])
+    master_admin = relationship("MasterAdmin", foreign_keys=[master_admin_id])
+    company = relationship("Company", foreign_keys=[company_id])
+    branch = relationship("Branch", foreign_keys=[branch_id])
+    decided_by_user = relationship("User", foreign_keys=[decided_by_user_id])
+    decided_by_master_admin = relationship("MasterAdmin", foreign_keys=[decided_by_master_admin_id])
+    verification_tokens = relationship(
+        "MfaResetVerificationToken",
+        back_populates="reset_request",
+        cascade="all, delete-orphan",
+    )
+
+
+class MfaResetVerificationToken(Base):
+    """
+    Single-use, hashed email-verification token bound strictly to an approved MfaResetRequest.
+    """
+    __tablename__ = "mfa_reset_verification_tokens"
+
+    id = Column(Integer, primary_key=True, index=True)
+    reset_request_id = Column(
+        Integer,
+        ForeignKey("mfa_reset_requests.id", ondelete="CASCADE", name="fk_mfa_reset_vtok_req_id"),
+        nullable=False,
+        index=True,
+    )
+    token_hash = Column(String(128), unique=True, nullable=False, index=True)
+    expires_at = Column(DateTime, nullable=False, index=True)
+    used_at = Column(DateTime, nullable=True)
+    revoked_at = Column(DateTime, nullable=True)
+    created_at = Column(DateTime, nullable=False, default=datetime.utcnow)
+    request_ip = Column(String(64), nullable=True)
+
+    reset_request = relationship("MfaResetRequest", back_populates="verification_tokens")
+
+
+class NotificationOutbox(Base):
+    """
+    Transactional notification outbox with idempotent deduplication, encrypted transient token context,
+    and retryable delivery state. Raw verification tokens/URLs are NEVER stored in plain columns or logs.
+    """
+    __tablename__ = "notification_outbox"
+
+    id = Column(Integer, primary_key=True, index=True)
+    dedupe_key = Column(String(255), unique=True, nullable=False, index=True)
+    event_type = Column(String(100), nullable=False, index=True)
+    channel = Column(String(32), nullable=False, default="email")
+    recipient_email = Column(String(255), nullable=False, index=True)
+    template_key = Column(String(100), nullable=False)
+    template_vars = Column(JSONB, nullable=False, default=dict)
+    encrypted_sensitive_payload = Column(Text, nullable=True)
+    status = Column(String(32), nullable=False, default="PENDING", index=True)
+    attempts = Column(Integer, nullable=False, default=0)
+    max_attempts = Column(Integer, nullable=False, default=5)
+    next_retry_at = Column(DateTime, nullable=False, default=datetime.utcnow, index=True)
+    last_error_code = Column(String(64), nullable=True)
+    last_error = Column(String(255), nullable=True)
+    related_object_type = Column(String(64), nullable=True, index=True)
+    related_object_id = Column(String(64), nullable=True, index=True)
+    sent_at = Column(DateTime, nullable=True)
+    created_at = Column(DateTime, nullable=False, default=datetime.utcnow)
+    updated_at = Column(DateTime, nullable=False, default=datetime.utcnow, onupdate=datetime.utcnow)
+
+    __table_args__ = (
+        CheckConstraint(
+            "status IN ('PENDING', 'SENT', 'FAILED', 'DEAD_LETTER', 'CANCELLED')",
+            name="chk_notification_outbox_status",
+        ),
+        Index("ix_notification_outbox_due", "status", "next_retry_at"),
+    )
+
+
+# ── Track 1: Global & Company-Specific Document Types ───────────────────────
+
+class GlobalDocumentTypeTemplate(Base):
+    """
+    Master-Admin-managed catalog of default document type templates.
+    Optional starter templates cloned into new companies on provisioning;
+    modifications here never overwrite existing companies' configurations.
+    """
+    __tablename__ = "global_document_type_templates"
+
+    id = Column(Integer, primary_key=True, index=True)
+    code = Column(String(64), unique=True, nullable=False, index=True)
+    name = Column(String(100), nullable=False)
+    normalized_name = Column(String(100), unique=True, nullable=False)
+    description = Column(Text, nullable=True)
+    supports_invoice_subtype = Column(Boolean, nullable=False, default=False)
+    extraction_template_type = Column(String(64), nullable=True)
+    is_default_for_new_companies = Column(Boolean, nullable=False, default=True)
+    is_upload_selectable = Column(Boolean, nullable=False, default=True)
+    is_system_fallback = Column(Boolean, nullable=False, default=False)
+    is_active = Column(Boolean, nullable=False, default=True)
+    sort_order = Column(Integer, nullable=False, default=100)
+    created_at = Column(DateTime, nullable=False, default=datetime.utcnow)
+    updated_at = Column(DateTime, nullable=False, default=datetime.utcnow, onupdate=datetime.utcnow)
+
+
+class CompanyDocumentType(Base):
+    """
+    Company-specific business document classifications with immutable id/code
+    for safe renaming, deactivation, and strict tenant isolation.
+    """
+    __tablename__ = "company_document_types"
+
+    id = Column(Integer, primary_key=True, index=True)
+    company_id = Column(
+        Integer,
+        ForeignKey("companies.id", ondelete="CASCADE", name="fk_company_doc_types_company_id"),
+        nullable=False,
+        index=True,
+    )
+    global_template_id = Column(
+        Integer,
+        ForeignKey("global_document_type_templates.id", ondelete="SET NULL", name="fk_company_doc_types_global_tpl_id"),
+        nullable=True,
+        index=True,
+    )
+    code = Column(String(64), nullable=False)
+    name = Column(String(100), nullable=False)
+    normalized_name = Column(String(100), nullable=False)
+    description = Column(Text, nullable=True)
+    supports_invoice_subtype = Column(Boolean, nullable=False, default=False)
+    extraction_template_type = Column(String(64), nullable=True)
+    is_upload_selectable = Column(Boolean, nullable=False, default=True)
+    is_system_fallback = Column(Boolean, nullable=False, default=False)
+    is_active = Column(Boolean, nullable=False, default=True)
+    sort_order = Column(Integer, nullable=False, default=100)
+    created_by = Column(
+        Integer,
+        ForeignKey("users.id", ondelete="SET NULL", name="fk_company_doc_types_created_by"),
+        nullable=True,
+    )
+    updated_by = Column(
+        Integer,
+        ForeignKey("users.id", ondelete="SET NULL", name="fk_company_doc_types_updated_by"),
+        nullable=True,
+    )
+    created_at = Column(DateTime, nullable=False, default=datetime.utcnow)
+    updated_at = Column(DateTime, nullable=False, default=datetime.utcnow, onupdate=datetime.utcnow)
+
+    __table_args__ = (
+        UniqueConstraint("company_id", "id", name="uq_company_doc_types_company_id"),
+        UniqueConstraint("company_id", "code", name="uq_company_doc_types_company_code"),
+        UniqueConstraint("company_id", "normalized_name", name="uq_company_doc_types_company_norm_name"),
+        Index(
+            "ix_company_doc_types_lookup",
+            "company_id",
+            "is_active",
+            "is_upload_selectable",
+            "sort_order",
+        ),
+    )
+
+    company = relationship("Company")
+    global_template = relationship("GlobalDocumentTypeTemplate")
+    creator = relationship("User", foreign_keys=[created_by])
+    updater = relationship("User", foreign_keys=[updated_by])
+
+
+# ── Track 2 Phase 2A: Hierarchical Folder Management ──────────────────────────
+
+class Folder(Base):
+    """
+    Company-wide (`branch_id IS NULL`) or branch-specific (`branch_id IS NOT NULL`)
+    scope-homogeneous folder node with database-enforced depth bounds (1..10)
+    and soft deletion.
+    """
+    __tablename__ = "folders"
+
+    id = Column(Integer, primary_key=True, index=True)
+    company_id = Column(
+        Integer,
+        ForeignKey("companies.id", ondelete="CASCADE", name="fk_folders_company_id"),
+        nullable=False,
+        index=True,
+    )
+    branch_id = Column(Integer, nullable=True, index=True)
+    parent_folder_id = Column(Integer, nullable=True, index=True)
+    name = Column(String(120), nullable=False)
+    normalized_name = Column(String(120), nullable=False)
+    description = Column(Text, nullable=True)
+    depth = Column(SmallInteger, nullable=False, default=1)
+    created_by = Column(
+        Integer,
+        ForeignKey("users.id", ondelete="SET NULL", name="fk_folders_created_by"),
+        nullable=True,
+    )
+    updated_by = Column(
+        Integer,
+        ForeignKey("users.id", ondelete="SET NULL", name="fk_folders_updated_by"),
+        nullable=True,
+    )
+    created_at = Column(DateTime, nullable=False, default=datetime.utcnow)
+    updated_at = Column(DateTime, nullable=False, default=datetime.utcnow, onupdate=datetime.utcnow)
+    deleted_at = Column(DateTime, nullable=True, index=True)
+    deleted_by = Column(
+        Integer,
+        ForeignKey("users.id", ondelete="SET NULL", name="fk_folders_deleted_by"),
+        nullable=True,
+    )
+
+    __table_args__ = (
+        UniqueConstraint("company_id", "id", name="uq_folders_company_id"),
+        CheckConstraint("parent_folder_id IS NULL OR parent_folder_id <> id", name="chk_folders_no_self_parent"),
+        CheckConstraint("depth >= 1 AND depth <= 10", name="chk_folders_depth_bounds"),
+        ForeignKeyConstraint(
+            ["company_id", "branch_id"],
+            ["branches.company_id", "branches.id"],
+            name="fk_folders_company_branch",
+            ondelete="CASCADE",
+        ),
+        ForeignKeyConstraint(
+            ["company_id", "parent_folder_id"],
+            ["folders.company_id", "folders.id"],
+            name="fk_folders_company_parent",
+            ondelete="RESTRICT",
+        ),
+        Index(
+            "ix_folders_company_branch_parent",
+            "company_id",
+            "branch_id",
+            "parent_folder_id",
+            postgresql_where=text("deleted_at IS NULL"),
+        ),
+        Index(
+            "ix_folders_company_parent",
+            "company_id",
+            "parent_folder_id",
+            postgresql_where=text("deleted_at IS NULL"),
+        ),
+        Index(
+            "uq_folders_active_name",
+            "company_id",
+            "branch_id",
+            "parent_folder_id",
+            "normalized_name",
+            unique=True,
+            postgresql_nulls_not_distinct=True,
+            postgresql_where=text("deleted_at IS NULL"),
+        ),
+    )
+
+    company = relationship("Company")
+    branch = relationship("Branch", foreign_keys=[company_id, branch_id], overlaps="company,folders")
+    parent = relationship(
+        "Folder",
+        remote_side=[id],
+        foreign_keys=[parent_folder_id],
+        overlaps="company,branch",
+    )
+    creator = relationship("User", foreign_keys=[created_by])
+    updater = relationship("User", foreign_keys=[updated_by])
+    deleter = relationship("User", foreign_keys=[deleted_by])
+
+
+# ── Dynamic RBAC Phase 1 Foundation Models ───────────────────────────────────
+
+class CompanyRole(Base):
+    __tablename__ = "company_roles"
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    company_id = Column(
+        Integer,
+        ForeignKey("companies.id", ondelete="CASCADE", name="fk_company_roles_company_id"),
+        nullable=False,
+    )
+    code = Column(String(64), nullable=False)
+    name = Column(String(120), nullable=False)
+    description = Column(Text, nullable=True)
+    scope_type = Column(String(16), nullable=False)  # 'company' | 'branch'
+    owner_type = Column(String(16), nullable=False)  # 'system' | 'company' | 'branch'
+    owner_branch_id = Column(Integer, nullable=True)
+    requires_single_branch = Column(Boolean, nullable=False, default=False)
+    is_active = Column(Boolean, nullable=False, default=True)
+    version = Column(Integer, nullable=False, default=1)
+    created_by = Column(Integer, nullable=True)
+    updated_by = Column(Integer, nullable=True)
+    created_at = Column(DateTime, nullable=False, default=datetime.utcnow)
+    updated_at = Column(DateTime, nullable=False, default=datetime.utcnow, onupdate=datetime.utcnow)
+    retired_at = Column(DateTime, nullable=True)
+
+    __table_args__ = (
+        UniqueConstraint("company_id", "id", name="uq_company_roles_company_id_id"),
+        UniqueConstraint("company_id", "code", name="uq_company_roles_company_code"),
+        CheckConstraint("scope_type IN ('company', 'branch')", name="chk_company_roles_scope_type"),
+        CheckConstraint("owner_type IN ('system', 'company', 'branch')", name="chk_company_roles_owner_type"),
+        CheckConstraint(
+            "(owner_type = 'branch' AND owner_branch_id IS NOT NULL AND scope_type = 'branch') OR "
+            "(owner_type <> 'branch' AND owner_branch_id IS NULL)",
+            name="chk_company_roles_owner_branch_consistency",
+        ),
+        ForeignKeyConstraint(
+            ["company_id", "owner_branch_id"],
+            ["branches.company_id", "branches.id"],
+            name="fk_company_roles_owner_branch",
+            ondelete="CASCADE",
+        ),
+        ForeignKeyConstraint(
+            ["company_id", "created_by"],
+            ["users.company_id", "users.id"],
+            name="fk_company_roles_created_by",
+            ondelete="SET NULL",
+        ),
+        ForeignKeyConstraint(
+            ["company_id", "updated_by"],
+            ["users.company_id", "users.id"],
+            name="fk_company_roles_updated_by",
+            ondelete="SET NULL",
+        ),
+        Index("ix_company_roles_company_active", "company_id", "is_active"),
+    )
+
+
+class CompanyRoleVersion(Base):
+    __tablename__ = "company_role_versions"
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    company_id = Column(Integer, nullable=False)
+    role_id = Column(Integer, nullable=False)
+    version = Column(Integer, nullable=False)
+    permissions_json = Column(JSONB, nullable=False)
+    changed_by_user_id = Column(Integer, nullable=True)
+    change_reason = Column(Text, nullable=True)
+    created_at = Column(DateTime, nullable=False, default=datetime.utcnow)
+
+    __table_args__ = (
+        UniqueConstraint("role_id", "version", name="uq_crv_role_version"),
+        ForeignKeyConstraint(
+            ["company_id", "role_id"],
+            ["company_roles.company_id", "company_roles.id"],
+            name="fk_crv_company_role",
+            ondelete="CASCADE",
+        ),
+        ForeignKeyConstraint(
+            ["company_id", "changed_by_user_id"],
+            ["users.company_id", "users.id"],
+            name="fk_crv_changed_by",
+            ondelete="SET NULL",
+        ),
+        Index("ix_crv_company_role", "company_id", "role_id"),
+    )
+
+
+class CompanyAdminPolicy(Base):
+    __tablename__ = "company_admin_policies"
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    company_id = Column(
+        Integer,
+        ForeignKey("companies.id", ondelete="CASCADE", name="fk_cap_company_id"),
+        nullable=False,
+        index=True,
+    )
+    permission_code = Column(String(100), nullable=False)
+    can_exercise = Column(Boolean, nullable=False, default=False)
+    can_delegate = Column(Boolean, nullable=False, default=False)
+    max_delegatable_scope = Column(String(16), nullable=False, default="branch")
+    updated_by_master_admin_id = Column(
+        Integer,
+        ForeignKey("master_admins.id", ondelete="SET NULL", name="fk_cap_master_admin"),
+        nullable=True,
+    )
+    created_at = Column(DateTime, nullable=False, default=datetime.utcnow)
+    updated_at = Column(DateTime, nullable=False, default=datetime.utcnow, onupdate=datetime.utcnow)
+
+    __table_args__ = (
+        UniqueConstraint("company_id", "permission_code", name="uq_cap_company_perm"),
+        CheckConstraint("max_delegatable_scope IN ('company', 'branch')", name="chk_cap_max_scope"),
+    )
+
+
+class UserBranchAssignment(Base):
+    __tablename__ = "user_branch_assignments"
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    company_id = Column(Integer, nullable=False)
+    user_id = Column(Integer, nullable=False)
+    branch_id = Column(Integer, nullable=False)
+    is_primary = Column(Boolean, nullable=False, default=False)
+    created_by = Column(Integer, nullable=True)
+    created_at = Column(DateTime, nullable=False, default=datetime.utcnow)
+
+    __table_args__ = (
+        UniqueConstraint("user_id", "branch_id", name="uq_uba_user_branch"),
+        ForeignKeyConstraint(
+            ["company_id", "user_id"],
+            ["users.company_id", "users.id"],
+            name="fk_uba_company_user",
+            ondelete="CASCADE",
+        ),
+        ForeignKeyConstraint(
+            ["company_id", "branch_id"],
+            ["branches.company_id", "branches.id"],
+            name="fk_uba_company_branch",
+            ondelete="CASCADE",
+        ),
+        ForeignKeyConstraint(
+            ["company_id", "created_by"],
+            ["users.company_id", "users.id"],
+            name="fk_uba_created_by",
+            ondelete="SET NULL",
+        ),
+        Index("ix_uba_company_user", "company_id", "user_id"),
+        Index("ix_uba_company_branch", "company_id", "branch_id"),
+        Index(
+            "uq_user_single_primary_branch",
+            "user_id",
+            unique=True,
+            postgresql_where=text("is_primary = TRUE"),
+        ),
+    )
+
+
+class RoleChangeRequest(Base):
+    __tablename__ = "role_change_requests"
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    company_id = Column(
+        Integer,
+        ForeignKey("companies.id", ondelete="CASCADE", name="fk_rcr_company_id"),
+        nullable=False,
+    )
+    branch_id = Column(Integer, nullable=True)
+    requester_id = Column(Integer, nullable=False)
+    target_user_id = Column(Integer, nullable=True)
+    target_role_id = Column(Integer, nullable=True)
+    request_type = Column(String(32), nullable=False)
+    expected_role_version = Column(Integer, nullable=True)
+    proposed_name = Column(String(120), nullable=True)
+    proposed_description = Column(Text, nullable=True)
+    requested_permissions_json = Column(JSONB, nullable=True)
+    payload_sha256 = Column(String(64), nullable=False)
+    status = Column(String(24), nullable=False, default="pending_review")
+    reason = Column(Text, nullable=False)
+    decision_reason = Column(Text, nullable=True)
+    reviewer_user_id = Column(Integer, nullable=True)
+    reviewer_master_admin_id = Column(
+        Integer,
+        ForeignKey("master_admins.id", ondelete="SET NULL", name="fk_rcr_reviewer_master_admin"),
+        nullable=True,
+    )
+    expires_at = Column(DateTime, nullable=True)
+    reviewed_at = Column(DateTime, nullable=True)
+    applied_at = Column(DateTime, nullable=True)
+    created_at = Column(DateTime, nullable=False, default=datetime.utcnow)
+
+    __table_args__ = (
+        CheckConstraint(
+            "request_type IN ('create_branch_role', 'update_branch_role', 'assign_user_role', 'grant_global_admin')",
+            name="chk_rcr_request_type",
+        ),
+        CheckConstraint(
+            "status IN ('draft', 'submitted', 'pending_review', 'approved', 'rejected', 'withdrawn', 'expired', 'applied', 'apply_failed')",
+            name="chk_rcr_status",
+        ),
+        CheckConstraint(
+            "NOT (reviewer_user_id IS NOT NULL AND reviewer_master_admin_id IS NOT NULL)",
+            name="chk_rcr_reviewer_xor",
+        ),
+        CheckConstraint(
+            "reviewer_user_id IS NULL OR reviewer_user_id <> requester_id",
+            name="chk_rcr_no_self_approval",
+        ),
+        ForeignKeyConstraint(
+            ["company_id", "branch_id"],
+            ["branches.company_id", "branches.id"],
+            name="fk_rcr_company_branch",
+            ondelete="CASCADE",
+        ),
+        ForeignKeyConstraint(
+            ["company_id", "requester_id"],
+            ["users.company_id", "users.id"],
+            name="fk_rcr_requester",
+            ondelete="CASCADE",
+        ),
+        ForeignKeyConstraint(
+            ["company_id", "target_user_id"],
+            ["users.company_id", "users.id"],
+            name="fk_rcr_target_user",
+            ondelete="CASCADE",
+        ),
+        ForeignKeyConstraint(
+            ["company_id", "target_role_id"],
+            ["company_roles.company_id", "company_roles.id"],
+            name="fk_rcr_target_role",
+            ondelete="SET NULL",
+        ),
+        ForeignKeyConstraint(
+            ["company_id", "reviewer_user_id"],
+            ["users.company_id", "users.id"],
+            name="fk_rcr_reviewer_user",
+            ondelete="SET NULL",
+        ),
+        Index("ix_rcr_company_status", "company_id", "status"),
+    )
+
+
+class RbacBaselineSnapshot(Base):
+    __tablename__ = "rbac_baseline_snapshots"
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    company_id = Column(
+        Integer,
+        ForeignKey("companies.id", ondelete="CASCADE", name="fk_rbs_company_id"),
+        nullable=False,
+    )
+    snapshot_label = Column(String(64), nullable=False)
+    snapshot_json = Column(JSONB, nullable=False)
+    created_by = Column(String(64), nullable=False, default="phase1_backfill")
+    created_at = Column(DateTime, nullable=False, default=datetime.utcnow)
+
+    __table_args__ = (
+        Index("ix_rbs_company_label", "company_id", "snapshot_label"),
+    )
 
 
 

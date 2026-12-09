@@ -160,16 +160,49 @@ function sanitizeErrorMessage(detail, status) {
   return str;
 }
 
-async function handleResponse(res, originalRequest = null) {
+async function parseApiError(res, requestId) {
+  let errorDetail = 'Request failed';
+  let rawPayload = null;
+  try {
+    rawPayload = await res.json();
+    if (rawPayload?.error?.detail) {
+      errorDetail = sanitizeErrorMessage(rawPayload.error.detail, res.status);
+    } else if (rawPayload?.detail) {
+      errorDetail = sanitizeErrorMessage(rawPayload.detail, res.status);
+    } else if (rawPayload?.message) {
+      errorDetail = sanitizeErrorMessage(rawPayload.message, res.status);
+    } else {
+      errorDetail = sanitizeErrorMessage(null, res.status);
+    }
+  } catch {
+    errorDetail = sanitizeErrorMessage(null, res.status);
+  }
+  return new ApiError(errorDetail, res.status, requestId, rawPayload, res.headers);
+}
+
+async function handleResponse(res) {
+  if (!res.ok) {
+    const requestId = res.headers?.get?.('X-Request-ID') || null;
+    throw await parseApiError(res, requestId);
+  }
+  if (res.status === 204) return null;
+  return res.json();
+}
+
+async function wrappedRawFetch(url, options = {}, retried = false) {
+  const finalOptions = {
+    ...options,
+    credentials: 'include',
+  };
+  const res = await fetch(url, finalOptions);
   const requestId = res.headers.get('X-Request-ID');
 
   if (!res.ok) {
-    // 401 Handling: Attempt single-flight refresh before giving up
     const isAuthRoute =
-      originalRequest?.url?.includes('/api/auth/login') ||
-      originalRequest?.url?.includes('/api/auth/refresh');
+      url?.includes('/api/auth/login') ||
+      url?.includes('/api/auth/refresh');
 
-    if (res.status === 401 && !isAuthRoute && originalRequest) {
+    if (res.status === 401 && !isAuthRoute && !retried) {
       if (!isRefreshing) {
         isRefreshing = true;
         try {
@@ -188,43 +221,37 @@ async function handleResponse(res, originalRequest = null) {
             isRefreshing = false;
             onRefreshed(data.access_token);
 
-            // Retry original request with new token
             const retryHeaders = {
-              ...originalRequest.options.headers,
+              ...(finalOptions.headers || {}),
               Authorization: `Bearer ${data.access_token}`,
             };
-            const retryRes = await fetch(originalRequest.url, {
-              ...originalRequest.options,
-              headers: retryHeaders,
-            });
-            return handleResponse(retryRes, null);
-          } else {
-            throw new Error('Refresh failed');
+            return wrappedRawFetch(url, { ...finalOptions, headers: retryHeaders }, true);
           }
+          throw new Error('Refresh failed');
         } catch {
           isRefreshing = false;
-          refreshSubscribers = [];
+          onRefreshed(null);
           setAuthToken(null);
           localStorage.removeItem('dms_user');
           const redirectUrl = getLoginRedirectForCurrentPath();
           if (redirectUrl && typeof window !== 'undefined' && !window.location.pathname.includes('/login')) {
             window.location.href = redirectUrl;
           }
+          throw await parseApiError(res, requestId);
         }
       } else {
-        // Queue parallel requests until refresh completes
         return new Promise((resolve, reject) => {
           subscribeTokenRefresh(async (newToken) => {
+            if (!newToken) {
+              reject(await parseApiError(res, requestId));
+              return;
+            }
             try {
               const retryHeaders = {
-                ...originalRequest.options.headers,
+                ...(finalOptions.headers || {}),
                 Authorization: `Bearer ${newToken}`,
               };
-              const retryRes = await fetch(originalRequest.url, {
-                ...originalRequest.options,
-                headers: retryHeaders,
-              });
-              resolve(await handleResponse(retryRes, null));
+              resolve(await wrappedRawFetch(url, { ...finalOptions, headers: retryHeaders }, true));
             } catch (err) {
               reject(err);
             }
@@ -233,36 +260,15 @@ async function handleResponse(res, originalRequest = null) {
       }
     }
 
-    let errorDetail = 'Request failed';
-    let rawPayload = null;
-    try {
-      rawPayload = await res.json();
-      if (rawPayload?.error?.detail) {
-        errorDetail = sanitizeErrorMessage(rawPayload.error.detail, res.status);
-      } else if (rawPayload?.detail) {
-        errorDetail = sanitizeErrorMessage(rawPayload.detail, res.status);
-      } else if (rawPayload?.message) {
-        errorDetail = sanitizeErrorMessage(rawPayload.message, res.status);
-      } else {
-        errorDetail = sanitizeErrorMessage(null, res.status);
-      }
-    } catch {
-      errorDetail = sanitizeErrorMessage(null, res.status);
-    }
-
-    throw new ApiError(errorDetail, res.status, requestId, rawPayload, res.headers);
+    throw await parseApiError(res, requestId);
   }
 
-  return res.json();
+  return res;
 }
 
 async function wrappedFetch(url, options = {}) {
-  const finalOptions = {
-    ...options,
-    credentials: 'include',
-  };
-  const res = await fetch(url, finalOptions);
-  return handleResponse(res, { url, options: finalOptions });
+  const res = await wrappedRawFetch(url, options);
+  return res.json();
 }
 
 export const api = {
@@ -407,7 +413,13 @@ export const api = {
       if (params.amountMin) url.searchParams.set('amount_min', params.amountMin);
       if (params.amountMax) url.searchParams.set('amount_max', params.amountMax);
       if (params.documentType) url.searchParams.set('document_type', params.documentType);
+      if (params.documentTypeId) url.searchParams.set('document_type_id', params.documentTypeId);
       if (params.invoiceType) url.searchParams.set('invoice_type', params.invoiceType);
+      if (params.unfiledOnly) {
+        url.searchParams.set('unfiled_only', 'true');
+      } else if (params.folderId !== undefined && params.folderId !== null && params.folderId !== '') {
+        url.searchParams.set('folder_id', String(params.folderId));
+      }
       if (params.includeDeleted) url.searchParams.set('include_deleted', 'true');
       if (params.paginate) url.searchParams.set('paginate', 'true');
     }
@@ -431,7 +443,13 @@ export const api = {
       if (params.branchId) url.searchParams.set('branch_id', params.branchId);
       if (params.status) url.searchParams.set('status', params.status);
       if (params.documentType) url.searchParams.set('document_type', params.documentType);
+      if (params.documentTypeId) url.searchParams.set('document_type_id', params.documentTypeId);
       if (params.invoiceType) url.searchParams.set('invoice_type', params.invoiceType);
+      if (params.unfiledOnly) {
+        url.searchParams.set('unfiled_only', 'true');
+      } else if (params.folderId !== undefined && params.folderId !== null && params.folderId !== '') {
+        url.searchParams.set('folder_id', String(params.folderId));
+      }
       if (params.includeDeleted) url.searchParams.set('include_deleted', 'true');
       if (params.page !== undefined) url.searchParams.set('page', params.page);
       if (params.pageSize !== undefined) url.searchParams.set('page_size', params.pageSize);
@@ -443,10 +461,16 @@ export const api = {
     return wrappedFetch(`${API_BASE}/api/documents/${id}`, { headers: getHeaders() });
   },
 
-  uploadDocument: async (file, allowDuplicate = false, invoiceType = 'Tax Invoice') => {
+  uploadDocument: async (file, allowDuplicate = false, invoiceType = null, documentTypeId = null, folderId = null) => {
     const formData = new FormData();
     formData.append('file', file);
+    if (documentTypeId !== null && documentTypeId !== undefined && documentTypeId !== '') {
+      formData.append('document_type_id', String(documentTypeId));
+    }
     if (invoiceType) formData.append('invoice_type', invoiceType);
+    if (folderId !== null && folderId !== undefined && folderId !== '') {
+      formData.append('folder_id', String(folderId));
+    }
     const query = allowDuplicate === true ? '?allow_duplicate=true' : '';
     return wrappedFetch(`${API_BASE}/api/documents${query}`, {
       method: 'POST',
@@ -455,17 +479,222 @@ export const api = {
     });
   },
 
-  uploadDocuments: async (files, allowDuplicate = false, invoiceType = 'Tax Invoice') => {
+  uploadDocuments: async (files, allowDuplicate = false, invoiceType = null, documentTypeId = null, folderId = null) => {
     const formData = new FormData();
     for (const f of files) {
       formData.append('files', f);
     }
+    if (documentTypeId !== null && documentTypeId !== undefined && documentTypeId !== '') {
+      formData.append('document_type_id', String(documentTypeId));
+    }
     if (invoiceType) formData.append('invoice_type', invoiceType);
+    if (folderId !== null && folderId !== undefined && folderId !== '') {
+      formData.append('folder_id', String(folderId));
+    }
     const query = allowDuplicate === true ? '?allow_duplicate=true' : '';
     return wrappedFetch(`${API_BASE}/api/documents/batch${query}`, {
       method: 'POST',
       headers: getHeaders(true),
       body: formData,
+    });
+  },
+
+  // ── Track 2 Phase 2A/2B: Hierarchical Folders, Move & Logical Copy ────────
+  listFolders: async ({ parentFolderId = undefined, rootOnly = false, branchId = undefined, scope = 'all', includeCounts = true } = {}) => {
+    const url = new URL(`${API_BASE}/api/folders`, window.location.origin);
+    if (parentFolderId !== undefined && parentFolderId !== null && parentFolderId !== '') {
+      url.searchParams.set('parent_folder_id', String(parentFolderId));
+    }
+    if (rootOnly) url.searchParams.set('root_only', 'true');
+    if (branchId !== undefined && branchId !== null && branchId !== '') {
+      url.searchParams.set('branch_id', String(branchId));
+    }
+    if (scope && scope !== 'all') url.searchParams.set('scope', scope);
+    if (includeCounts === false) url.searchParams.set('include_counts', 'false');
+    return wrappedFetch(url.toString(), { headers: getHeaders() });
+  },
+
+  getUnfiledSummary: async (branchId = undefined) => {
+    const url = new URL(`${API_BASE}/api/folders/unfiled-summary`, window.location.origin);
+    if (branchId !== undefined && branchId !== null && branchId !== '') {
+      url.searchParams.set('branch_id', String(branchId));
+    }
+    return wrappedFetch(url.toString(), { headers: getHeaders() });
+  },
+
+  getFolderDetail: async (folderId) => {
+    return wrappedFetch(`${API_BASE}/api/folders/${folderId}`, { headers: getHeaders() });
+  },
+
+  createFolder: async ({ name, description = null, parentFolderId = null, branchId = undefined }) => {
+    const payload = {
+      name,
+      description: description || null,
+      parent_folder_id: parentFolderId !== null && parentFolderId !== undefined && parentFolderId !== '' ? Number(parentFolderId) : null,
+    };
+    if (branchId !== undefined) {
+      payload.branch_id = branchId === null || branchId === '' ? null : Number(branchId);
+    }
+    return wrappedFetch(`${API_BASE}/api/folders`, {
+      method: 'POST',
+      headers: getHeaders(),
+      body: JSON.stringify(payload),
+    });
+  },
+
+  updateFolder: async (folderId, { name = undefined, description = undefined }) => {
+    const payload = {};
+    if (name !== undefined) payload.name = name;
+    if (description !== undefined) payload.description = description;
+    return wrappedFetch(`${API_BASE}/api/folders/${folderId}`, {
+      method: 'PATCH',
+      headers: getHeaders(),
+      body: JSON.stringify(payload),
+    });
+  },
+
+  moveFolder: async (folderId, targetParentFolderId = null) => {
+    return wrappedFetch(`${API_BASE}/api/folders/${folderId}/move`, {
+      method: 'POST',
+      headers: getHeaders(),
+      body: JSON.stringify({
+        target_parent_folder_id: targetParentFolderId !== null && targetParentFolderId !== undefined && targetParentFolderId !== '' ? Number(targetParentFolderId) : null,
+      }),
+    });
+  },
+
+  copyFolder: async (folderId, { targetParentFolderId = null, newName = null, includeDocuments = false, confirmCrossBranch = false } = {}) => {
+    const payload = {
+      target_parent_folder_id: targetParentFolderId !== null && targetParentFolderId !== undefined && targetParentFolderId !== '' ? Number(targetParentFolderId) : null,
+      include_documents: Boolean(includeDocuments),
+      confirm_cross_branch: Boolean(confirmCrossBranch),
+    };
+    if (newName !== null && newName !== undefined && String(newName).trim() !== '') {
+      payload.new_name = String(newName).trim();
+    }
+    return wrappedFetch(`${API_BASE}/api/folders/${folderId}/copy`, {
+      method: 'POST',
+      headers: getHeaders(),
+      body: JSON.stringify(payload),
+    });
+  },
+
+  deleteFolder: async (folderId) => {
+    return wrappedFetch(`${API_BASE}/api/folders/${folderId}`, {
+      method: 'DELETE',
+      headers: getHeaders(),
+    });
+  },
+
+  moveDocument: async (docId, targetFolderId = null) => {
+    return wrappedFetch(`${API_BASE}/api/documents/${docId}/move`, {
+      method: 'POST',
+      headers: getHeaders(),
+      body: JSON.stringify({
+        target_folder_id: targetFolderId !== null && targetFolderId !== undefined && targetFolderId !== '' ? Number(targetFolderId) : null,
+      }),
+    });
+  },
+
+  bulkMoveDocuments: async (documentIds, targetFolderId = null) => {
+    return wrappedFetch(`${API_BASE}/api/documents/bulk-move`, {
+      method: 'POST',
+      headers: getHeaders(),
+      body: JSON.stringify({
+        document_ids: documentIds.map((id) => Number(id)),
+        target_folder_id: targetFolderId !== null && targetFolderId !== undefined && targetFolderId !== '' ? Number(targetFolderId) : null,
+      }),
+    });
+  },
+
+  copyDocument: async (docId, { targetFolderId = null, confirmCrossBranch = false, newFilename = null } = {}) => {
+    const payload = {
+      target_folder_id: targetFolderId !== null && targetFolderId !== undefined && targetFolderId !== '' ? Number(targetFolderId) : null,
+      confirm_cross_branch: Boolean(confirmCrossBranch),
+    };
+    if (newFilename !== null && newFilename !== undefined && String(newFilename).trim() !== '') {
+      payload.new_filename = String(newFilename).trim();
+    }
+    return wrappedFetch(`${API_BASE}/api/documents/${docId}/copy`, {
+      method: 'POST',
+      headers: getHeaders(),
+      body: JSON.stringify(payload),
+    });
+  },
+
+  updateDocumentClassification: async (docId, { documentTypeId, invoiceType = null }) => {
+    return wrappedFetch(`${API_BASE}/api/documents/${docId}/classification`, {
+      method: 'PATCH',
+      headers: getHeaders(),
+      body: JSON.stringify({
+        document_type_id: Number(documentTypeId),
+        invoice_type: invoiceType || null,
+      }),
+    });
+  },
+
+  // ── Track 1: Company-Specific Document Types & Global Default Templates ────
+  getCompanyDocumentTypes: async (purpose = 'all') => {
+    return wrappedFetch(`${API_BASE}/api/company/document-types?purpose=${encodeURIComponent(purpose)}`, {
+      headers: getHeaders(),
+    });
+  },
+  createCompanyDocumentType: async (payload) => {
+    return wrappedFetch(`${API_BASE}/api/company/document-types`, {
+      method: 'POST',
+      headers: getHeaders(),
+      body: JSON.stringify(payload),
+    });
+  },
+  updateCompanyDocumentType: async (typeId, payload) => {
+    return wrappedFetch(`${API_BASE}/api/company/document-types/${typeId}`, {
+      method: 'PATCH',
+      headers: getHeaders(),
+      body: JSON.stringify(payload),
+    });
+  },
+  toggleCompanyDocumentType: async (typeId, isActive) => {
+    return wrappedFetch(`${API_BASE}/api/company/document-types/${typeId}/toggle`, {
+      method: 'POST',
+      headers: getHeaders(),
+      body: JSON.stringify({ is_active: Boolean(isActive) }),
+    });
+  },
+  deleteCompanyDocumentType: async (typeId) => {
+    return wrappedFetch(`${API_BASE}/api/company/document-types/${typeId}`, {
+      method: 'DELETE',
+      headers: getHeaders(),
+    });
+  },
+  getGlobalDocumentTypeTemplates: async () => {
+    return wrappedFetch(`${API_BASE}/api/admin/document-types/templates`, {
+      headers: getHeaders(),
+    });
+  },
+  createGlobalDocumentTypeTemplate: async (payload) => {
+    return wrappedFetch(`${API_BASE}/api/admin/document-types/templates`, {
+      method: 'POST',
+      headers: getHeaders(),
+      body: JSON.stringify(payload),
+    });
+  },
+  updateGlobalDocumentTypeTemplate: async (templateId, payload) => {
+    return wrappedFetch(`${API_BASE}/api/admin/document-types/templates/${templateId}`, {
+      method: 'PATCH',
+      headers: getHeaders(),
+      body: JSON.stringify(payload),
+    });
+  },
+  toggleGlobalDocumentTypeTemplate: async (templateId, isActive) => {
+    return wrappedFetch(`${API_BASE}/api/admin/document-types/templates/${templateId}/toggle`, {
+      method: 'POST',
+      headers: getHeaders(),
+      body: JSON.stringify({ is_active: Boolean(isActive) }),
+    });
+  },
+  adminGetCompanyDocumentTypes: async (companyId) => {
+    return wrappedFetch(`${API_BASE}/api/admin/companies/${companyId}/document-types`, {
+      headers: getHeaders(),
     });
   },
 
@@ -526,10 +755,37 @@ export const api = {
       if (params.status) url.searchParams.set('status', params.status);
       if (params.invoice_type && params.invoice_type !== 'all') url.searchParams.set('invoice_type', params.invoice_type);
       if (params.invoiceType && params.invoiceType !== 'all') url.searchParams.set('invoice_type', params.invoiceType);
+      if (params.folder_id !== undefined && params.folder_id !== null && params.folder_id !== '') {
+        url.searchParams.set('folder_id', String(params.folder_id));
+      } else if (params.folderId !== undefined && params.folderId !== null && params.folderId !== '') {
+        url.searchParams.set('folder_id', String(params.folderId));
+      }
+      if (params.unfiled) url.searchParams.set('unfiled', 'true');
       if (params.page) url.searchParams.set('page', params.page);
       if (params.limit) url.searchParams.set('limit', params.limit);
     }
     return wrappedFetch(url.toString(), { headers: getHeaders() });
+  },
+
+  getInvoiceFolderSummary: async (params = {}) => {
+    const url = new URL(`${API_BASE}/api/invoices/folder-summary`, window.location.origin);
+    if (params.search) url.searchParams.set('search', params.search);
+    if (params.kind) url.searchParams.set('kind', params.kind);
+    if (params.status) url.searchParams.set('status', params.status);
+    if (params.invoice_type && params.invoice_type !== 'all') url.searchParams.set('invoice_type', params.invoice_type);
+    if (params.invoiceType && params.invoiceType !== 'all') url.searchParams.set('invoice_type', params.invoiceType);
+    return wrappedFetch(url.toString(), { headers: getHeaders() });
+  },
+
+  moveInvoices: async (invoiceIds, targetFolderId = null) => {
+    return wrappedFetch(`${API_BASE}/api/invoices/move`, {
+      method: 'POST',
+      headers: getHeaders(),
+      body: JSON.stringify({
+        invoice_ids: invoiceIds,
+        target_folder_id: targetFolderId,
+      }),
+    });
   },
 
   getInvoiceStats: async () => {
@@ -711,12 +967,9 @@ export const api = {
   },
 
   fetchDraftPreviewPageBlob: async (invoiceId, page = 1) => {
-    const res = await fetch(`${API_BASE}/api/sales-invoices/drafts/${invoiceId}/preview-page?page=${page}`, {
+    const res = await wrappedRawFetch(`${API_BASE}/api/sales-invoices/drafts/${invoiceId}/preview-page?page=${page}`, {
       headers: getHeaders(),
     });
-    if (!res.ok) {
-      throw new Error(`Failed to load page preview (HTTP ${res.status})`);
-    }
     const totalPages = parseInt(res.headers.get('X-Total-Pages') || '1', 10);
     const currentPage = parseInt(res.headers.get('X-Current-Page') || String(page), 10);
     const blob = await res.blob();
@@ -1043,12 +1296,7 @@ export const api = {
     });
   },
 
-  requestCompanyUserMfaReset: async (userId) => {
-    return wrappedFetch(`${API_BASE}/api/company/users/${userId}/mfa-reset-request`, {
-      method: 'POST',
-      headers: getHeaders(),
-    });
-  },
+  // Direct admin MFA reset bypass removed in favor of Admin-Approved MFA Reset Workflow.
 
   getCompanyDocumentsArchive: async (params = {}) => {
     const query = new URLSearchParams();
@@ -1229,14 +1477,40 @@ export const api = {
     });
   },
 
-  branchResetUserMfa: async (userId, confirmPassword = null, reason = null) => {
-    return wrappedFetch(`${API_BASE}/api/branch/users/${userId}/reset-mfa`, {
+  submitMfaResetRequest: async (preMfaToken, reason) => {
+    return wrappedFetch(`${API_BASE}/api/auth/mfa/reset-request`, {
+      method: 'POST',
+      headers: getHeaders(),
+      body: JSON.stringify({ pre_mfa_token: preMfaToken, reason }),
+    });
+  },
+
+  getMfaResetStatus: async (preMfaToken) => {
+    return wrappedFetch(`${API_BASE}/api/auth/mfa/reset-status`, {
+      headers: {
+        ...getHeaders(),
+        Authorization: `Bearer ${preMfaToken}`,
+      },
+    });
+  },
+
+  verifyMfaResetEmail: async ({ token, password = null, mfaResetSessionToken = null }) => {
+    return wrappedFetch(`${API_BASE}/api/auth/mfa/reset-verify-email`, {
       method: 'POST',
       headers: getHeaders(),
       body: JSON.stringify({
-        confirm_password: confirmPassword,
-        reason: reason || 'Branch Admin Reset',
+        token,
+        password,
+        mfa_reset_session_token: mfaResetSessionToken,
       }),
+    });
+  },
+
+  resendMfaResetEmail: async (mfaResetSessionToken) => {
+    return wrappedFetch(`${API_BASE}/api/auth/mfa/reset-verify-email/resend`, {
+      method: 'POST',
+      headers: getHeaders(),
+      body: JSON.stringify({ mfa_reset_session_token: mfaResetSessionToken }),
     });
   },
 
@@ -1254,24 +1528,40 @@ export const api = {
     });
   },
 
-  resetCompanyUserMfa: async (userId) => {
-    return wrappedFetch(`${API_BASE}/api/company/users/${userId}/reset-mfa`, {
-      method: 'POST',
+  listMfaResetRequests: async (portalType = 'company', statusFilter = '') => {
+    const prefix = portalType === 'platform' ? '/api/admin' : portalType === 'branch' ? '/api/branch' : '/api/company';
+    const qs = statusFilter ? `?status=${encodeURIComponent(statusFilter)}` : '';
+    return wrappedFetch(`${API_BASE}${prefix}/mfa-reset-requests${qs}`, {
       headers: getHeaders(),
     });
   },
 
-  resetPlatformUserMfa: async (userId) => {
-    return wrappedFetch(`${API_BASE}/api/admin/users/${userId}/reset-mfa`, {
-      method: 'POST',
+  getMfaResetRequestDetail: async (portalType = 'company', requestId) => {
+    const prefix = portalType === 'platform' ? '/api/admin' : portalType === 'branch' ? '/api/branch' : '/api/company';
+    return wrappedFetch(`${API_BASE}${prefix}/mfa-reset-requests/${requestId}`, {
       headers: getHeaders(),
     });
   },
 
-  resetMasterAdminMfa: async (adminId) => {
-    return wrappedFetch(`${API_BASE}/api/admin/master-admins/${adminId}/reset-mfa`, {
+  approveMfaResetRequest: async (portalType = 'company', requestId, { totpCode, identityVerifiedConfirmed, adminNote = '' }) => {
+    const prefix = portalType === 'platform' ? '/api/admin' : portalType === 'branch' ? '/api/branch' : '/api/company';
+    return wrappedFetch(`${API_BASE}${prefix}/mfa-reset-requests/${requestId}/approve`, {
       method: 'POST',
       headers: getHeaders(),
+      body: JSON.stringify({
+        totp_code: totpCode,
+        identity_verified_confirmed: Boolean(identityVerifiedConfirmed),
+        admin_note: adminNote || null,
+      }),
+    });
+  },
+
+  denyMfaResetRequest: async (portalType = 'company', requestId, denialNote = '') => {
+    const prefix = portalType === 'platform' ? '/api/admin' : portalType === 'branch' ? '/api/branch' : '/api/company';
+    return wrappedFetch(`${API_BASE}${prefix}/mfa-reset-requests/${requestId}/deny`, {
+      method: 'POST',
+      headers: getHeaders(),
+      body: JSON.stringify({ denial_note: denialNote || null }),
     });
   },
 
@@ -1590,39 +1880,20 @@ export const api = {
     if (params.date_from) q.append('date_from', params.date_from);
     if (params.date_to) q.append('date_to', params.date_to);
     if (params.branch_id) q.append('branch_id', params.branch_id);
-    const token = getAuthToken();
-    const url = `${API_BASE}/api/dashboard/export/csv?${q.toString()}`;
-    const resp = await fetch(url, {
-      headers: {
-        'Authorization': `Bearer ${token}`,
-      },
-    });
-    if (!resp.ok) {
-      const errJson = await resp.json().catch(() => ({}));
-      throw new Error(errJson.detail || `Export failed with status ${resp.status}`);
+    if (params.unfiled_only) {
+      q.append('unfiled_only', 'true');
+    } else if (params.folder_id !== undefined && params.folder_id !== null && params.folder_id !== '') {
+      q.append('folder_id', String(params.folder_id));
     }
-    const blob = await resp.blob();
-    const downloadUrl = window.URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = downloadUrl;
-    const disposition = resp.headers.get('Content-Disposition') || '';
-    const match = disposition.match(/filename="?([^"]+)"?/);
-    a.download = match ? match[1] : `${exportType}_export.csv`;
-    document.body.appendChild(a);
-    a.click();
-    a.remove();
-    window.URL.revokeObjectURL(downloadUrl);
+    const url = `${API_BASE}/api/dashboard/export/csv?${q.toString()}`;
+    return api.downloadBlobUrl(url, `${exportType}_export.csv`);
   },
 
   downloadBlobUrl: async (url, fallbackFilename = 'download') => {
     const token = getAuthToken();
     const headers = {};
     if (token) headers['Authorization'] = `Bearer ${token}`;
-    const resp = await fetch(url, { headers });
-    if (!resp.ok) {
-      const errJson = await resp.json().catch(() => ({}));
-      throw new Error(errJson.detail || `Download failed with status ${resp.status}`);
-    }
+    const resp = await wrappedRawFetch(url, { headers });
     const blob = await resp.blob();
     const downloadUrl = window.URL.createObjectURL(blob);
     const a = document.createElement('a');
@@ -1797,6 +2068,211 @@ export const api = {
 
   ignoreReconciliationItem: async (itemId) => {
     return wrappedFetch(`${API_BASE}/api/admin/storage/reconciliation-items/${itemId}/ignore`, {
+      method: 'POST',
+      headers: getHeaders(),
+    });
+  },
+
+  // ── Dynamic RBAC — Master Admin ───────────────────────────────────────────
+  getAdminRbacPermissions: async () => {
+    return wrappedFetch(`${API_BASE}/api/admin/rbac/permissions`, {
+      headers: getHeaders(),
+    });
+  },
+
+  getCompanyAdminPolicy: async (companyId) => {
+    return wrappedFetch(`${API_BASE}/api/admin/rbac/companies/${companyId}/admin-policy`, {
+      headers: getHeaders(),
+    });
+  },
+
+  updateCompanyAdminPolicy: async (companyId, payload) => {
+    return wrappedFetch(`${API_BASE}/api/admin/rbac/companies/${companyId}/admin-policy`, {
+      method: 'PUT',
+      headers: getHeaders(),
+      body: JSON.stringify(payload),
+    });
+  },
+
+  masterAdminApproveRoleRequest: async (companyId, requestId, payload) => {
+    return wrappedFetch(`${API_BASE}/api/admin/rbac/companies/${companyId}/role-requests/${requestId}/approve`, {
+      method: 'POST',
+      headers: getHeaders(),
+      body: JSON.stringify(payload),
+    });
+  },
+
+  // ── Dynamic RBAC — Company Admin ──────────────────────────────────────────
+  getCompanyRbacPermissions: async () => {
+    return wrappedFetch(`${API_BASE}/api/company/rbac/permissions`, {
+      headers: getHeaders(),
+    });
+  },
+
+  listCompanyRbacRoles: async ({ includeRetired = false, page = 1, pageSize = 50 } = {}) => {
+    const q = new URLSearchParams();
+    q.set('include_retired', includeRetired ? 'true' : 'false');
+    q.set('page', String(page));
+    q.set('page_size', String(pageSize));
+    return wrappedFetch(`${API_BASE}/api/company/rbac/roles?${q.toString()}`, {
+      headers: getHeaders(),
+    });
+  },
+
+  getCompanyRbacRoleDetail: async (roleId, { page = 1, pageSize = 50 } = {}) => {
+    const q = new URLSearchParams();
+    q.set('page', String(page));
+    q.set('page_size', String(pageSize));
+    return wrappedFetch(`${API_BASE}/api/company/rbac/roles/${roleId}?${q.toString()}`, {
+      headers: getHeaders(),
+    });
+  },
+
+  createCompanyRbacRole: async (payload) => {
+    return wrappedFetch(`${API_BASE}/api/company/rbac/roles`, {
+      method: 'POST',
+      headers: getHeaders(),
+      body: JSON.stringify(payload),
+    });
+  },
+
+  updateCompanyRbacRole: async (roleId, payload) => {
+    return wrappedFetch(`${API_BASE}/api/company/rbac/roles/${roleId}`, {
+      method: 'PUT',
+      headers: getHeaders(),
+      body: JSON.stringify(payload),
+    });
+  },
+
+  retireCompanyRbacRole: async (roleId, payload) => {
+    return wrappedFetch(`${API_BASE}/api/company/rbac/roles/${roleId}/retire`, {
+      method: 'POST',
+      headers: getHeaders(),
+      body: JSON.stringify(payload),
+    });
+  },
+
+  listCompanyRbacUsers: async ({
+    page = 1,
+    pageSize = 25,
+    search = '',
+    status = '',
+    branchId = '',
+    roleId = '',
+    missingAssignmentOnly = false,
+  } = {}) => {
+    const q = new URLSearchParams();
+    q.set('page', String(page));
+    q.set('page_size', String(pageSize));
+    if (search && search.trim()) q.set('search', search.trim());
+    if (status) q.set('status', status);
+    if (branchId) q.set('branch_id', String(branchId));
+    if (roleId) q.set('role_id', String(roleId));
+    if (missingAssignmentOnly) q.set('missing_assignment_only', 'true');
+    return wrappedFetch(`${API_BASE}/api/company/rbac/users?${q.toString()}`, {
+      headers: getHeaders(),
+    });
+  },
+
+  assignCompanyUserRole: async (userId, payload) => {
+    return wrappedFetch(`${API_BASE}/api/company/rbac/users/${userId}/role`, {
+      method: 'PUT',
+      headers: getHeaders(),
+      body: JSON.stringify(payload),
+    });
+  },
+
+  revokeCompanyUserRole: async (userId, payload) => {
+    return wrappedFetch(`${API_BASE}/api/company/rbac/users/${userId}/revoke`, {
+      method: 'POST',
+      headers: getHeaders(),
+      body: JSON.stringify(payload),
+    });
+  },
+
+  listCompanyRoleRequests: async ({ status = '', page = 1, pageSize = 50 } = {}) => {
+    const q = new URLSearchParams();
+    if (status) q.set('status', status);
+    q.set('page', String(page));
+    q.set('page_size', String(pageSize));
+    return wrappedFetch(`${API_BASE}/api/company/rbac/role-requests?${q.toString()}`, {
+      headers: getHeaders(),
+    });
+  },
+
+  approveCompanyRoleRequest: async (requestId, payload) => {
+    return wrappedFetch(`${API_BASE}/api/company/rbac/role-requests/${requestId}/approve`, {
+      method: 'POST',
+      headers: getHeaders(),
+      body: JSON.stringify(payload),
+    });
+  },
+
+  rejectCompanyRoleRequest: async (requestId, payload) => {
+    return wrappedFetch(`${API_BASE}/api/company/rbac/role-requests/${requestId}/reject`, {
+      method: 'POST',
+      headers: getHeaders(),
+      body: JSON.stringify(payload),
+    });
+  },
+
+  // ── Dynamic RBAC — Branch Admin ───────────────────────────────────────────
+  listBranchRbacUsers: async ({ page = 1, pageSize = 25, branchId = '', search = '', status = '' } = {}) => {
+    const q = new URLSearchParams();
+    q.set('page', String(page));
+    q.set('page_size', String(pageSize));
+    if (branchId) q.set('branch_id', String(branchId));
+    if (search && search.trim()) q.set('search', search.trim());
+    if (status) q.set('status', status);
+    return wrappedFetch(`${API_BASE}/api/branch/rbac/users?${q.toString()}`, {
+      headers: getHeaders(),
+    });
+  },
+
+  listBranchUploaders: async ({ page = 1, pageSize = 50 } = {}) => {
+    const q = new URLSearchParams();
+    q.set('page', String(page));
+    q.set('page_size', String(pageSize));
+    return wrappedFetch(`${API_BASE}/api/branch/rbac/uploaders?${q.toString()}`, {
+      headers: getHeaders(),
+    });
+  },
+
+  assignBranchUploader: async (userId, payload) => {
+    return wrappedFetch(`${API_BASE}/api/branch/rbac/users/${userId}/uploader`, {
+      method: 'PUT',
+      headers: getHeaders(),
+      body: JSON.stringify(payload),
+    });
+  },
+
+  revokeBranchUploader: async (userId, payload) => {
+    return wrappedFetch(`${API_BASE}/api/branch/rbac/users/${userId}/uploader/revoke`, {
+      method: 'POST',
+      headers: getHeaders(),
+      body: JSON.stringify(payload),
+    });
+  },
+
+  submitBranchRoleRequest: async (payload) => {
+    return wrappedFetch(`${API_BASE}/api/branch/rbac/role-requests`, {
+      method: 'POST',
+      headers: getHeaders(),
+      body: JSON.stringify(payload),
+    });
+  },
+
+  listBranchRoleRequests: async ({ page = 1, pageSize = 50 } = {}) => {
+    const q = new URLSearchParams();
+    q.set('page', String(page));
+    q.set('page_size', String(pageSize));
+    return wrappedFetch(`${API_BASE}/api/branch/rbac/role-requests?${q.toString()}`, {
+      headers: getHeaders(),
+    });
+  },
+
+  withdrawBranchRoleRequest: async (requestId) => {
+    return wrappedFetch(`${API_BASE}/api/branch/rbac/role-requests/${requestId}/withdraw`, {
       method: 'POST',
       headers: getHeaders(),
     });

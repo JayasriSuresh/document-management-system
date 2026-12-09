@@ -503,6 +503,10 @@ def approve_onboarding(
     db.add(company)
     db.flush()
 
+    # Provision company-specific default document types (Track 1)
+    from app.services.document_type_service import DocumentTypeService
+    DocumentTypeService.provision_company_defaults(db, company.id)
+
     # Create default GST Registration if valid GSTIN provided
     gst_reg_id = None
     if gstin_clean and len(gstin_clean) == 15:
@@ -608,12 +612,26 @@ def approve_onboarding(
     )
     db.add(invite_record)
 
-    # Module 4: Provision company-level GLOBAL_ADMIN role assignment
-    db.add(UserRoleAssignment(
+    # Module 4 / Dynamic RBAC: Provision company-level GLOBAL_ADMIN role assignment + branch membership
+    from app.services.rbac_service import RbacService
+    from app.models import UserBranchAssignment
+
+    sys_roles = RbacService.ensure_company_system_roles(db, company.id)
+    db.add(UserBranchAssignment(
+        company_id=company.id,
         user_id=admin_user.id,
+        branch_id=primary_branch.id,
+        is_primary=True,
+    ))
+    db.add(UserRoleAssignment(
+        company_id=company.id,
+        user_id=admin_user.id,
+        role_id=sys_roles["GLOBAL_ADMIN"].id,
         role="GLOBAL_ADMIN",
         scope_type="company",
         scope_id=company.id,
+        status="active" if admin_user.status == AccountStatus.ACTIVE else "revoked",
+        revoke_reason=None if admin_user.status == AccountStatus.ACTIVE else "pending_invitation",
     ))
 
     # 4. Update Onboarding Record

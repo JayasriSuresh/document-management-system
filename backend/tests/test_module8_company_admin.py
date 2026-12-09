@@ -436,10 +436,47 @@ def test_force_logout_and_mfa_reset(client: TestClient, db: Session, test_setup)
     res_rejected = client.get("/api/documents", headers=headers_staff)
     assert res_rejected.status_code == 401
 
-    # 4. MFA reset request for staff
-    res_mfa_reset = client.post(f"/api/company/users/{staff_a.id}/mfa-reset-request", headers=headers_a)
-    assert res_mfa_reset.status_code == 200
-    assert "mfa" in res_mfa_reset.json()["message"].lower()
+    # 4. Old direct MFA reset bypass route is retired (404); admin-approved workflow applies
+    assert client.post(f"/api/company/users/{staff_a.id}/mfa-reset-request", headers=headers_a).status_code in (404, 405)
+
+    # Complete admin-approved workflow cleanly for staff_a
+    from app.models import UserMfa, MfaResetRequest, MfaResetVerificationToken, NotificationOutbox
+    from app.security.encryption import encrypt_mfa_secret
+    from app.services.email_service import email_service
+    import pyotp as _pyotp
+    from datetime import datetime as _dt
+
+    old_smtp = email_service.smtp_host
+    email_service.smtp_host = None
+    try:
+        # Enroll staff_a and company admin with TOTP
+        staff_sec = _pyotp.random_base32()
+        ca_sec = _pyotp.random_base32()
+        db.add(UserMfa(user_id=staff_a.id, encrypted_secret=encrypt_mfa_secret(staff_sec), enabled_at=_dt.utcnow()))
+        db.add(UserMfa(user_id=test_setup["admin_a"].id, encrypted_secret=encrypt_mfa_secret(ca_sec), enabled_at=_dt.utcnow()))
+        db.commit()
+
+        s_login = client.post("/api/auth/login", json={"email": staff_a.email, "password": "Pasword@123", "portal": "app"}).json()
+        req_id = client.post(
+            "/api/auth/mfa/reset-request",
+            json={"pre_mfa_token": s_login["mfa_pending_token"], "reason": "Authenticator app uninstalled accidentally."},
+        ).json()["request_id"]
+
+        res_approve = client.post(
+            f"/api/company/mfa-reset-requests/{req_id}/approve",
+            headers=headers_a,
+            json={"totp_code": _pyotp.TOTP(ca_sec).now(), "identity_verified_confirmed": True},
+        )
+        assert res_approve.status_code == 200, res_approve.text
+        assert res_approve.json()["status"] == "APPROVED"
+    finally:
+        email_service.smtp_host = old_smtp
+        db.query(NotificationOutbox).filter(NotificationOutbox.related_object_type == "mfa_reset_request").delete()
+        db.query(MfaResetVerificationToken).delete()
+        db.query(MfaResetRequest).delete()
+        db.query(UserMfa).filter(UserMfa.user_id.in_([staff_a.id, test_setup["admin_a"].id])).delete()
+        staff_a.mfa_reset_required = False
+        db.commit()
 
 
 # ── PHASE 10.7: COMPANY DOCUMENT ARCHIVE & AUDIT LOGS ────────────────────────

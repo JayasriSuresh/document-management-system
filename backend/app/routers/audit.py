@@ -112,7 +112,7 @@ def get_tenant_audit_logs(
 
 
 @router.get("/api/admin/audit", response_model=AuditLogPaginationResponse)
-@requires(PLATFORM_MANAGE)
+@requires(AUDIT_VIEW_PLATFORM)
 def get_platform_audit_logs(
     page: int = Query(default=1, ge=1, description="Page number"),
     page_size: int = Query(default=50, ge=1, le=100, description="Items per page (max 100)"),
@@ -124,7 +124,7 @@ def get_platform_audit_logs(
     end_date: Optional[datetime] = Query(default=None, description="Filter logs before this UTC datetime"),
     search: Optional[str] = Query(default=None, description="Search in action or object_id"),
     db: Session = Depends(get_db),
-    admin_ctx: MasterAdminContext = Depends(require_permission(PLATFORM_MANAGE)),
+    admin_ctx: MasterAdminContext = Depends(require_permission(AUDIT_VIEW_PLATFORM)),
 ):
     """
     Platform-level audit log retrieval for Master Administrators.

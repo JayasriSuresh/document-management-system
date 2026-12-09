@@ -189,6 +189,36 @@ class MfaService:
             if company and company.mfa_required_for_all:
                 return True
 
+        # 4. Multi-Branch: if primary branch or any assigned active branch mandates MFA -> mandatory
+        from app.models import Branch, UserRoleAssignment
+        branch_ids = set()
+        if user.branch_id:
+            branch_ids.add(user.branch_id)
+        for (scope_id,) in (
+            db.query(UserRoleAssignment.scope_id)
+            .filter(
+                UserRoleAssignment.user_id == user.id,
+                UserRoleAssignment.scope_type == "branch",
+            )
+            .all()
+        ):
+            if scope_id:
+                branch_ids.add(int(scope_id))
+
+        if branch_ids:
+            mandated_branch = (
+                db.query(Branch.id)
+                .filter(
+                    Branch.id.in_(branch_ids),
+                    Branch.company_id == user.company_id,
+                    Branch.status == "active",
+                    Branch.mfa_required_for_all.is_(True),
+                )
+                .first()
+            )
+            if mandated_branch:
+                return True
+
         return False
 
     @classmethod
@@ -399,7 +429,7 @@ class MfaService:
 
     @classmethod
     def verify_totp_code(
-        cls, db: Session, identity_type: str, identity_id: int, code: str
+        cls, db: Session, identity_type: str, identity_id: int, code: str, auto_commit: bool = True
     ) -> Tuple[bool, Optional[str]]:
         """
         Verifies TOTP code with strict atomic replay protection.
@@ -443,7 +473,10 @@ class MfaService:
         # Update last_used_step atomically
         rec.last_used_step = matched_step
         rec.updated_at = datetime.utcnow()
-        db.commit()
+        if auto_commit:
+            db.commit()
+        else:
+            db.flush()
 
         return True, None
 
@@ -534,13 +567,14 @@ class MfaService:
 
     @classmethod
     def reset_mfa_by_admin(
-        cls, db: Session, target_identity_type: str, target_identity_id: int
+        cls, db: Session, target_identity_type: str, target_identity_id: int, auto_commit: bool = True
     ) -> None:
         """
-        Resets MFA for a user or admin:
+        Internal primitive: resets MFA for a user or Master Admin.
           - Deletes user_mfa (cascades to recovery codes)
           - Resets account failed_attempts and locks
-          - Invalidates existing sessions
+          - Invalidates existing sessions and bumps token_version
+        Must only be invoked from the approved MFA reset workflow or break-glass CLI.
         """
         rec = cls.get_user_mfa_record(db, target_identity_type, target_identity_id)
         if rec:
@@ -564,9 +598,13 @@ class MfaService:
             identity_type=target_identity_type,
             identity_id=target_identity_id,
             reason="mfa_reset_by_admin",
+            auto_commit=auto_commit,
         )
 
-        db.commit()
+        if auto_commit:
+            db.commit()
+        else:
+            db.flush()
 
     # ── Policy Transition Invalidation Helpers ──────────────────────────────
 

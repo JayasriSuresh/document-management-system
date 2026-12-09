@@ -102,10 +102,40 @@ class AuthService:
                     detail="Administrator account is inactive or locked.",
                 )
 
-            # Check MFA status & platform mandatory policy
+            # Check MFA reset-required gate & 4-state MFA matrix
             from app.services.mfa_service import MfaService
+            from app.services.mfa_reset_service import MfaResetService
+
+            if getattr(admin, "mfa_reset_required", False):
+                reset_status = MfaResetService.get_status_for_identity(db, "master_admin", admin)
+                state = reset_status["mfa_reset_state"]
+                if state == "ready_for_enrollment" and reset_status.get("request_id"):
+                    enroll_token, _ = MfaResetService.issue_reset_enrollment_token(
+                        "master_admin", admin, reset_status["request_id"]
+                    )
+                    return {
+                        "mfa_enrollment_required": True,
+                        "mfa_enrollment_token": enroll_token,
+                        "mfa_reset_required": True,
+                        "mfa_reset_state": state,
+                        "mfa_reset_request_id": reset_status["request_id"],
+                        "enrollment_window_expires_at": reset_status.get("enrollment_window_expires_at"),
+                        "portal": "platform",
+                    }
+                reset_session_token = MfaResetService.issue_reset_session_token("master_admin", admin)
+                return {
+                    "mfa_reset_required": True,
+                    "mfa_reset_session_token": reset_session_token,
+                    "mfa_reset_state": state,
+                    "mfa_reset_request_id": reset_status.get("request_id"),
+                    "enrollment_window_expires_at": reset_status.get("enrollment_window_expires_at"),
+                    "cooldown_until": reset_status.get("cooldown_until"),
+                    "portal": "platform",
+                }
+
+            _master_admin_mfa_enabled = MfaService.is_mfa_enabled(db, "master_admin", admin.id)
             _master_admin_mfa_enforced = MfaService.is_mfa_mandatory_for_master_admin(db, admin)
-            if _master_admin_mfa_enforced and MfaService.is_mfa_enabled(db, "master_admin", admin.id):
+            if _master_admin_mfa_enabled:
                 token_claims = {
                     "sub": admin.email,
                     "master_admin_id": admin.id,
@@ -126,7 +156,7 @@ class AuthService:
                     "portal": "platform",
                 }
 
-            if MfaService.is_mfa_mandatory_for_master_admin(db, admin):
+            if _master_admin_mfa_enforced:
                 token_claims = {
                     "sub": admin.email,
                     "master_admin_id": admin.id,
@@ -254,10 +284,42 @@ class AuthService:
                 )
             target_audience = settings.JWT_AUDIENCE_APP
 
-        # Check MFA status & company/platform mandatory policy
+        # Check MFA reset-required gate & 4-state MFA matrix
         from app.services.mfa_service import MfaService
+        from app.services.mfa_reset_service import MfaResetService
+
+        if getattr(user, "mfa_reset_required", False):
+            reset_status = MfaResetService.get_status_for_identity(db, "user", user)
+            state = reset_status["mfa_reset_state"]
+            if state == "ready_for_enrollment" and reset_status.get("request_id"):
+                enroll_token, _ = MfaResetService.issue_reset_enrollment_token(
+                    "user", user, reset_status["request_id"], portal=normalized_portal
+                )
+                return {
+                    "mfa_enrollment_required": True,
+                    "mfa_enrollment_token": enroll_token,
+                    "mfa_reset_required": True,
+                    "mfa_reset_state": state,
+                    "mfa_reset_request_id": reset_status["request_id"],
+                    "enrollment_window_expires_at": reset_status.get("enrollment_window_expires_at"),
+                    "portal": normalized_portal,
+                }
+            reset_session_token = MfaResetService.issue_reset_session_token(
+                "user", user, portal=normalized_portal
+            )
+            return {
+                "mfa_reset_required": True,
+                "mfa_reset_session_token": reset_session_token,
+                "mfa_reset_state": state,
+                "mfa_reset_request_id": reset_status.get("request_id"),
+                "enrollment_window_expires_at": reset_status.get("enrollment_window_expires_at"),
+                "cooldown_until": reset_status.get("cooldown_until"),
+                "portal": normalized_portal,
+            }
+
+        _user_mfa_enabled = MfaService.is_mfa_enabled(db, "user", user.id)
         _user_mfa_enforced = MfaService.is_mfa_mandatory_for_user(db, user)
-        if _user_mfa_enforced and MfaService.is_mfa_enabled(db, "user", user.id):
+        if _user_mfa_enabled:
             token_claims = {
                 "sub": user.email,
                 "uid": user.id,
@@ -282,7 +344,7 @@ class AuthService:
                 "portal": normalized_portal,
             }
 
-        if MfaService.is_mfa_mandatory_for_user(db, user):
+        if _user_mfa_enforced:
             token_claims = {
                 "sub": user.email,
                 "uid": user.id,

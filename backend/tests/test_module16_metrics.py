@@ -11,10 +11,25 @@ Validates:
 """
 
 import threading
-import time
-from starlette.testclient import TestClient
+import uuid
+import pytest
+from fastapi.testclient import TestClient
 
 from app.main import app
+from app.database import SessionLocal
+from app.models import (
+    AccountStatus,
+    Branch,
+    Company,
+    CompanyStatus,
+    MasterAdmin,
+    User,
+    UserRole,
+    UserRoleAssignment,
+    UserSession,
+)
+from app.auth import create_access_token, get_password_hash
+from app.config import settings
 from app.services.metrics_service import metrics_service
 
 client = TestClient(app)
@@ -24,15 +39,124 @@ def setup_function():
     metrics_service.reset()
 
 
-def test_9_1_http_metrics_auto_collection():
+@pytest.fixture
+def metrics_actors():
+    """Create Master Admin and all non-Master tenant roles for metrics authorization checks."""
+    db = SessionLocal()
+    uid = uuid.uuid4().hex[:8]
+    pwd_hash = get_password_hash("TestPass@123")
+
+    master = MasterAdmin(
+        name=f"Metrics Master {uid}",
+        email=f"metrics_master_{uid}@platform.local",
+        password_hash=pwd_hash,
+        status=AccountStatus.ACTIVE,
+        token_version=1,
+    )
+    company = Company(
+        name=f"Metrics Corp {uid}",
+        code=f"MTR_{uid}",
+        status=CompanyStatus.ACTIVE,
+    )
+    db.add_all([master, company])
+    db.flush()
+
+    branch = Branch(company_id=company.id, name="HQ", code=f"HQ_{uid}", status="active")
+    db.add(branch)
+    db.flush()
+
+    roles_created = {}
+    for role_enum in (UserRole.GLOBAL_ADMIN, UserRole.ADMIN, UserRole.STAFF, UserRole.UPLOADER):
+        u = User(
+            company_id=company.id,
+            branch_id=branch.id,
+            name=f"{role_enum.value} {uid}",
+            email=f"metrics_{role_enum.value.lower()}_{uid}@example.com",
+            password_hash=pwd_hash,
+            role=role_enum,
+            status=AccountStatus.ACTIVE,
+            token_version=1,
+        )
+        db.add(u)
+        db.flush()
+        scope_type = "company" if role_enum == UserRole.GLOBAL_ADMIN else "branch"
+        scope_id = company.id if role_enum == UserRole.GLOBAL_ADMIN else branch.id
+        db.add(UserRoleAssignment(user_id=u.id, role=role_enum.value, scope_type=scope_type, scope_id=scope_id))
+        aud = settings.JWT_AUDIENCE_COMPANY if role_enum == UserRole.GLOBAL_ADMIN else settings.JWT_AUDIENCE_APP
+        tok = create_access_token(
+            {
+                "sub": u.email,
+                "uid": u.id,
+                "user_id": u.id,
+                "company_id": company.id,
+                "branch_id": branch.id,
+                "role": role_enum.value,
+                "identity_type": "user",
+                "token_version": u.token_version,
+            },
+            audience=aud,
+        )
+        roles_created[role_enum.value] = (u.id, {"Authorization": f"Bearer {tok}"})
+
+    db.commit()
+
+    master_tok = create_access_token(
+        {
+            "sub": master.email,
+            "master_admin_id": master.id,
+            "identity_type": "master_admin",
+            "role": "MASTER_ADMIN",
+            "token_version": master.token_version,
+        },
+        audience=settings.JWT_AUDIENCE_PLATFORM,
+    )
+    roles_created["MASTER_ADMIN"] = (master.id, {"Authorization": f"Bearer {master_tok}"})
+
+    yield roles_created
+
+    try:
+        user_ids = [v[0] for k, v in roles_created.items() if k != "MASTER_ADMIN"]
+        if user_ids:
+            db.query(UserRoleAssignment).filter(UserRoleAssignment.user_id.in_(user_ids)).delete(synchronize_session=False)
+            db.query(UserSession).filter(UserSession.user_id.in_(user_ids)).delete(synchronize_session=False)
+            db.query(User).filter(User.id.in_(user_ids)).delete(synchronize_session=False)
+        db.query(Branch).filter(Branch.id == branch.id).delete(synchronize_session=False)
+        db.query(Company).filter(Company.id == company.id).delete(synchronize_session=False)
+        db.query(MasterAdmin).filter(MasterAdmin.id == master.id).delete(synchronize_session=False)
+        db.commit()
+    except Exception:
+        db.rollback()
+    finally:
+        db.close()
+
+
+def test_metrics_authorization_enforced(metrics_actors):
+    """Anonymous and all tenant roles must be rejected; only Master Admin succeeds."""
+    for path in ("/metrics", "/api/metrics"):
+        anon_res = client.get(path)
+        assert anon_res.status_code == 401, f"Expected 401 for anon on {path}, got {anon_res.status_code}"
+
+        for forbidden_role in ("STAFF", "UPLOADER", "ADMIN", "GLOBAL_ADMIN"):
+            _, headers = metrics_actors[forbidden_role]
+            res = client.get(path, headers=headers)
+            assert res.status_code == 403, f"Expected 403 for {forbidden_role} on {path}, got {res.status_code}"
+
+        _, master_headers = metrics_actors["MASTER_ADMIN"]
+        ok_res = client.get(path, headers=master_headers)
+        assert ok_res.status_code == 200, f"Expected 200 for MASTER_ADMIN on {path}, got {ok_res.status_code}"
+
+
+def test_9_1_http_metrics_auto_collection(metrics_actors):
     """Verify middleware automatically records request count, status code, and latency."""
+    _, master_headers = metrics_actors["MASTER_ADMIN"]
+
     res1 = client.get("/health")
     assert res1.status_code == 200
 
     res2 = client.get("/health")
     assert res2.status_code == 200
 
-    res3 = client.get("/api/metrics")
+    res3 = client.get("/api/metrics", headers=master_headers)
     assert res3.status_code == 200
     data = res3.json()
 
@@ -42,8 +166,10 @@ def test_9_1_http_metrics_auto_collection():
     assert data["http"]["latency_stats"]["p50"] >= 0.0
 
 
-def test_9_2_prometheus_exposition_format():
+def test_9_2_prometheus_exposition_format(metrics_actors):
     """Verify /metrics exports valid Prometheus format with HELP, TYPE, and labels."""
+    _, master_headers = metrics_actors["MASTER_ADMIN"]
+
     # Seed some metrics
     metrics_service.record_http_request("POST", "/api/documents", 201, 145.2)
     metrics_service.record_http_request("POST", "/api/documents", 400, 22.1)
@@ -52,7 +178,7 @@ def test_9_2_prometheus_exposition_format():
     metrics_service.record_security_event("cross_tenant_attempt")
     metrics_service.record_job_execution("ocr_processing", 320.0, success=True)
 
-    res = client.get("/metrics")
+    res = client.get("/metrics", headers=master_headers)
     assert res.status_code == 200
     assert "text/plain" in res.headers.get("content-type", "")
     content = res.text

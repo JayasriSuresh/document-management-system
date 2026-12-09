@@ -72,17 +72,17 @@ class ClaudeProvider(AIProvider):
                 }
             })
 
-        extract_prompt = prompt or (
-            "Extract all text and structured invoice fields from the document image(s). "
-            "You MUST respond ONLY with valid JSON inside a ```json ... ``` block. "
-            "Do NOT include any commentary. "
-            "Expected structure: "
-            "{\"seller\": {\"name\": \"\", \"gstin\": \"\", \"address\": \"\"}, "
-            "\"buyer\": {\"name\": \"\", \"gstin\": \"\", \"address\": \"\"}, "
-            "\"invoice\": {\"number\": \"\", \"date\": \"\"}, "
-            "\"totals\": {\"grand_total\": null, \"taxable_value\": null}, "
-            "\"items\": [{\"description\": \"\", \"amount\": null}]}"
+        default_prompt = (
+            "Extract all readable text and general key-value metadata from the document image(s). "
+            "You MUST respond ONLY with valid JSON inside a ```json ... ``` block: "
+            "{\"document_title\": \"\", \"date\": \"\", \"reference_number\": \"\", \"parties\": [], \"summary\": \"\", \"raw_text\": \"\"}."
+            if schema is None
+            else (
+                "Extract all text and structured fields matching the provided schema from the document image(s). "
+                "You MUST respond ONLY with valid JSON inside a ```json ... ``` block."
+            )
         )
+        extract_prompt = prompt or default_prompt
         content_blocks.append({"type": "text", "text": extract_prompt})
 
         payload = {

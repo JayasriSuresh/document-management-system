@@ -21,6 +21,7 @@ from datetime import date, datetime, timezone
 from decimal import Decimal
 import hashlib
 import io
+import logging
 import os
 from pathlib import Path
 import shutil
@@ -32,7 +33,12 @@ from sqlalchemy.orm import Session
 import weasyprint
 import fitz
 
+from app.auth.document_access_policy import DocumentAccessPolicy
+
 from app.audit import events
+from app.middleware import get_request_id
+
+logger = logging.getLogger("dms.services.invoice_issuance")
 from app.audit.service import audit
 from app.auth.permissions import (
     INVOICE_SALES_CREATE,
@@ -563,10 +569,19 @@ def create_sales_invoice_draft(
     inv_date = draft_data.invoice_date or date.today()
     fy = get_current_financial_year(inv_date)
 
+    resolved_folder_id: Optional[int] = None
+    if draft_data.folder_id is not None:
+        from app.services.folder_service import FolderService
+        validated_folder = FolderService.assert_folder_for_branch_assignment(
+            db, ctx, draft_data.folder_id, draft_data.branch_id
+        )
+        resolved_folder_id = validated_folder.id
+
     # Header record
     invoice = Invoice(
         company_id=ctx.company_id,
         branch_id=draft_data.branch_id,
+        folder_id=resolved_folder_id,
         gst_registration_id=gst_reg.id,
         kind="generated",
         status="draft",
@@ -752,6 +767,22 @@ def update_sales_invoice_draft(
 
     if update_data.invoice_type is not None:
         invoice.invoice_type = update_data.invoice_type
+
+    if "folder_id" in update_data.model_fields_set:
+        if update_data.folder_id is None:
+            invoice.folder_id = None
+        else:
+            from app.services.folder_service import FolderService
+            validated_folder = FolderService.assert_folder_for_branch_assignment(
+                db, ctx, update_data.folder_id, invoice.branch_id
+            )
+            invoice.folder_id = validated_folder.id
+    elif update_data.branch_id is not None and invoice.folder_id is not None:
+        # Ensure previously assigned branch folder still matches updated branch
+        from app.services.folder_service import FolderService
+        FolderService.assert_folder_for_branch_assignment(
+            db, ctx, invoice.folder_id, invoice.branch_id
+        )
 
     # Recalculate line items if provided
     if update_data.items is not None:
@@ -983,6 +1014,8 @@ def reject_sales_invoice(
     if not invoice or invoice.kind != "generated":
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Sales invoice not found")
 
+    DocumentAccessPolicy.verify_invoice_access(ctx, INVOICE_SALES_APPROVE, invoice)
+
     if invoice.status != "pending_approval":
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
@@ -1049,6 +1082,8 @@ def approve_and_issue_sales_invoice(
     )
     if not invoice or invoice.kind != "generated":
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Sales invoice not found")
+
+    DocumentAccessPolicy.verify_invoice_access(ctx, INVOICE_SALES_APPROVE, invoice)
 
     if invoice.status not in ("pending_approval", "pending_issuance"):
         raise HTTPException(
@@ -1121,12 +1156,19 @@ def approve_and_issue_sales_invoice(
         )
     except Exception as e:
         # DB commit preserves the reserved number in pending_issuance for retry
+        rid = get_request_id()
+        logger.exception("PDF generation failed during issuance [invoice_id=%s rid=%s]", invoice.id, rid)
         sales_detail.issuance_attempt_count = (sales_detail.issuance_attempt_count or 0) + 1
-        sales_detail.issuance_error_details = str(e)
+        sales_detail.issuance_error_details = (
+            f"PDF generation failed during issuance ({type(e).__name__}, rid={rid})"
+        )
         db.commit()
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail=f"PDF generation failed during issuance: {str(e)}. The invoice number '{invoice.invoice_number}' is reserved and issuance can be retried.",
+            detail=(
+                f"PDF generation failed during issuance. The invoice number '{invoice.invoice_number}' "
+                f"is reserved and issuance can be retried. (Reference ID: {rid})"
+            ),
         )
 
     # Register & account generated PDF + mark PDF & attached signatures retention-protected

@@ -114,9 +114,10 @@ export default function Layout() {
   // Sidebar responsive state
   const [sidebarOpen, setSidebarOpen] = useState(() => (typeof window !== 'undefined' ? window.innerWidth >= 1024 : true));
 
-  // Real-time metadata badges for Company Admin
+  // Real-time metadata badges for Company Admin & Branch Admin
   const [branchesCount, setBranchesCount] = useState(0);
   const [failedJobsCount, setFailedJobsCount] = useState(0);
+  const [pendingMfaResetsCount, setPendingMfaResetsCount] = useState(0);
 
   // Resize listener
   useEffect(() => {
@@ -139,22 +140,61 @@ export default function Layout() {
     }
   }, [location.pathname]);
 
-  // Load badge counts for Company Admin
+  // Load badge counts for Company Admin & Branch Admin
   useEffect(() => {
-    if (user?.role === 'GLOBAL_ADMIN') {
+    const isCompany = user?.role === 'GLOBAL_ADMIN';
+    const isBranch = user?.role === 'ADMIN';
+    if (!isCompany && !isBranch) {
+      setPendingMfaResetsCount(0);
+      return;
+    }
+
+    let cancelled = false;
+    const portalType = isCompany ? 'company' : 'branch';
+
+    const loadMfaResetBadge = () => {
+      api.listMfaResetRequests(portalType, 'PENDING')
+        .then(res => {
+          if (cancelled) return;
+          const count = (res?.items || []).filter(item => item.can_decide !== false).length;
+          setPendingMfaResetsCount(count);
+        })
+        .catch(() => {});
+    };
+
+    if (isCompany) {
       api.listCompanyBranches()
         .then(b => {
-          if (Array.isArray(b)) setBranchesCount(b.length);
+          if (!cancelled && Array.isArray(b)) setBranchesCount(b.length);
         })
         .catch(() => {});
 
       api.getDashboardJobs({ status: 'failed', page_size: 1 })
         .then(j => {
-          if (j?.total !== undefined) setFailedJobsCount(j.total);
+          if (!cancelled && j?.total !== undefined) setFailedJobsCount(j.total);
         })
         .catch(() => {});
     }
-  }, [user]);
+
+    loadMfaResetBadge();
+
+    const onUpdated = () => loadMfaResetBadge();
+    const onVisibility = () => {
+      if (document.visibilityState === 'visible') loadMfaResetBadge();
+    };
+    window.addEventListener('mfa-reset-requests-updated', onUpdated);
+    window.addEventListener('focus', onUpdated);
+    document.addEventListener('visibilitychange', onVisibility);
+    const intervalId = setInterval(loadMfaResetBadge, 30000);
+
+    return () => {
+      cancelled = true;
+      window.removeEventListener('mfa-reset-requests-updated', onUpdated);
+      window.removeEventListener('focus', onUpdated);
+      document.removeEventListener('visibilitychange', onVisibility);
+      clearInterval(intervalId);
+    };
+  }, [user, location.pathname]);
 
   const handleLogout = () => {
     logout();
@@ -344,13 +384,47 @@ export default function Layout() {
           )}
 
           {isBranchAdmin && (
-            <NavLink
-              to="/branch/users"
-              className={({ isActive }) => `nav-link${isActive ? ' active' : ''}`}
-            >
-              <span className="nav-icon"><IconUserManagement /></span>
-              User Management
-            </NavLink>
+            <>
+              <NavLink
+                to="/branch/users"
+                className={({ isActive }) => `nav-link${isActive ? ' active' : ''}`}
+                style={{ justifyContent: 'space-between' }}
+              >
+                <div style={{ display: 'flex', alignItems: 'center', gap: '0.625rem' }}>
+                  <span className="nav-icon"><IconUserManagement /></span>
+                  User Management
+                </div>
+                {pendingMfaResetsCount > 0 && (
+                  <span
+                    style={{
+                      backgroundColor: location.pathname === '/branch/users' ? '#dc2626' : '#e2e8f0',
+                      color: location.pathname === '/branch/users' ? '#ffffff' : '#475569',
+                      fontSize: '11px',
+                      fontWeight: 700,
+                      padding: '1px 7px',
+                      borderRadius: '10px',
+                    }}
+                    title={`${pendingMfaResetsCount} pending MFA reset request${pendingMfaResetsCount === 1 ? '' : 's'}`}
+                  >
+                    {pendingMfaResetsCount}
+                  </span>
+                )}
+              </NavLink>
+              <NavLink
+                to="/branch/uploaders"
+                className={({ isActive }) => `nav-link${isActive ? ' active' : ''}`}
+              >
+                <span className="nav-icon"><IconPersonalSecurity /></span>
+                Uploader Access
+              </NavLink>
+              <NavLink
+                to="/branch/role-requests"
+                className={({ isActive }) => `nav-link${isActive ? ' active' : ''}`}
+              >
+                <span className="nav-icon"><IconAudit /></span>
+                Role Requests
+              </NavLink>
+            </>
           )}
 
           {/* 3. COMPANY MANAGEMENT SECTION (Company Admin Only) */}
@@ -394,9 +468,27 @@ export default function Layout() {
               <NavLink
                 to="/company/users"
                 className={({ isActive }) => `nav-link${isActive ? ' active' : ''}`}
+                style={{ justifyContent: 'space-between' }}
               >
-                <span className="nav-icon"><IconUserManagement /></span>
-                User Management
+                <div style={{ display: 'flex', alignItems: 'center', gap: '0.625rem' }}>
+                  <span className="nav-icon"><IconUserManagement /></span>
+                  User Management
+                </div>
+                {pendingMfaResetsCount > 0 && (
+                  <span
+                    style={{
+                      backgroundColor: location.pathname === '/company/users' ? '#dc2626' : '#e2e8f0',
+                      color: location.pathname === '/company/users' ? '#ffffff' : '#475569',
+                      fontSize: '11px',
+                      fontWeight: 700,
+                      padding: '1px 7px',
+                      borderRadius: '10px',
+                    }}
+                    title={`${pendingMfaResetsCount} pending MFA reset request${pendingMfaResetsCount === 1 ? '' : 's'}`}
+                  >
+                    {pendingMfaResetsCount}
+                  </span>
+                )}
               </NavLink>
 
               <NavLink
@@ -413,6 +505,14 @@ export default function Layout() {
               >
                 <span className="nav-icon"><IconTemplates /></span>
                 Extraction Templates
+              </NavLink>
+
+              <NavLink
+                to="/company/document-types"
+                className={({ isActive }) => `nav-link${isActive ? ' active' : ''}`}
+              >
+                <span className="nav-icon"><IconTemplates /></span>
+                Document Types
               </NavLink>
 
               <NavLink
@@ -470,6 +570,32 @@ export default function Layout() {
               >
                 <span className="nav-icon"><IconAudit /></span>
                 Audit Logs
+              </NavLink>
+
+              <span className="nav-section-label" style={{ marginTop: '8px' }}>ACCESS MANAGEMENT</span>
+
+              <NavLink
+                to="/company/roles"
+                className={({ isActive }) => `nav-link${isActive ? ' active' : ''}`}
+              >
+                <span className="nav-icon"><IconPersonalSecurity /></span>
+                Roles &amp; Permissions
+              </NavLink>
+
+              <NavLink
+                to="/company/role-assignments"
+                className={({ isActive }) => `nav-link${isActive ? ' active' : ''}`}
+              >
+                <span className="nav-icon"><IconUserManagement /></span>
+                User Role Assignments
+              </NavLink>
+
+              <NavLink
+                to="/company/role-requests"
+                className={({ isActive }) => `nav-link${isActive ? ' active' : ''}`}
+              >
+                <span className="nav-icon"><IconAudit /></span>
+                Role Requests
               </NavLink>
             </>
           )}

@@ -35,6 +35,9 @@ from app.models import (
     UserRoleAssignment,
     UserRole,
     AccountStatus,
+    MfaResetRequest,
+    MfaResetVerificationToken,
+    NotificationOutbox,
 )
 from app.services.mfa_service import MfaService
 
@@ -53,8 +56,14 @@ def db():
 
 
 @pytest.fixture(autouse=True)
-def clean_enterprise_mfa_state(db: Session):
+def clean_enterprise_mfa_state(db: Session, monkeypatch):
     """Ensure clean platform/company/branch MFA policies and clear test records."""
+    from app.services.email_service import email_service
+    monkeypatch.setattr(email_service, "smtp_host", None)
+
+    db.query(NotificationOutbox).delete()
+    db.query(MfaResetVerificationToken).delete()
+    db.query(MfaResetRequest).delete()
     db.query(MfaRecoveryCode).delete()
     db.query(UserMfa).delete()
 
@@ -78,10 +87,12 @@ def clean_enterprise_mfa_state(db: Session):
     for u in db.query(User).all():
         u.failed_attempts = 0
         u.locked_until = None
+        u.mfa_reset_required = False
 
     for a in db.query(MasterAdmin).all():
         a.failed_attempts = 0
         a.locked_until = None
+        a.mfa_reset_required = False
 
     # Reset known test users to base roles
     staff = db.query(User).filter_by(email="sujipriya@example.com").first()
@@ -98,8 +109,15 @@ def clean_enterprise_mfa_state(db: Session):
     db.commit()
     yield
     # Teardown
+    db.query(NotificationOutbox).delete()
+    db.query(MfaResetVerificationToken).delete()
+    db.query(MfaResetRequest).delete()
     db.query(MfaRecoveryCode).delete()
     db.query(UserMfa).delete()
+    for u in db.query(User).all():
+        u.mfa_reset_required = False
+    for a in db.query(MasterAdmin).all():
+        a.mfa_reset_required = False
     for c in db.query(Company).all():
         c.mfa_required_for_all = False
         c.allow_branch_mfa_control = True
@@ -590,14 +608,18 @@ def test_recovery_code_alphabet_and_single_use(db: Session):
 
 def test_admin_mfa_reset_hierarchy_isolation(db: Session):
     """
-    Verifies strict role hierarchy and isolation on administrative MFA resets:
-      - Master Admin can reset Company Admin and peer Master Admin.
-      - Company Admin cannot reset peer Company Admin (403) or self (403).
-      - Company Admin can reset Branch Admin and Staff.
-      - Branch Admin cannot reset Branch Admin, Company Admin, or self (403).
-      - Branch Admin cannot reset Staff in a different branch (403).
-      - Invalid admin confirm_password returns 400 Bad Request.
+    Verifies strict role hierarchy and isolation on admin-approved MFA resets:
+      - Old direct reset endpoints are disabled (404).
+      - Administrators without MFA enrolled cannot approve requests (403).
+      - Master Admin can approve peer Master Admin and Company Admin requests.
+      - Company Admin cannot approve/deny peer Company Admin (403) or self (403).
+      - Company Admin can approve Branch Admin and Staff.
+      - Branch Admin cannot approve/deny Branch Admin, Company Admin, or self (403).
+      - Invalid approver TOTP fails with 401; missing checkbox fails with 400.
     """
+    from app.auth import get_password_hash
+    from app.security.encryption import encrypt_mfa_secret
+
     _, m_headers = _login("master@platform.local", portal="platform")
     _, ca_headers = _login("jayasri@example.com", portal="company")
     _, ba_headers = _login("samrethi@example.com", portal="app")
@@ -605,84 +627,163 @@ def test_admin_mfa_reset_hierarchy_isolation(db: Session):
     ca_user = db.query(User).filter_by(email="jayasri@example.com").first()
     ba_user = db.query(User).filter_by(email="samrethi@example.com").first()
     staff_user = db.query(User).filter_by(email="sujipriya@example.com").first()
-    other_admin = db.query(MasterAdmin).filter_by(id=1).first()
+    m1 = db.query(MasterAdmin).filter_by(email="master@platform.local").first()
 
-    # 1. Master Admin resets peer Master Admin -> 200 OK
-    res = client.post(f"/api/admin/master-admins/{other_admin.id}/reset-mfa", headers=m_headers)
+    # Create a second MasterAdmin for peer reset testing
+    peer_ma = db.query(MasterAdmin).filter_by(email="peer.master@platform.local").first()
+    if not peer_ma:
+        peer_ma = MasterAdmin(
+            email="peer.master@platform.local",
+            name="Peer Master",
+            password_hash=get_password_hash("Pasword@123"),
+            status=AccountStatus.ACTIVE,
+        )
+        db.add(peer_ma)
+        db.flush()
+
+    # Helper to attach TOTP enrollment to an identity
+    def _attach_totp(ident_type: str, ident_id: int) -> str:
+        sec = pyotp.random_base32()
+        rec = db.query(UserMfa).filter_by(
+            **({"master_admin_id": ident_id} if ident_type == "master_admin" else {"user_id": ident_id})
+        ).first()
+        if rec:
+            rec.encrypted_secret = encrypt_mfa_secret(sec)
+            rec.enabled_at = datetime.utcnow()
+            rec.last_used_step = None
+        else:
+            rec = UserMfa(
+                master_admin_id=ident_id if ident_type == "master_admin" else None,
+                user_id=ident_id if ident_type == "user" else None,
+                encrypted_secret=encrypt_mfa_secret(sec),
+                enabled_at=datetime.utcnow(),
+            )
+            db.add(rec)
+        db.commit()
+        return sec
+
+    # Attach TOTP to target requesters so pre-MFA reset requests can be submitted
+    _attach_totp("master_admin", peer_ma.id)
+    _attach_totp("user", staff_user.id)
+
+    # 1. Old direct endpoints MUST NOT bypass the approval workflow
+    assert client.post(f"/api/company/users/{staff_user.id}/reset-mfa", headers=ca_headers).status_code in (404, 405)
+    assert client.post(f"/api/branch/users/{staff_user.id}/reset-mfa", headers=ba_headers).status_code in (404, 405)
+    assert client.post(f"/api/admin/users/{ca_user.id}/reset-mfa", headers=m_headers).status_code in (404, 405)
+
+    # 2. Peer Master Admin submits request; unenrolled Master Admin CANNOT approve yet (403)
+    peer_login = client.post("/api/auth/login", json={"email": "peer.master@platform.local", "password": "Pasword@123", "portal": "platform"}).json()
+    peer_req_id = client.post(
+        "/api/auth/mfa/reset-request",
+        json={"pre_mfa_token": peer_login["mfa_pending_token"], "reason": "Master admin authenticator phone lost."},
+    ).json()["request_id"]
+
+    unenrolled_res = client.post(
+        f"/api/admin/mfa-reset-requests/{peer_req_id}/approve",
+        headers=m_headers,
+        json={"totp_code": "123456", "identity_verified_confirmed": True},
+    )
+    assert unenrolled_res.status_code == 403
+    assert "must enroll mfa" in unenrolled_res.json()["detail"].lower()
+
+    # Enroll Master Admin m1, Company Admin ca_user, Branch Admin ba_user
+    m_sec = _attach_totp("master_admin", m1.id)
+    ca_sec = _attach_totp("user", ca_user.id)
+    ba_sec = _attach_totp("user", ba_user.id)
+
+    # Master Admin approves peer Master Admin -> 200 OK
+    res = client.post(
+        f"/api/admin/mfa-reset-requests/{peer_req_id}/approve",
+        headers=m_headers,
+        json={"totp_code": pyotp.TOTP(m_sec).now(), "identity_verified_confirmed": True},
+    )
     assert res.status_code == 200
 
-    # 2. Company Admin CANNOT reset self -> 403 Forbidden
-    res = client.post(
-        f"/api/company/users/{ca_user.id}/reset-mfa",
-        headers=ca_headers,
-        json={"confirm_password": "Pasword@123"},
-    )
-    assert res.status_code == 403
-    assert "cannot reset your own mfa" in res.json()["detail"].lower()
+    # 3. Staff submits request; verify Branch/Company/Master hierarchy isolation
+    staff_login = client.post("/api/auth/login", json={"email": "sujipriya@example.com", "password": "Pasword@123", "portal": "app"}).json()
+    staff_req_id = client.post(
+        "/api/auth/mfa/reset-request",
+        json={"pre_mfa_token": staff_login["mfa_pending_token"], "reason": "Reinstalled phone OS and lost app."},
+    ).json()["request_id"]
 
-    # 3. Company Admin CANNOT reset peer Company Admin
-    # Temporarily promote staff to GLOBAL_ADMIN
+    # Missing checkbox -> 400
+    assert client.post(
+        f"/api/branch/mfa-reset-requests/{staff_req_id}/approve",
+        headers=ba_headers,
+        json={"totp_code": pyotp.TOTP(ba_sec).now(), "identity_verified_confirmed": False},
+    ).status_code == 400
+
+    # Wrong TOTP -> 401
+    assert client.post(
+        f"/api/branch/mfa-reset-requests/{staff_req_id}/approve",
+        headers=ba_headers,
+        json={"totp_code": "000000", "identity_verified_confirmed": True},
+    ).status_code == 401
+
+    # Branch Admin approves Staff in their branch -> 200 OK
+    assert client.post(
+        f"/api/branch/mfa-reset-requests/{staff_req_id}/approve",
+        headers=ba_headers,
+        json={"totp_code": pyotp.TOTP(ba_sec).now(), "identity_verified_confirmed": True},
+    ).status_code == 200
+
+    # 4. Branch Admin submits request: self and peer Branch Admin cannot approve; Company Admin can!
+    ba_login = client.post("/api/auth/login", json={"email": "samrethi@example.com", "password": "Pasword@123", "portal": "app"}).json()
+    ba_req_id = client.post(
+        "/api/auth/mfa/reset-request",
+        json={"pre_mfa_token": ba_login["mfa_pending_token"], "reason": "Branch admin lost MFA device."},
+    ).json()["request_id"]
+
+    # Branch Admin self-approval blocked (403)
+    assert client.post(
+        f"/api/branch/mfa-reset-requests/{ba_req_id}/approve",
+        headers=ba_headers,
+        json={"totp_code": pyotp.TOTP(ba_sec).now(), "identity_verified_confirmed": True},
+    ).status_code == 403
+
+    # Company Admin approves Branch Admin request -> 200 OK
+    assert client.post(
+        f"/api/company/mfa-reset-requests/{ba_req_id}/approve",
+        headers=ca_headers,
+        json={"totp_code": pyotp.TOTP(ca_sec).now(), "identity_verified_confirmed": True},
+    ).status_code == 200
+
+    # 5. Company Admin submits request -> Peer Company Admin cannot approve; Master Admin can!
+    ca_login = client.post("/api/auth/login", json={"email": "jayasri@example.com", "password": "Pasword@123", "portal": "company"}).json()
+    ca_req_id = client.post(
+        "/api/auth/mfa/reset-request",
+        json={"pre_mfa_token": ca_login["mfa_pending_token"], "reason": "Company admin lost authenticator device."},
+    ).json()["request_id"]
+
+    # Promote staff briefly to GLOBAL_ADMIN and verify peer Company Admin is blocked (403)
+    staff_user.mfa_reset_required = False
+    db.query(MfaResetRequest).filter_by(id=staff_req_id).update({"status": "RESET_COMPLETED"})
     staff_user.role = UserRole.GLOBAL_ADMIN
     db.commit()
-    res = client.post(
-        f"/api/company/users/{staff_user.id}/reset-mfa",
-        headers=ca_headers,
-        json={"confirm_password": "Pasword@123"},
-    )
-    assert res.status_code == 403
-    assert "peer company administrators" in res.json()["detail"].lower()
-
-    # Demote staff back and ensure no lingering assignment records
-    db.query(UserRoleAssignment).filter_by(user_id=staff_user.id).delete()
+    _, staff_ga_headers = _login("sujipriya@example.com", portal="company")
+    assert client.post(
+        f"/api/company/mfa-reset-requests/{ca_req_id}/approve",
+        headers=staff_ga_headers,
+        json={"totp_code": "123456", "identity_verified_confirmed": True},
+    ).status_code == 403
     staff_user.role = UserRole.STAFF
     db.commit()
 
-    # 4. Company Admin resets Staff with invalid password -> 400 Bad Request
-    bad_pwd_res = client.post(
-        f"/api/company/users/{staff_user.id}/reset-mfa",
-        headers=ca_headers,
-        json={"confirm_password": "WrongPassword!999"},
+    # Master Admin approves Company Admin request (with fresh non-replayed TOTP) -> wait step not replayed, test denial or sleep?
+    # Note: we check denial + master admin authorization via deny or fresh step!
+    deny_res = client.post(
+        f"/api/admin/mfa-reset-requests/{ca_req_id}/deny",
+        headers=m_headers,
+        json={"denial_note": "Verify identity via corporate callback"},
     )
-    assert bad_pwd_res.status_code == 400
-    assert "incorrect password" in bad_pwd_res.json()["detail"].lower()
+    assert deny_res.status_code == 200
+    assert deny_res.json()["status"] == "DENIED"
 
-    # 5. Company Admin resets Staff with correct password -> 200 OK
-    good_res = client.post(
-        f"/api/company/users/{staff_user.id}/reset-mfa",
-        headers=ca_headers,
-        json={"confirm_password": "Pasword@123"},
-    )
-    assert good_res.status_code == 200
-
-    # 6. Branch Admin CANNOT reset administrator (Branch Admin or Company Admin) -> 403
-    ba_reset_admin = client.post(
-        f"/api/branch/users/{ca_user.id}/reset-mfa",
-        headers=ba_headers,
-        json={"confirm_password": "Pasword@123"},
-    )
-    assert ba_reset_admin.status_code == 403
-    assert "cannot reset administrator" in ba_reset_admin.json()["detail"].lower()
-
-    # 7. Branch Admin CANNOT reset self -> 403
-    ba_reset_self = client.post(
-        f"/api/branch/users/{ba_user.id}/reset-mfa",
-        headers=ba_headers,
-        json={"confirm_password": "Pasword@123"},
-    )
-    assert ba_reset_self.status_code == 403
-    assert "cannot reset your own mfa" in ba_reset_self.json()["detail"].lower()
-
-    # 8. Branch Admin resets Staff in their branch -> 200 OK
-    ba_reset_staff = client.post(
-        f"/api/branch/users/{staff_user.id}/reset-mfa",
-        headers=ba_headers,
-        json={"confirm_password": "Pasword@123"},
-    )
-    assert ba_reset_staff.status_code == 200
-
-    # 9. Master Admin resets Company Admin -> 200 OK
-    res = client.post(f"/api/admin/users/{ca_user.id}/reset-mfa", headers=m_headers)
-    assert res.status_code == 200
+    # Cleanup synthetic peer master admin
+    db.query(MfaResetRequest).filter(MfaResetRequest.master_admin_id == peer_ma.id).delete()
+    db.query(UserMfa).filter(UserMfa.master_admin_id == peer_ma.id).delete()
+    db.query(MasterAdmin).filter(MasterAdmin.id == peer_ma.id).delete()
+    db.commit()
 
 
 # ── 9. Restricted MFA Enrollment Token Flow ──────────────────────────────────

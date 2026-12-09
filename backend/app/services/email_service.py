@@ -5,11 +5,13 @@ Supports SMTP in production with TLS/SSL, and formatted console logging in devel
 Never exposes sensitive tokens in production logs or unsecured channels.
 """
 
+import html
 import logging
+import re
 import smtplib
 from email.mime.multipart import MIMEMultipart
 from email.mime.text import MIMEText
-from typing import Optional
+from typing import Any, Dict, Optional, Tuple
 
 from app.config import settings
 
@@ -28,7 +30,15 @@ class EmailService:
         self.use_ssl = settings.SMTP_USE_SSL
         self.frontend_url = settings.FRONTEND_URL.rstrip("/")
 
-    def send_email(self, to_email: str, subject: str, html_content: str, text_content: str) -> bool:
+    def send_email(
+        self,
+        to_email: str,
+        subject: str,
+        html_content: str,
+        text_content: str,
+        redact_tokens_in_logs: bool = True,
+        raise_on_error: bool = False,
+    ) -> bool:
         """
         Send an email via SMTP or log to console in development.
         Returns True if successful, raises Exception if critical in production.
@@ -38,6 +48,14 @@ class EmailService:
                 logger.error("SMTP_HOST not configured in production. Cannot send email to %s", to_email)
                 raise RuntimeError("Email service unavailable. Please configure SMTP in production.")
 
+            safe_preview = text_content
+            if redact_tokens_in_logs:
+                safe_preview = re.sub(
+                    r"(https?://[^\s]+/mfa-reset-verify\?token=)[^\s]+",
+                    r"\1[REDACTED]",
+                    safe_preview,
+                )
+
             # Development / testing console logger
             logger.info(
                 "\n==================== [DEV EMAIL SIMULATOR] ====================\n"
@@ -45,7 +63,7 @@ class EmailService:
                 "================================================================",
                 to_email,
                 subject,
-                text_content,
+                safe_preview,
             )
             return True
 
@@ -76,9 +94,11 @@ class EmailService:
             logger.info("Email successfully sent to %s | subject='%s'", to_email, subject)
             return True
         except Exception as exc:
-            logger.error("Failed to deliver email to %s: %s", to_email, exc)
+            logger.error("Failed to deliver email to %s (%s)", to_email, type(exc).__name__)
+            if raise_on_error:
+                raise
             if settings.is_production:
-                raise RuntimeError(f"Email delivery failed: {exc}")
+                raise RuntimeError("Email delivery failed.")
             return False
 
     def send_invitation_email(self, to_email: str, company_name: str, branch_name: str, role: str, raw_token: str) -> bool:
@@ -298,6 +318,159 @@ class EmailService:
         </div>
         """
         return self.send_email(to_email, subject, html_content, text_content)
+
+    def build_mfa_reset_email(
+        self,
+        template_key: str,
+        template_vars: Dict[str, Any],
+        raw_token: Optional[str] = None,
+    ) -> Tuple[str, str, str]:
+        """
+        Render MFA reset workflow email content strictly in memory.
+        Returns (subject, html_content, text_content).
+        Raw verification tokens are injected only here at dispatch time and never persisted in outbox bodies.
+        """
+        base_url = (settings.FRONTEND_URL or self.frontend_url).rstrip("/")
+        esc = lambda val: html.escape(str(val or ""), quote=True)
+
+        requester_name = str(template_vars.get("requester_name") or "User")
+        requester_email = str(template_vars.get("requester_email") or "")
+        requester_role = str(template_vars.get("requester_role") or "")
+        company_name = str(template_vars.get("company_name") or "Platform")
+        branch_name = str(template_vars.get("branch_name") or "")
+        request_id = str(template_vars.get("mfa_reset_request_id") or "")
+        portal_path = str(template_vars.get("portal_review_path") or "/company/users")
+
+        if template_key in ("mfa_reset_requested", "mfa_reset_escalated"):
+            is_esc = template_key == "mfa_reset_escalated"
+            esc_tier = str(template_vars.get("escalation_tier") or "")
+            subject = (
+                f"[Escalated MFA Reset Request #{request_id}] Action Required — {requester_name}"
+                if is_esc
+                else f"[MFA Reset Request #{request_id}] Review Required — {requester_name}"
+            )
+            scope_line = f"{company_name}" + (f" ({branch_name})" if branch_name else "")
+            text_content = (
+                f"Hello,\n\n"
+                f"{'An MFA reset request has been escalated to your review tier (' + esc_tier + ') because it remains pending.' if is_esc else 'A user has submitted an MFA reset request from the login screen.'}\n\n"
+                f"Request ID: #{request_id}\n"
+                f"Requester: {requester_name} ({requester_email})\n"
+                f"Role: {requester_role}\n"
+                f"Organization: {scope_line}\n\n"
+                f"IMPORTANT: Independently verify this user's identity (e.g., known phone number or in-person) before approving.\n"
+                f"Review requests at: {base_url}{portal_path}\n"
+            )
+            html_content = f"""
+            <div style="font-family: Arial, sans-serif; max-width: 620px; margin: 0 auto; padding: 24px; border: 1px solid #e2e8f0; border-radius: 8px; color: #1e293b;">
+                <h2 style="color: {'#b45309' if is_esc else '#0f172a'}; margin-top: 0;">
+                    {'Escalated MFA Reset Request' if is_esc else 'New MFA Reset Request'} (#{esc(request_id)})
+                </h2>
+                <p><strong>Requester:</strong> {esc(requester_name)} ({esc(requester_email)})</p>
+                <p><strong>Role:</strong> {esc(requester_role)} &middot; <strong>Organization:</strong> {esc(scope_line)}</p>
+                <div style="background-color: #fffbeb; border-left: 4px solid #f59e0b; padding: 12px 16px; margin: 16px 0;">
+                    <strong>Security Reminder:</strong> Verify the requester's identity through an independent channel before approving.
+                </div>
+                <a href="{esc(base_url + portal_path)}" style="background-color: #0284c7; color: #ffffff; padding: 12px 20px; text-decoration: none; border-radius: 6px; font-weight: bold; display: inline-block;">
+                    Review MFA Reset Request
+                </a>
+            </div>
+            """
+            return subject, html_content, text_content
+
+        if template_key == "mfa_reset_approved":
+            if not raw_token:
+                raise ValueError("Verification token is required to render approved MFA reset email.")
+            verify_url = f"{base_url}/mfa-reset-verify?token={raw_token}"
+            window_exp = str(template_vars.get("enrollment_window_expires_at") or "within 24 hours")
+            subject = "Your MFA Reset Request Was Approved — Verify Email to Re-Enroll"
+            text_content = (
+                f"Hello {requester_name},\n\n"
+                f"An administrator has approved your MFA reset request (#{request_id}). "
+                f"Your previous authenticator and recovery codes have been invalidated and all active sessions were logged out.\n\n"
+                f"Before you can configure a replacement authenticator app, you MUST verify ownership of this registered email address:\n"
+                f"{verify_url}\n\n"
+                f"Instructions:\n"
+                f"1. Open the one-time verification link above.\n"
+                f"2. Confirm your account password.\n"
+                f"3. Scan the new QR code in your authenticator app and verify a 6-digit code.\n"
+                f"4. Save your 8 new single-use emergency recovery codes.\n\n"
+                f"Important: This enrollment window expires at {window_exp} UTC. "
+                f"If it expires before completion, your account will remain locked in a reset-required state and a new administrator approval will be required.\n"
+            )
+            html_content = f"""
+            <div style="font-family: Arial, sans-serif; max-width: 620px; margin: 0 auto; padding: 24px; border: 1px solid #e2e8f0; border-radius: 8px; color: #1e293b;">
+                <h2 style="color: #0f172a; margin-top: 0;">MFA Reset Approved &amp; Reset Completed</h2>
+                <p>Hello <strong>{esc(requester_name)}</strong>,</p>
+                <p>Your MFA reset request (#{esc(request_id)}) has been approved by an administrator. Your previous authenticator enrollment and recovery codes have been invalidated, and active sessions were revoked.</p>
+                <p>To enroll a replacement authenticator app, you must first verify your registered email address using this one-time link:</p>
+                <div style="margin: 24px 0; text-align: center;">
+                    <a href="{esc(verify_url)}" style="background-color: #0284c7; color: #ffffff; padding: 14px 26px; text-decoration: none; border-radius: 6px; font-weight: bold; display: inline-block;">
+                        Verify Email &amp; Set Up New Authenticator
+                    </a>
+                </div>
+                <p style="color: #64748b; font-size: 13px;">Or copy this link into your browser:<br><a href="{esc(verify_url)}">{esc(verify_url)}</a></p>
+                <p style="color: #b45309; font-size: 13px;"><strong>Enrollment deadline:</strong> {esc(window_exp)} UTC (24 hours from approval).</p>
+            </div>
+            """
+            return subject, html_content, text_content
+
+        if template_key == "mfa_reset_denied":
+            denial_note = str(template_vars.get("denial_note") or "")
+            cooldown_until = str(template_vars.get("cooldown_until") or "")
+            subject = "Update on Your MFA Reset Request — Request Denied"
+            note_block = f"\nAdministrator Note:\n{denial_note}\n" if denial_note else ""
+            cooldown_line = (
+                f"You may submit another MFA reset request after {cooldown_until} UTC."
+                if cooldown_until
+                else "Please wait for the administrator cooldown period before submitting a new request."
+            )
+            text_content = (
+                f"Hello {requester_name},\n\n"
+                f"Your MFA reset request (#{request_id}) was denied by an administrator. "
+                f"Your existing authenticator configuration has not been changed.\n"
+                f"{note_block}\n"
+                f"{cooldown_line}\n"
+            )
+            html_note = (
+                f"<div style=\"background:#fef2f2;border-left:4px solid #dc2626;padding:12px 16px;margin:16px 0;\">"
+                f"<strong>Administrator Note:</strong><br>{esc(denial_note)}</div>"
+                if denial_note
+                else ""
+            )
+            html_content = f"""
+            <div style="font-family: Arial, sans-serif; max-width: 620px; margin: 0 auto; padding: 24px; border: 1px solid #e2e8f0; border-radius: 8px; color: #1e293b;">
+                <h2 style="color: #b91c1c; margin-top: 0;">MFA Reset Request Denied (#{esc(request_id)})</h2>
+                <p>Hello <strong>{esc(requester_name)}</strong>,</p>
+                <p>Your request to reset multi-factor authentication was denied. Your existing authenticator enrollment remains unchanged.</p>
+                {html_note}
+                <p style="color: #475569; font-size: 14px;">{esc(cooldown_line)}</p>
+            </div>
+            """
+            return subject, html_content, text_content
+
+        if template_key == "mfa_reset_completed_alert":
+            completed_at = str(template_vars.get("completed_at") or "")
+            source = str(template_vars.get("source") or "user_request")
+            subject = f"[Security Alert] Administrator MFA Re-Enrollment Completed — {requester_email}"
+            text_content = (
+                f"Security Notice,\n\n"
+                f"An administrator account has completed MFA reset re-enrollment.\n\n"
+                f"Account: {requester_name} ({requester_email})\n"
+                f"Role: {requester_role}\n"
+                f"Organization: {company_name}\n"
+                f"Request ID: #{request_id} (source: {source})\n"
+                f"Completed At (UTC): {completed_at}\n"
+            )
+            html_content = f"""
+            <div style="font-family: Arial, sans-serif; max-width: 620px; margin: 0 auto; padding: 24px; border: 1px solid #e2e8f0; border-radius: 8px; color: #1e293b;">
+                <h2 style="color: #0f172a; margin-top: 0;">Administrator MFA Reset Completed</h2>
+                <p>Account <strong>{esc(requester_name)}</strong> ({esc(requester_email)}, Role: <strong>{esc(requester_role)}</strong>) in <strong>{esc(company_name)}</strong> completed MFA re-enrollment.</p>
+                <p style="font-size: 13px; color: #475569;">Request ID: #{esc(request_id)} &middot; Source: {esc(source)} &middot; Completed At: {esc(completed_at)} UTC</p>
+            </div>
+            """
+            return subject, html_content, text_content
+
+        raise ValueError(f"Unknown MFA reset email template: {template_key}")
 
 
 email_service = EmailService()

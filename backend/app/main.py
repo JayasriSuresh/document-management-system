@@ -15,15 +15,24 @@ import logging
 from contextlib import asynccontextmanager
 from pathlib import Path
 
-from fastapi import FastAPI, Request, status
+from fastapi import Depends, FastAPI, Request, status
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
+from app.auth.dependencies import require_permission, requires
+from app.auth.permissions import PLATFORM_MANAGE
 from app.config import settings, validate_production_config
+from app.context import MasterAdminContext
 from app.database import engine, Base
 from app.logging_redactor import apply_redaction_filters
-from app.middleware import RequestIdMiddleware, configure_logging
+from app.middleware import (
+    RequestIdMiddleware,
+    SecurityHeadersMiddleware,
+    apply_security_headers,
+    configure_logging,
+    get_request_id,
+)
 from app.routers import (
     auth,
     documents,
@@ -40,6 +49,9 @@ from app.routers import (
     sales_invoices,
     dashboard,
     branch_users,
+    document_types,
+    folders,
+    rbac,
 )
 from app.routers.ai import platform_ai_router, company_ai_router, branch_ai_router
 
@@ -89,7 +101,10 @@ app = FastAPI(
 # 1. Request-ID (innermost — must wrap business logic)
 app.add_middleware(RequestIdMiddleware)
 
-# 2. CORS
+# 2. HTTP security headers (wraps API, static SPA, and handled HTTP errors)
+app.add_middleware(SecurityHeadersMiddleware)
+
+# 3. CORS
 #    In production, CORS_ORIGINS must be a comma-separated list of
 #    allowed frontend origins, not '*'.
 app.add_middleware(
@@ -112,32 +127,43 @@ def _error_body(status_code: int, detail: str, request_id: str) -> dict:
     }
 
 
+def _resolve_error_request_id(request: Request) -> str:
+    state_rid = getattr(getattr(request, "state", None), "request_id", None)
+    if state_rid and state_rid != "-":
+        return state_rid
+    rid = get_request_id()
+    if rid and rid != "-":
+        return rid
+    return request.headers.get("X-Request-ID") or "-"
+
+
+def _build_error_response(request: Request, status_code: int, detail: str) -> JSONResponse:
+    rid = _resolve_error_request_id(request)
+    resp = JSONResponse(
+        status_code=status_code,
+        content=_error_body(status_code, detail, rid),
+    )
+    if rid != "-":
+        resp.headers.setdefault("X-Request-ID", rid)
+    apply_security_headers(resp, request)
+    return resp
+
+
 @app.exception_handler(404)
 async def not_found_handler(request: Request, exc):
-    rid = request.headers.get("X-Request-ID", "-")
-    return JSONResponse(
-        status_code=status.HTTP_404_NOT_FOUND,
-        content=_error_body(404, "Resource not found", rid),
-    )
+    return _build_error_response(request, status.HTTP_404_NOT_FOUND, "Resource not found")
 
 
 @app.exception_handler(405)
 async def method_not_allowed_handler(request: Request, exc):
-    rid = request.headers.get("X-Request-ID", "-")
-    return JSONResponse(
-        status_code=status.HTTP_405_METHOD_NOT_ALLOWED,
-        content=_error_body(405, "Method not allowed", rid),
-    )
+    return _build_error_response(request, status.HTTP_405_METHOD_NOT_ALLOWED, "Method not allowed")
 
 
 @app.exception_handler(500)
 async def internal_error_handler(request: Request, exc):
-    rid = request.headers.get("X-Request-ID", "-")
+    rid = _resolve_error_request_id(request)
     logger.exception("Unhandled error [rid=%s]", rid, exc_info=exc)
-    return JSONResponse(
-        status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-        content=_error_body(500, "Internal server error", rid),
-    )
+    return _build_error_response(request, status.HTTP_500_INTERNAL_SERVER_ERROR, "Internal server error")
 
 
 # ── Routers ────────────────────────────────────────────────────────────────
@@ -155,10 +181,13 @@ app.include_router(branch_ai_router)
 app.include_router(templates.router)
 app.include_router(review.router)
 app.include_router(gst_registrations.router)
+app.include_router(document_types.router)
+app.include_router(folders.router)
 app.include_router(customers.router)
 app.include_router(sales_invoices.router)
 app.include_router(dashboard.router)
 app.include_router(branch_users.router)
+app.include_router(rbac.router)
 
 
 # ── Health check ───────────────────────────────────────────────────────────
@@ -169,14 +198,20 @@ def health():
 
 # ── Operational Metrics & Telemetry ────────────────────────────────────────
 @app.get("/metrics", tags=["ops"])
-def prometheus_metrics():
+@requires(PLATFORM_MANAGE)
+def prometheus_metrics(
+    _admin_ctx: MasterAdminContext = Depends(require_permission(PLATFORM_MANAGE)),
+):
     from fastapi.responses import PlainTextResponse
     from app.services.metrics_service import metrics_service
     return PlainTextResponse(metrics_service.to_prometheus(), media_type="text/plain; version=0.0.4; charset=utf-8")
 
 
 @app.get("/api/metrics", tags=["ops"])
-def json_metrics():
+@requires(PLATFORM_MANAGE)
+def json_metrics(
+    _admin_ctx: MasterAdminContext = Depends(require_permission(PLATFORM_MANAGE)),
+):
     from app.services.metrics_service import metrics_service
     return metrics_service.get_summary()
 
@@ -194,8 +229,5 @@ if frontend_path.exists():
     @app.api_route("/{full_path:path}", methods=["GET", "HEAD"])
     def serve_frontend(request: Request, full_path: str):
         if full_path.startswith("api/"):
-            return JSONResponse(
-                status_code=status.HTTP_404_NOT_FOUND,
-                content=_error_body(404, "Not found", "-"),
-            )
+            return _build_error_response(request, status.HTTP_404_NOT_FOUND, "Not found")
         return FileResponse(frontend_path / "index.html")

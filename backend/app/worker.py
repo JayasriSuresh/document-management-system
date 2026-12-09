@@ -39,6 +39,32 @@ configure_logging(level="INFO")
 apply_redaction_filters()
 logger = logging.getLogger("dms.worker")
 
+_SAFE_OCR_USER_MESSAGES = {
+    "COMPANY_SUSPENDED": "Processing blocked: company account is suspended.",
+    "AI_ACCESS_DISABLED": "Processing unavailable: AI operations are disabled for this company.",
+    "BRANCH_INACTIVE": "Processing blocked: branch is inactive.",
+    "AI_BUDGET_EXCEEDED": "Processing paused: monthly AI budget limit exceeded.",
+    "AI_PROVIDER_DISABLED": "Processing failed: configured AI provider is disabled.",
+    "AI_MODEL_DISABLED": "Processing failed: configured AI model is disabled.",
+    "AI_MODEL_NOT_ALLOWED": "Processing failed: configured AI model is not permitted.",
+    "AI_PROVIDER_DISALLOWED": "Processing failed: company has not consented to the configured AI provider.",
+    "AI_RATE_LIMITED": "Processing delayed: AI provider rate limit exceeded. Please try again later.",
+    "AI_PROVIDER_TIMEOUT": "Processing timed out while contacting the AI provider. Please retry.",
+    "AI_INVALID_CREDENTIALS": "Processing failed: AI provider credentials are invalid or missing.",
+    "AI_INVALID_INPUT": "Processing failed: document content could not be read for extraction.",
+}
+
+
+def _safe_ocr_failure_message(exc: Exception) -> str:
+    """Return a non-sensitive user-facing message for failed OCR/extraction."""
+    if isinstance(exc, AIProviderError):
+        code = exc.error_code or "AI_ERROR"
+        return _SAFE_OCR_USER_MESSAGES.get(
+            code,
+            f"Processing failed ({code}). Please try again or contact your administrator.",
+        )
+    return "Document processing failed due to an internal error. Please try re-processing."
+
 
 class DocumentWorker:
     """Production document processing worker with graceful shutdown."""
@@ -139,8 +165,8 @@ class DocumentWorker:
             is_retryable = self._is_retryable_error(exc)
             if not is_retryable or job.attempts >= job.max_attempts:
                 doc.ocr_status = OcrStatus.FAILED
-                doc.error_code = "PROCESSING_FAILED"
-                doc.ocr_text = f"Processing failed: {sanitize_error_message(err_str)}"
+                doc.error_code = exc.error_code if isinstance(exc, AIProviderError) and exc.error_code else "PROCESSING_FAILED"
+                doc.ocr_text = _safe_ocr_failure_message(exc)
                 db.commit()
 
             JobQueueService.fail_job(
@@ -201,27 +227,79 @@ class DocumentWorker:
         # Resolve or retrieve pinned template version
         from app.services.template_service import TemplateResolver
         from app.services.validation_engine import validate_extraction
-        from app.models import TemplateVersion, DocumentExtraction
+        from app.models import TemplateVersion, DocumentExtraction, CompanyDocumentType
+
+        doc_type_obj = None
+        if getattr(doc, "document_type_id", None) is not None:
+            doc_type_obj = (
+                db.query(CompanyDocumentType)
+                .filter(
+                    CompanyDocumentType.company_id == doc.company_id,
+                    CompanyDocumentType.id == doc.document_type_id,
+                )
+                .first()
+            )
 
         tmpl_version = None
         if doc.template_version_id:
             tmpl_version = db.query(TemplateVersion).filter(TemplateVersion.id == doc.template_version_id).first()
 
         if not tmpl_version:
-            try:
-                tmpl_version = TemplateResolver.resolve_template(
-                    db,
-                    company_id=doc.company_id,
-                    branch_id=doc.branch_id,
-                    document_type="gst_invoice",
-                )
-                doc.template_version_id = tmpl_version.id
-                db.flush()
-            except Exception as te:
-                logger.warning(f"Could not resolve template for document {doc.id}: {te}")
+            if doc_type_obj is not None:
+                # Only resolve a structured extraction template when the company's document type specifies one
+                if doc_type_obj.extraction_template_type:
+                    try:
+                        tmpl_version = TemplateResolver.resolve_template(
+                            db,
+                            company_id=doc.company_id,
+                            branch_id=doc.branch_id,
+                            document_type=doc_type_obj.extraction_template_type,
+                        )
+                        doc.template_version_id = tmpl_version.id
+                        db.flush()
+                    except Exception as te:
+                        logger.warning(f"Could not resolve template '{doc_type_obj.extraction_template_type}' for document {doc.id}: {te}")
+            else:
+                # Legacy direct-ORM documents with no document_type_id preserve historical gst_invoice fallback
+                try:
+                    tmpl_version = TemplateResolver.resolve_template(
+                        db,
+                        company_id=doc.company_id,
+                        branch_id=doc.branch_id,
+                        document_type="gst_invoice",
+                    )
+                    doc.template_version_id = tmpl_version.id
+                    db.flush()
+                except Exception as te:
+                    logger.warning(f"Could not resolve template for document {doc.id}: {te}")
 
-        schema_json = tmpl_version.schema_json if tmpl_version else None
-        instructions = tmpl_version.extraction_instructions if tmpl_version else None
+        if tmpl_version:
+            schema_json = tmpl_version.schema_json
+            base_instructions = tmpl_version.extraction_instructions or ""
+            if doc_type_obj:
+                context_prefix = f"Business Document Classification: {doc_type_obj.name}."
+                if doc_type_obj.description:
+                    context_prefix += f" Description: {doc_type_obj.description}."
+                instructions = f"{context_prefix}\n{base_instructions}".strip()
+            else:
+                instructions = base_instructions or None
+            ai_operation = "extraction"
+        else:
+            schema_json = None
+            doc_type_label = doc_type_obj.name if doc_type_obj else "General Document"
+            doc_type_desc = f" ({doc_type_obj.description})" if (doc_type_obj and doc_type_obj.description) else ""
+            instructions = (
+                f"Perform neutral OCR and general metadata extraction on this document.\n"
+                f"Business Document Classification: {doc_type_label}{doc_type_desc}.\n"
+                "Do NOT assume this document is a GST tax invoice unless clearly stated in the text.\n"
+                "Return strictly valid JSON with structure: "
+                "{\"document_title\": \"\", \"document_type\": \""
+                + doc_type_label.replace('"', "")
+                + "\", \"date\": \"\", \"reference_number\": \"\", "
+                "\"parties\": [{\"role\": \"\", \"name\": \"\"}], "
+                "\"summary\": \"\", \"raw_text\": \"\"}"
+            )
+            ai_operation = "ocr"
 
         # Execute extraction through Module 10 multi-provider architecture
         # (Handles platform checks, branch config, credentials, consent, row-level budget, fallback, and logs)
@@ -236,6 +314,7 @@ class DocumentWorker:
                 prompt=instructions,
                 document_id=doc.id,
                 job_id=job.id if job else None,
+                operation=ai_operation,
             )
 
             import json
@@ -275,8 +354,14 @@ class DocumentWorker:
 
             db.commit()
         except AIProviderError as aie:
+            logger.error(
+                "AI extraction error for doc #%s [code=%s]: %s",
+                doc.id,
+                aie.error_code,
+                aie.message,
+            )
             doc.ocr_status = OcrStatus.FAILED
-            doc.ocr_text = f"[{aie.message}]"
+            doc.ocr_text = _safe_ocr_failure_message(aie)
             doc.error_code = aie.error_code
             db.commit()
             raise aie
@@ -292,15 +377,17 @@ class DocumentWorker:
             db = SessionLocal()
             try:
                 now = time.time()
-                # Frequent storage recovery tasks (expired upload reservations + failed purge retries)
+                # Frequent storage recovery & MFA reset workflow maintenance (60s)
                 if now - last_fast_maintenance > 60:
                     try:
                         from app.services.storage_manager import StorageManager
+                        from app.services.mfa_reset_service import MfaResetService
                         StorageManager.expire_stale_reservations(db)
                         StorageManager.retry_failed_deletions(db)
+                        MfaResetService.run_periodic_sweeps(db)
                         last_fast_maintenance = now
                     except Exception as err:
-                        logger.warning(f"Error during fast storage maintenance: {err}")
+                        logger.warning(f"Error during fast worker maintenance: {err}")
 
                 # Hourly cleanup (expired temporary signatures + expired 30-day Trash purge)
                 if now - last_hourly_cleanup > 3600:

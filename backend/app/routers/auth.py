@@ -111,6 +111,18 @@ def login(
             ip_address=client_ip,
         )
 
+        # Intermediate MFA reset workflow gating (email verification / expired window / pending)
+        if result.get("mfa_reset_required") and result.get("mfa_reset_session_token"):
+            return TokenResponse(
+                mfa_reset_required=True,
+                mfa_reset_session_token=result["mfa_reset_session_token"],
+                mfa_reset_state=result.get("mfa_reset_state"),
+                mfa_reset_request_id=result.get("mfa_reset_request_id"),
+                enrollment_window_expires_at=result.get("enrollment_window_expires_at"),
+                cooldown_until=result.get("cooldown_until"),
+                portal=result["portal"],
+            )
+
         # Intermediate MFA challenge or mandatory enrollment required
         if result.get("mfa_required"):
             return TokenResponse(
@@ -123,6 +135,10 @@ def login(
             return TokenResponse(
                 mfa_enrollment_required=True,
                 mfa_enrollment_token=result["mfa_enrollment_token"],
+                mfa_reset_required=bool(result.get("mfa_reset_required", False)),
+                mfa_reset_state=result.get("mfa_reset_state"),
+                mfa_reset_request_id=result.get("mfa_reset_request_id"),
+                enrollment_window_expires_at=result.get("enrollment_window_expires_at"),
                 portal=result["portal"],
             )
 
@@ -329,6 +345,31 @@ def logout(
     return GenericMessageResponse(message="Successfully logged out.")
 
 
+def _verify_full_session_token(token: str, db: Session) -> Dict[str, Any]:
+    """Decode JWT and reject intermediate MFA tokens or revoked token_version."""
+    from app.models import MasterAdmin
+
+    payload = decode_token(token)
+    if payload.get("token_type") in ("mfa_pending", "mfa_enrollment_required", "mfa_reset_session"):
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Intermediate authentication token cannot be used for this operation",
+        )
+    identity_type = payload.get("identity_type", "user")
+    claim_tv = payload.get("token_version")
+    if identity_type == "master_admin":
+        admin_id = payload.get("master_admin_id")
+        admin = db.query(MasterAdmin).filter(MasterAdmin.id == admin_id).first() if admin_id else None
+        if not admin or (claim_tv is not None and claim_tv != admin.token_version):
+            raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Session expired or revoked")
+    else:
+        user_id = payload.get("user_id") or payload.get("uid")
+        user = db.query(User).filter(User.id == user_id).first() if user_id else None
+        if not user or (claim_tv is not None and claim_tv != user.token_version):
+            raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Session expired or revoked")
+    return payload
+
+
 # ── 4. LOGOUT ALL SESSIONS ───────────────────────────────────────────────────
 
 @router.post("/logout-all", response_model=GenericMessageResponse)
@@ -338,7 +379,7 @@ def logout_all(
     token: str = Depends(oauth2_scheme),
     db: Session = Depends(get_db),
 ):
-    payload = decode_token(token)
+    payload = _verify_full_session_token(token, db)
     identity_type = payload.get("identity_type", "user")
 
     if identity_type == "master_admin":
@@ -497,7 +538,7 @@ def change_password(
     token: str = Depends(oauth2_scheme),
     db: Session = Depends(get_db),
 ):
-    payload = decode_token(token)
+    payload = _verify_full_session_token(token, db)
     identity_type = payload.get("identity_type", "user")
 
     if identity_type == "master_admin":

@@ -18,10 +18,10 @@ import shutil
 import uuid
 from datetime import datetime, timedelta
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Set, Tuple
 
 from fastapi import HTTPException, status
-from sqlalchemy import func, text
+from sqlalchemy import String, and_, cast, func, or_, text
 from sqlalchemy.orm import Session
 
 from app.config import settings
@@ -318,6 +318,93 @@ class StorageManager:
                 return StorageManager.resolve_readable_adapter(ref.storage_object.storage_key, db=db)
 
         return StorageManager.resolve_readable_adapter(doc.storage_key, db=db)
+
+    @staticmethod
+    def get_document_main_storage_object_id(db: Session, doc: Document) -> Optional[int]:
+        """Return active/soft-deleted/pending StorageObject id referenced as primary doc asset."""
+        ref = (
+            db.query(StorageObjectReference)
+            .filter(
+                StorageObjectReference.company_id == doc.company_id,
+                StorageObjectReference.entity_type == "document",
+                StorageObjectReference.entity_id == str(doc.id),
+                StorageObjectReference.lifecycle_state != "purged",
+            )
+            .order_by(StorageObjectReference.id.desc())
+            .first()
+        )
+        if not ref:
+            return None
+        obj = db.query(StorageObject).filter(StorageObject.id == ref.storage_object_id).first()
+        if not obj or obj.status == "purged":
+            return None
+        return obj.id
+
+    @staticmethod
+    def has_valid_main_storage(db: Session, doc: Document) -> Tuple[bool, Optional[str], int]:
+        """
+        Validate whether a document's required main storage reference and physical
+        backing file are intact and available for read/restore.
+        Returns `(is_valid, reason, suggested_http_status)`.
+        """
+        if getattr(doc, "purged_at", None) is not None or getattr(doc, "permanent_delete_status", None) in ("deleting", "purged"):
+            return False, "Document has been permanently deleted and cannot be restored", status.HTTP_404_NOT_FOUND
+
+        refs = (
+            db.query(StorageObjectReference)
+            .filter(
+                StorageObjectReference.company_id == doc.company_id,
+                StorageObjectReference.entity_type == "document",
+                StorageObjectReference.entity_id == str(doc.id),
+            )
+            .all()
+        )
+        if refs:
+            non_purged = [r for r in refs if r.lifecycle_state != "purged"]
+            if not non_purged:
+                return False, "Cannot restore document: main storage reference has been permanently purged.", status.HTTP_409_CONFLICT
+            active_ref = non_purged[-1]
+            obj = db.query(StorageObject).filter(StorageObject.id == active_ref.storage_object_id).first()
+            if not obj or obj.status in ("deleting", "purged"):
+                return False, "Cannot restore document: main storage object has been purged or is undergoing deletion.", status.HTTP_409_CONFLICT
+            adp, resolved_key = StorageManager.resolve_readable_adapter(obj.storage_key, db=db)
+            if not adp.exists(resolved_key):
+                return False, "Original file is missing from storage and cannot be restored.", status.HTTP_400_BAD_REQUEST
+            return True, None, status.HTTP_200_OK
+
+        # Legacy document with zero StorageObjectReference rows: validate disk file
+        if not doc.storage_key:
+            return False, "Original file is missing from storage and cannot be restored.", status.HTTP_400_BAD_REQUEST
+        adp, resolved_key = StorageManager.resolve_document_adapter(db, doc)
+        if not adp.exists(resolved_key):
+            return False, "Original file is missing from storage and cannot be restored.", status.HTTP_400_BAD_REQUEST
+        return True, None, status.HTTP_200_OK
+
+    @staticmethod
+    def is_registered_main_storage_unavailable(db: Session, doc: Document) -> bool:
+        """
+        Return True when a document has a registered StorageObjectReference that is purged
+        or physically missing/deleting, or when permanent_delete_status indicates deletion/failure.
+        Preserves compatibility for synthetic test documents created without storage registration.
+        """
+        if getattr(doc, "purged_at", None) is not None:
+            return True
+        if getattr(doc, "permanent_delete_status", None) in ("pending_delete", "deleting", "delete_failed", "purged"):
+            return True
+        has_any_ref = (
+            db.query(StorageObjectReference.id)
+            .filter(
+                StorageObjectReference.company_id == doc.company_id,
+                StorageObjectReference.entity_type == "document",
+                StorageObjectReference.entity_id == str(doc.id),
+            )
+            .first()
+            is not None
+        )
+        if not has_any_ref:
+            return False
+        ok, _, _ = StorageManager.has_valid_main_storage(db, doc)
+        return not ok
 
     # ── Quota Telemetry & Summaries ───────────────────────────────────────────
 
@@ -1376,19 +1463,14 @@ class StorageManager:
         """
         Restore soft-deleted document references.
         Allowed EVEN IF company is currently over quota (files remain physically stored & billed).
+        Refuses restoration if main storage reference was purged or disk file is unavailable.
         """
-        if document.purged_at is not None or document.permanent_delete_status in ("deleting", "purged"):
+        ok, reason, err_code = StorageManager.has_valid_main_storage(db, document)
+        if not ok:
             raise HTTPException(
-                status_code=status.HTTP_404_NOT_FOUND,
-                detail="Document has been permanently deleted and cannot be restored",
+                status_code=err_code,
+                detail=reason or "Document storage is unavailable and cannot be restored",
             )
-
-        document.deleted_at = None
-        document.deleted_by = None
-        document.scheduled_purge_at = None
-        if document.permanent_delete_status in ("pending_delete", "delete_failed"):
-            document.permanent_delete_status = None
-            document.permanent_delete_error = None
 
         entity_pairs: List[Tuple[str, str]] = [
             ("document", str(document.id)),
@@ -1407,6 +1489,7 @@ class StorageManager:
         ):
             entity_pairs.append(("invoice", str(inv.id)))
 
+        now = datetime.utcnow()
         for etype, eid in entity_pairs:
             refs = (
                 db.query(StorageObjectReference)
@@ -1426,11 +1509,30 @@ class StorageManager:
                     .with_for_update()
                     .first()
                 )
-                if obj and obj.status in ("deleting", "purged"):
-                    raise HTTPException(
-                        status_code=status.HTTP_409_CONFLICT,
-                        detail="Cannot restore document while storage object is being purged",
-                    )
+                if etype == "document":
+                    if not obj or obj.status in ("deleting", "purged"):
+                        raise HTTPException(
+                            status_code=status.HTTP_409_CONFLICT,
+                            detail="Cannot restore document while storage object is being purged",
+                        )
+                    adp, rk = StorageManager.resolve_readable_adapter(obj.storage_key, db=db)
+                    if not adp.exists(rk):
+                        raise HTTPException(
+                            status_code=status.HTTP_400_BAD_REQUEST,
+                            detail="Original file is missing from storage and cannot be restored.",
+                        )
+                else:
+                    # Associated asset (e.g. thumbnail cache) already purged or missing on disk: purge stale ref
+                    if not obj or obj.status in ("deleting", "purged"):
+                        ref.lifecycle_state = "purged"
+                        ref.purged_at = ref.purged_at or now
+                        continue
+                    adp, rk = StorageManager.resolve_readable_adapter(obj.storage_key, db=db)
+                    if not adp.exists(rk):
+                        ref.lifecycle_state = "purged"
+                        ref.purged_at = ref.purged_at or now
+                        continue
+
                 ref.lifecycle_state = "active"
                 ref.deleted_at = None
                 ref.scheduled_purge_at = None
@@ -1438,6 +1540,13 @@ class StorageManager:
                     obj.status = "active"
                     obj.deleted_at = None
                     obj.scheduled_purge_at = None
+
+        document.deleted_at = None
+        document.deleted_by = None
+        document.scheduled_purge_at = None
+        if document.permanent_delete_status in ("pending_delete", "delete_failed"):
+            document.permanent_delete_status = None
+            document.permanent_delete_error = None
 
         db.flush()
 
@@ -1498,7 +1607,8 @@ class StorageManager:
                 db.query(StorageObjectReference.id)
                 .filter(
                     StorageObjectReference.storage_object_id == obj.id,
-                    StorageObjectReference.lifecycle_state.in_(("active", "soft_deleted")),
+                    StorageObjectReference.id != ref.id,
+                    StorageObjectReference.lifecycle_state.in_(("active", "soft_deleted", "pending_delete")),
                 )
                 .count()
             )
@@ -1529,13 +1639,18 @@ class StorageManager:
         3. On FS error -> marks 'delete_failed' without altering quota!
         4. After ALL replicas verified gone -> locks Company & releases quota idempotently once.
         """
-        obj = (
-            db.query(StorageObject)
-            .filter(StorageObject.id == storage_object_id)
-            .with_for_update()
-            .first()
-        )
+        obj_query = db.query(StorageObject).filter(StorageObject.id == storage_object_id)
+        if actor_type == "worker":
+            obj_query = obj_query.with_for_update(skip_locked=True)
+        else:
+            obj_query = obj_query.with_for_update()
+        obj = obj_query.first()
         if not obj:
+            if actor_type == "worker":
+                # Could be locked by a concurrent worker or genuinely deleted
+                exists = db.query(StorageObject.id).filter(StorageObject.id == storage_object_id).first()
+                if exists:
+                    return False
             return True
         if obj.status == "purged":
             return True
@@ -1602,12 +1717,23 @@ class StorageManager:
 
         # Fallback: if no replica rows existed, still unlink canonical & legacy paths safely if unshared
         if not replicas and obj.ownership_scope == "company":
-            adp = get_storage_adapter()
-            if adp.exists(obj.storage_key):
-                adp.delete(obj.storage_key)
-            for leg in get_legacy_storage_adapters():
-                if leg.exists(obj.storage_key):
-                    leg.delete(obj.storage_key)
+            fallback_errors: List[str] = []
+            try:
+                adp = get_storage_adapter()
+                if adp.exists(obj.storage_key):
+                    adp.delete(obj.storage_key)
+                for leg in get_legacy_storage_adapters():
+                    if leg.exists(obj.storage_key):
+                        leg.delete(obj.storage_key)
+            except Exception as exc:
+                fallback_errors.append(f"Fallback unlink failed: {exc}")
+            if fallback_errors:
+                obj = db.query(StorageObject).filter(StorageObject.id == storage_object_id).with_for_update().first()
+                if obj:
+                    obj.status = "delete_failed"
+                    obj.last_delete_error = "; ".join(fallback_errors)[:1000]
+                db.commit()
+                return False
 
         # TX3: Lock Company -> StorageObject and release quota idempotently once
         company = None
@@ -1695,11 +1821,6 @@ class StorageManager:
             raise ImmutableRetentionProtectedError("Document linked to an outbound sales invoice cannot be deleted")
 
         company_id = doc.company_id
-        doc.permanent_delete_status = "pending_delete"
-        doc.permanent_delete_error = None
-        db.flush()
-
-        # Gather all owned entities linked to this Document
         copy_rows = (
             db.query(SupplierInvoiceCopy)
             .filter(SupplierInvoiceCopy.company_id == company_id, SupplierInvoiceCopy.document_id == doc.id)
@@ -1714,13 +1835,65 @@ class StorageManager:
         # Ensure doc + thumb objects exist in registry if this DB predates backfill
         StorageManager._ensure_document_registered_before_delete(db, doc, copy_rows, inv_copy_rows)
 
-        candidate_object_ids: List[int] = []
+        # Pre-check retention protection on BOTH secondary assets and main document ref
+        # before modifying any references or unlinking any files.
+        all_entity_pairs = (
+            [("document_thumbnail", str(doc.id))]
+            + [("supplier_invoice_copy", str(c.id)) for c in copy_rows]
+            + [("invoice", str(i.id)) for i in inv_copy_rows]
+            + [("document", str(doc.id))]
+        )
+        for etype, eid in all_entity_pairs:
+            non_purged_refs = (
+                db.query(StorageObjectReference)
+                .filter(
+                    StorageObjectReference.company_id == company_id,
+                    StorageObjectReference.entity_type == etype,
+                    StorageObjectReference.entity_id == eid,
+                    StorageObjectReference.lifecycle_state != "purged",
+                )
+                .with_for_update()
+                .all()
+            )
+            for ref in non_purged_refs:
+                obj = db.query(StorageObject).filter(StorageObject.id == ref.storage_object_id).first()
+                if ref.is_retention_protected or (obj and obj.is_retention_protected):
+                    raise ImmutableRetentionProtectedError(
+                        f"Storage object #{ref.storage_object_id} cannot be deleted"
+                    )
+
+        # TX1 Intent: Remove document from active visibility immediately and mark main ref pending_delete
+        # (NEVER mark main ref 'purged' before secondary assets complete deletion).
+        now = datetime.utcnow()
+        doc.deleted_at = doc.deleted_at or now
+        if doc.deleted_by is None and actor_type == "user" and actor_id is not None:
+            doc.deleted_by = actor_id
+        doc.permanent_delete_status = "pending_delete"
+        doc.permanent_delete_error = None
+
+        main_refs = (
+            db.query(StorageObjectReference)
+            .filter(
+                StorageObjectReference.company_id == company_id,
+                StorageObjectReference.entity_type == "document",
+                StorageObjectReference.entity_id == str(doc.id),
+                StorageObjectReference.lifecycle_state != "purged",
+            )
+            .with_for_update()
+            .all()
+        )
+        for mref in main_refs:
+            if mref.lifecycle_state in ("active", "soft_deleted"):
+                mref.lifecycle_state = "pending_delete"
+
+        # Step 1: Queue and purge ALL secondary/associated assets FIRST
+        secondary_object_ids: List[int] = []
         for etype, eid in (
-            [("document", str(doc.id)), ("document_thumbnail", str(doc.id))]
+            [("document_thumbnail", str(doc.id))]
             + [("supplier_invoice_copy", str(c.id)) for c in copy_rows]
             + [("invoice", str(i.id)) for i in inv_copy_rows]
         ):
-            candidate_object_ids.extend(
+            secondary_object_ids.extend(
                 StorageManager.detach_and_mark_entity_for_purge(
                     db,
                     ownership_scope="company",
@@ -1730,49 +1903,84 @@ class StorageManager:
                 )
             )
 
-        # Remove duplicate ids preserving order
-        seen = set()
-        unique_obj_ids = [oid for oid in candidate_object_ids if not (oid in seen or seen.add(oid))]
-        pre_sizes = {}
-        for oid in unique_obj_ids:
+        seen_sec = set()
+        unique_sec_ids = [oid for oid in secondary_object_ids if not (oid in seen_sec or seen_sec.add(oid))]
+        sec_pre_sizes = {}
+        for oid in unique_sec_ids:
             o = db.query(StorageObject).filter(StorageObject.id == oid).first()
             if o:
-                pre_sizes[oid] = int(o.size_bytes or 0) if o.counts_toward_quota else 0
+                sec_pre_sizes[oid] = int(o.size_bytes or 0) if o.counts_toward_quota else 0
 
         db.commit()
 
-        all_purged = True
+        all_secondary_purged = True
         released_bytes = 0
-        for oid in unique_obj_ids:
+        for oid in unique_sec_ids:
             ok = StorageManager.execute_storage_object_purge(
                 db, oid, actor_type=actor_type, actor_id=actor_id
             )
             if ok:
-                released_bytes += pre_sizes.get(oid, 0)
+                released_bytes += sec_pre_sizes.get(oid, 0)
             else:
-                all_purged = False
+                all_secondary_purged = False
 
-        # Re-lock document and finalize Tombstone or record partial failure
+        if not all_secondary_purged:
+            doc = db.query(Document).filter(Document.id == document_id).with_for_update().first()
+            if not doc:
+                return {"document_id": document_id, "status": "purged", "released_bytes": released_bytes}
+            doc.permanent_delete_status = "delete_failed"
+            doc.permanent_delete_error = "One or more associated assets failed to delete; retry queued"
+            db.commit()
+            return {"document_id": doc.id, "status": "delete_failed", "released_bytes": released_bytes}
+
+        # Step 2: Only after secondary assets succeed, detach & purge the MAIN document asset
+        main_object_ids = StorageManager.detach_and_mark_entity_for_purge(
+            db,
+            ownership_scope="company",
+            company_id=company_id,
+            entity_type="document",
+            entity_id=str(doc.id),
+        )
+        seen_main = set()
+        unique_main_ids = [oid for oid in main_object_ids if not (oid in seen_main or seen_main.add(oid))]
+        main_pre_sizes = {}
+        for oid in unique_main_ids:
+            o = db.query(StorageObject).filter(StorageObject.id == oid).first()
+            if o:
+                main_pre_sizes[oid] = int(o.size_bytes or 0) if o.counts_toward_quota else 0
+
+        db.commit()
+
+        all_main_purged = True
+        for oid in unique_main_ids:
+            ok = StorageManager.execute_storage_object_purge(
+                db, oid, actor_type=actor_type, actor_id=actor_id
+            )
+            if ok:
+                released_bytes += main_pre_sizes.get(oid, 0)
+            else:
+                all_main_purged = False
+
+        # Re-lock document and finalize Tombstone or record main-object failure
         doc = db.query(Document).filter(Document.id == document_id).with_for_update().first()
         if not doc:
             return {"document_id": document_id, "status": "purged", "released_bytes": released_bytes}
 
-        if all_purged:
-            # Clean up derived SupplierInvoiceCopy & copy-only Invoice rows cleanly
+        if all_main_purged:
             for c in db.query(SupplierInvoiceCopy).filter(SupplierInvoiceCopy.document_id == doc.id).all():
                 db.delete(c)
             for inv in (
                 db.query(Invoice)
-                .filter(Invoice.document_id == doc.id, Invoice.kind == "copy")
+                .filter(Invoice.company_id == doc.company_id, Invoice.document_id == doc.id, Invoice.kind == "copy")
                 .all()
             ):
                 db.delete(inv)
-            now = datetime.utcnow()
-            doc.deleted_at = doc.deleted_at or now
+            final_now = datetime.utcnow()
+            doc.deleted_at = doc.deleted_at or final_now
             doc.scheduled_purge_at = None
             doc.permanent_delete_status = "purged"
             doc.permanent_delete_error = None
-            doc.purged_at = now
+            doc.purged_at = final_now
             db.commit()
             return {"document_id": doc.id, "status": "purged", "released_bytes": released_bytes}
         else:
@@ -1939,77 +2147,246 @@ class StorageManager:
         return obj
 
     @staticmethod
-    def retry_failed_deletions(db: Session, limit: int = 50) -> int:
-        """Worker task: retry pending_delete / delete_failed objects & finalize pending docs."""
-        obj_ids = [
-            row[0]
-            for row in (
-                db.query(StorageObject.id)
-                .filter(StorageObject.status.in_(("pending_delete", "delete_failed")))
-                .order_by(StorageObject.updated_at.asc())
-                .limit(limit)
-                .all()
+    def _record_worker_storage_audit(
+        db: Session,
+        *,
+        company_id: Optional[int],
+        branch_id: Optional[int],
+        object_type: str,
+        object_id: int,
+        metadata: Dict[str, Any],
+    ) -> None:
+        """Emit sanitized worker/system permanent-deletion audit log without breaking storage lifecycle."""
+        try:
+            from app.audit import audit, ActorType
+            from app.audit.events import DOCUMENT_PERMANENT_DELETE
+
+            audit.record(
+                db=db,
+                action=DOCUMENT_PERMANENT_DELETE,
+                actor_type=ActorType.SYSTEM,
+                actor_id=None,
+                company_id=company_id,
+                branch_id=branch_id,
+                object_type=object_type,
+                object_id=object_id,
+                metadata=metadata,
             )
-        ]
+            db.commit()
+        except Exception as audit_err:
+            db.rollback()
+            logger.warning(f"Worker audit logging failed for {object_type} #{object_id}: {audit_err}")
+
+    @staticmethod
+    def retry_failed_deletions(db: Session, limit: int = 50) -> int:
+        """
+        Worker task: retry pending_delete / delete_failed objects & finalize pending docs.
+        Guarantees at most one retry execution per StorageObject per worker cycle and uses
+        SKIP LOCKED so concurrent workers do not double-process the same item.
+        """
+        from app.audit.events import ObjectType
+
+        candidate_objs = (
+            db.query(StorageObject.id)
+            .filter(StorageObject.status.in_(("pending_delete", "delete_failed")))
+            .order_by(StorageObject.updated_at.asc(), StorageObject.id.asc())
+            .with_for_update(skip_locked=True)
+            .limit(limit)
+            .all()
+        )
+        obj_ids = [row[0] for row in candidate_objs]
+        # Release any skip_locked scan lock cleanly before per-object commits
+        db.rollback()
+
         retried = 0
+        attempted_obj_ids: Set[int] = set()
+        failed_obj_ids: Set[int] = set()
+
         for oid in obj_ids:
+            if oid in attempted_obj_ids:
+                continue
+            attempted_obj_ids.add(oid)
             try:
-                if StorageManager.execute_storage_object_purge(db, oid, actor_type="worker"):
+                ok = StorageManager.execute_storage_object_purge(db, oid, actor_type="worker")
+                refreshed = db.query(StorageObject).filter(StorageObject.id == oid).first()
+                if ok:
                     retried += 1
+                else:
+                    failed_obj_ids.add(oid)
+                if refreshed and refreshed.status in ("purged", "delete_failed"):
+                    StorageManager._record_worker_storage_audit(
+                        db,
+                        company_id=refreshed.company_id,
+                        branch_id=refreshed.branch_id,
+                        object_type=ObjectType.STORAGE,
+                        object_id=oid,
+                        metadata={
+                            "storage_object_id": oid,
+                            "permanent_delete_status": refreshed.status,
+                            "retry_attempts": int(refreshed.delete_attempts or 0),
+                            "worker_operation": "retry_failed_storage_object",
+                        },
+                    )
             except Exception as err:
                 db.rollback()
+                failed_obj_ids.add(oid)
                 logger.warning(f"Retry purge failed for StorageObject #{oid}: {err}")
 
-        # Finalize any Document stuck in pending_delete/delete_failed whose objects are now all purged
-        stuck_docs = (
-            db.query(Document)
+        # Finalize any Document stuck in pending_delete/delete_failed, skipping docs whose
+        # StorageObject already failed earlier in THIS same cycle.
+        stuck_doc_rows = (
+            db.query(Document.id)
             .filter(
                 Document.permanent_delete_status.in_(("pending_delete", "delete_failed")),
                 Document.purged_at.is_(None),
             )
+            .order_by(Document.id.asc())
+            .with_for_update(skip_locked=True)
             .limit(limit)
             .all()
         )
-        for doc in stuck_docs:
+        stuck_doc_ids = [row[0] for row in stuck_doc_rows]
+        db.rollback()
+
+        for did in stuck_doc_ids:
+            doc_obj_ids = {
+                r[0]
+                for r in (
+                    db.query(StorageObjectReference.storage_object_id)
+                    .filter(
+                        StorageObjectReference.entity_type == "document",
+                        StorageObjectReference.entity_id == str(did),
+                        StorageObjectReference.lifecycle_state != "purged",
+                    )
+                    .all()
+                )
+            }
+            if doc_obj_ids & failed_obj_ids:
+                # Already attempted and failed this cycle; defer to next worker cycle
+                continue
             try:
-                StorageManager.permanently_delete_document(db, document_id=doc.id, actor_type="worker")
+                doc_row = db.query(Document).filter(Document.id == did).first()
+                if not doc_row or doc_row.purged_at is not None:
+                    continue
+                res = StorageManager.permanently_delete_document(db, document_id=did, actor_type="worker")
+                if res.get("status") == "delete_failed":
+                    failed_obj_ids.update(doc_obj_ids)
+                if res.get("status") in ("purged", "delete_failed"):
+                    StorageManager._record_worker_storage_audit(
+                        db,
+                        company_id=doc_row.company_id,
+                        branch_id=doc_row.branch_id,
+                        object_type=ObjectType.DOCUMENT,
+                        object_id=did,
+                        metadata={
+                            "document_id": did,
+                            "permanent_delete_status": res.get("status"),
+                            "released_bytes": int(res.get("released_bytes") or 0),
+                            "worker_operation": "retry_failed_document",
+                        },
+                    )
             except Exception as err:
                 db.rollback()
-                logger.warning(f"Retry finalize failed for Document #{doc.id}: {err}")
+                failed_obj_ids.update(doc_obj_ids)
+                logger.warning(f"Retry finalize failed for Document #{did}: {err}")
         return retried
 
     @staticmethod
     def purge_expired_trash(db: Session, limit: int = 100) -> int:
-        """Worker task: permanently delete soft-deleted documents past `scheduled_purge_at`."""
+        """
+        Worker task: permanently delete soft-deleted documents past `scheduled_purge_at`.
+        Uses SQL retention-protection exclusion + keyset pagination so protected/blocked
+        documents never starve later eligible documents.
+        """
+        from app.audit.events import ObjectType
+
         now = datetime.utcnow()
-        due_doc_ids = [
-            row[0]
-            for row in (
-                db.query(Document.id)
-                .filter(
-                    Document.deleted_at.isnot(None),
-                    Document.purged_at.is_(None),
-                    Document.scheduled_purge_at.isnot(None),
-                    Document.scheduled_purge_at <= now,
-                    Document.permanent_delete_status.is_(None),
+        purged = 0
+        scanned = 0
+        max_scan = max(limit * 5, 500)
+        cursor_ts: Optional[datetime] = None
+        cursor_id: int = 0
+
+        gen_inv_doc_ids = db.query(Invoice.document_id).filter(
+            Invoice.kind == "generated",
+            Invoice.document_id.isnot(None),
+        )
+        protected_ref_doc_ids = (
+            db.query(StorageObjectReference.entity_id)
+            .join(StorageObject, StorageObject.id == StorageObjectReference.storage_object_id)
+            .filter(
+                StorageObjectReference.entity_type == "document",
+                StorageObjectReference.lifecycle_state != "purged",
+                or_(
+                    StorageObjectReference.is_retention_protected.is_(True),
+                    StorageObject.is_retention_protected.is_(True),
+                ),
+            )
+        )
+
+        while purged < limit and scanned < max_scan:
+            q = db.query(Document.id, Document.scheduled_purge_at).filter(
+                Document.deleted_at.isnot(None),
+                Document.purged_at.is_(None),
+                Document.scheduled_purge_at.isnot(None),
+                Document.scheduled_purge_at <= now,
+                Document.permanent_delete_status.is_(None),
+                ~Document.id.in_(gen_inv_doc_ids),
+                ~cast(Document.id, String).in_(protected_ref_doc_ids),
+            )
+            if cursor_ts is not None:
+                q = q.filter(
+                    or_(
+                        Document.scheduled_purge_at > cursor_ts,
+                        and_(
+                            Document.scheduled_purge_at == cursor_ts,
+                            Document.id > cursor_id,
+                        ),
+                    )
                 )
-                .order_by(Document.scheduled_purge_at.asc())
+            batch = (
+                q.order_by(Document.scheduled_purge_at.asc(), Document.id.asc())
                 .limit(limit)
                 .all()
             )
-        ]
-        purged = 0
-        for did in due_doc_ids:
-            try:
-                res = StorageManager.permanently_delete_document(db, document_id=did, actor_type="system")
-                if res.get("status") == "purged":
-                    purged += 1
-            except ImmutableRetentionProtectedError:
-                logger.info(f"Skipping automatic Trash purge for retention-protected Document #{did}")
-                db.rollback()
-            except Exception as err:
-                db.rollback()
-                logger.warning(f"Auto Trash purge error for Document #{did}: {err}")
+            if not batch:
+                break
+
+            for did, sched_ts in batch:
+                cursor_ts = sched_ts
+                cursor_id = did
+                scanned += 1
+                doc_meta = db.query(Document.company_id, Document.branch_id).filter(Document.id == did).first()
+                comp_id = doc_meta[0] if doc_meta else None
+                br_id = doc_meta[1] if doc_meta else None
+                try:
+                    res = StorageManager.permanently_delete_document(db, document_id=did, actor_type="system")
+                    status_val = res.get("status")
+                    if status_val == "purged":
+                        purged += 1
+                    if status_val in ("purged", "delete_failed"):
+                        StorageManager._record_worker_storage_audit(
+                            db,
+                            company_id=comp_id,
+                            branch_id=br_id,
+                            object_type=ObjectType.DOCUMENT,
+                            object_id=did,
+                            metadata={
+                                "document_id": did,
+                                "permanent_delete_status": status_val,
+                                "released_bytes": int(res.get("released_bytes") or 0),
+                                "worker_operation": "purge_expired_trash",
+                                "reason": "trash_retention_expired",
+                            },
+                        )
+                    if purged >= limit:
+                        break
+                except ImmutableRetentionProtectedError:
+                    logger.info(f"Skipping automatic Trash purge for retention-protected Document #{did}")
+                    db.rollback()
+                except Exception as err:
+                    db.rollback()
+                    logger.warning(f"Auto Trash purge error for Document #{did}: {err}")
         return purged
 
     # ── Onboarding Transfer ───────────────────────────────────────────────────
@@ -2351,6 +2728,8 @@ class StorageManager:
                 obj.is_retention_protected = True
                 if retention_reason:
                     obj.retention_reason = retention_reason
+            if counts_toward_quota and not obj.counts_toward_quota:
+                obj.counts_toward_quota = True
 
         # Register every replica found (canonical & legacy mirrors)
         for idx, (adp, info, is_can) in enumerate(disk_copies):
@@ -2785,14 +3164,25 @@ class StorageManager:
             "counters_corrected": 0,
         }
 
-        obj_q = db.query(StorageObject).filter(
-            StorageObject.status.in_(("active", "soft_deleted", "missing"))
+        _quota_counted_categories = (
+            "uploaded_document",
+            "supplier_invoice_copy",
+            "generated_invoice",
+            "signature",
+            "company_logo",
+        )
+        obj_q = (
+            db.query(StorageObject)
+            .filter(StorageObject.status.in_(("active", "soft_deleted", "missing")))
         )
         if company_id is not None:
             obj_q = obj_q.filter(StorageObject.company_id == company_id)
 
-        for obj_row in obj_q.all():
+        for obj_row in obj_q.order_by(StorageObject.id.asc()).all():
             stats["checked_objects"] += 1
+            comp = None
+            if obj_row.company_id is not None:
+                comp = db.query(Company).filter(Company.id == obj_row.company_id).with_for_update().first()
             obj = (
                 db.query(StorageObject)
                 .filter(StorageObject.id == obj_row.id)
@@ -2801,9 +3191,24 @@ class StorageManager:
             )
             if not obj:
                 continue
-            comp = None
-            if obj.company_id is not None:
-                comp = db.query(Company).filter(Company.id == obj.company_id).with_for_update().first()
+
+            if (
+                obj.ownership_scope == "company"
+                and obj.category in _quota_counted_categories
+                and not obj.counts_toward_quota
+            ):
+                has_live_ref = (
+                    db.query(StorageObjectReference.id)
+                    .filter(
+                        StorageObjectReference.storage_object_id == obj.id,
+                        StorageObjectReference.lifecycle_state != "purged",
+                    )
+                    .first()
+                    is not None
+                )
+                if has_live_ref:
+                    obj.counts_toward_quota = True
+                    db.flush()
 
             copies = StorageManager._find_all_disk_copies(
                 obj.storage_key, onboarding=(obj.ownership_scope == "onboarding")

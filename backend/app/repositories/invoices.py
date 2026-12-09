@@ -4,13 +4,14 @@ Invoice repository enforcing company and branch tenant scoping.
 
 import json
 from pathlib import Path
-from typing import List, Optional
+from typing import Dict, List, Optional, Tuple
+from sqlalchemy import and_, case, func, or_
 from sqlalchemy.orm import Session
 from fastapi import HTTPException, status
 
 from app.config import settings
 from app.context import AuthContext
-from app.models import Invoice, Document, UserRole
+from app.models import Document, Folder, Invoice, UserRole
 from app.repositories.base import BaseTenantRepository
 
 
@@ -18,18 +19,31 @@ class InvoiceRepository(BaseTenantRepository[Invoice]):
     def __init__(self, db: Session, auth_context: AuthContext):
         super().__init__(Invoice, db, auth_context)
 
-    def list_invoices(
+    @staticmethod
+    def _effective_folder_col():
+        """Standardised copies inherit their source document's folder; generated invoices use Invoice.folder_id."""
+        return case(
+            (and_(Invoice.kind == "copy", Invoice.document_id.isnot(None)), Document.folder_id),
+            else_=Invoice.folder_id,
+        )
+
+    @staticmethod
+    def resolve_effective_folder(inv: Invoice) -> Tuple[Optional[int], Optional[str]]:
+        if inv.kind == "copy" and inv.document is not None:
+            fid = inv.document.folder_id
+            fname = inv.document.folder.name if (inv.document.folder and inv.document.folder.deleted_at is None) else None
+            return fid, fname
+        fid = inv.folder_id
+        fname = inv.folder.name if (inv.folder and inv.folder.deleted_at is None) else None
+        return fid, fname
+
+    def _base_filtered_query(
         self,
         search: str = "",
         kind: str = "all",
-        status: str = "all",
+        status_val: str = "all",
         invoice_type: str = "all",
-    ) -> List[Invoice]:
-        """
-        List invoices scoped to the current user's company and branch,
-        supporting both supplier copies and outbound sales invoices.
-        """
-        from sqlalchemy import or_, and_
+    ):
         from datetime import datetime, timedelta, timezone
 
         query = self.scoped_query().outerjoin(Document, Invoice.document_id == Document.id)
@@ -52,8 +66,8 @@ class InvoiceRepository(BaseTenantRepository[Invoice]):
             )
 
         # 2. Status Filtering
-        if status and status != "all":
-            query = query.filter(Invoice.status == status)
+        if status_val and status_val != "all":
+            query = query.filter(Invoice.status == status_val)
 
         # 2b. Invoice Type Filtering
         if invoice_type and invoice_type != "all":
@@ -62,8 +76,6 @@ class InvoiceRepository(BaseTenantRepository[Invoice]):
         # 3. Staff / Uploader Access Rules
         if not (self.auth_context.is_global_admin or self.auth_context.role == UserRole.ADMIN):
             cutoff = datetime.now(timezone.utc) - timedelta(days=30)
-            # Copies must be within 30 days and owned by user
-            # Generated invoices are exempt from 30 days, but drafts must be owned
             copy_cond = and_(
                 Invoice.kind == "copy",
                 Invoice.created_at >= cutoff,
@@ -86,7 +98,158 @@ class InvoiceRepository(BaseTenantRepository[Invoice]):
                 | (Document.original_filename.ilike(term))
             )
 
+        return query
+
+    def list_invoices(
+        self,
+        search: str = "",
+        kind: str = "all",
+        status: str = "all",
+        invoice_type: str = "all",
+        folder_id: Optional[int] = None,
+        unfiled: bool = False,
+    ) -> List[Invoice]:
+        """
+        List invoices scoped to the current user's company and branch,
+        optionally filtered by folder_id or unfiled state.
+        """
+        query = self._base_filtered_query(
+            search=search,
+            kind=kind,
+            status_val=status,
+            invoice_type=invoice_type,
+        )
+        eff_folder = self._effective_folder_col()
+
+        if unfiled:
+            query = query.filter(eff_folder.is_(None))
+        elif folder_id is not None:
+            from app.services.folder_service import FolderService
+            FolderService.assert_folder_filter_readable(self.db, self.auth_context, folder_id)
+            query = query.filter(eff_folder == folder_id)
+
         return query.order_by(Invoice.created_at.desc()).all()
+
+    def get_folder_summary(
+        self,
+        search: str = "",
+        kind: str = "all",
+        status_val: str = "all",
+        invoice_type: str = "all",
+    ) -> Dict[str, object]:
+        """Return visible invoice counts keyed by effective folder_id plus unfiled_count."""
+        eff_folder = self._effective_folder_col().label("eff_folder_id")
+        base_q = self._base_filtered_query(
+            search=search,
+            kind=kind,
+            status_val=status_val,
+            invoice_type=invoice_type,
+        )
+        rows = (
+            base_q.with_entities(eff_folder, func.count(Invoice.id))
+            .group_by(eff_folder)
+            .all()
+        )
+        counts_by_folder: Dict[int, int] = {}
+        unfiled_count = 0
+        for fid, cnt in rows:
+            if fid is None:
+                unfiled_count += int(cnt)
+            else:
+                counts_by_folder[int(fid)] = int(cnt)
+        return {
+            "counts_by_folder": counts_by_folder,
+            "unfiled_count": unfiled_count,
+        }
+
+    def move_invoices(
+        self,
+        invoice_ids: List[int],
+        target_folder_id: Optional[int],
+    ) -> List[Invoice]:
+        """Move invoices into target_folder_id (or None for Unfiled)."""
+        from app.auth.permissions import DOCUMENT_MOVE_FOLDER
+        from app.services.folder_service import FolderService
+
+        if not (
+            self.auth_context.is_global_admin
+            or self.auth_context.role == UserRole.ADMIN
+            or DOCUMENT_MOVE_FOLDER in self.auth_context.permissions
+        ):
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Permission denied: You do not have permission to move invoices.",
+            )
+
+        unique_ids: List[int] = []
+        seen = set()
+        for iid in invoice_ids:
+            if iid not in seen:
+                seen.add(iid)
+                unique_ids.append(iid)
+        if not unique_ids:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="At least one invoice ID is required.")
+
+        target_folder: Optional[Folder] = None
+        if target_folder_id is not None:
+            raw_target = (
+                self.db.query(Folder)
+                .filter(
+                    Folder.id == target_folder_id,
+                    Folder.company_id == self.auth_context.company_id,
+                    Folder.deleted_at.is_(None),
+                )
+                .with_for_update()
+                .first()
+            )
+            target_folder = FolderService._assert_writable(self.auth_context, raw_target)
+            if target_folder.branch_id is not None:
+                FolderService._assert_branch_active(
+                    self.db, self.auth_context.company_id, target_folder.branch_id, "move invoices"
+                )
+
+        invoices = [self.get_invoice(iid) for iid in unique_ids]
+        copy_doc_ids: List[int] = []
+
+        for inv in invoices:
+            if inv.kind == "copy" and inv.document_id is not None:
+                copy_doc_ids.append(inv.document_id)
+                continue
+
+            FolderService._assert_branch_active(
+                self.db, self.auth_context.company_id, inv.branch_id, "move invoices"
+            )
+            if not self.auth_context.is_global_admin:
+                if inv.branch_id not in self.auth_context.assigned_branch_ids and inv.branch_id != self.auth_context.branch_id:
+                    raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Access denied to invoice branch.")
+                if inv.folder_id is not None:
+                    src_fld = self.db.query(Folder).filter(
+                        Folder.id == inv.folder_id,
+                        Folder.company_id == self.auth_context.company_id,
+                        Folder.deleted_at.is_(None),
+                    ).first()
+                    if src_fld is not None:
+                        FolderService._assert_writable(self.auth_context, src_fld)
+
+            if target_folder is not None and target_folder.branch_id is not None and target_folder.branch_id != inv.branch_id:
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail="Invoice belongs to a different branch than the destination folder.",
+                )
+            inv.folder_id = target_folder_id
+
+        if copy_doc_ids:
+            FolderService.move_documents(
+                self.db,
+                self.auth_context,
+                document_ids=copy_doc_ids,
+                target_folder_id=target_folder_id,
+            )
+
+        self.db.commit()
+        for inv in invoices:
+            self.db.refresh(inv)
+        return invoices
 
     def get_invoice(self, invoice_id: int) -> Invoice:
         """Fetch an invoice enforcing company and branch scoping and derived source doc inheritance."""

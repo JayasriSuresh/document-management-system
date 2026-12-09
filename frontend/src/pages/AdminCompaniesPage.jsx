@@ -6,15 +6,18 @@ import ConfirmModal from '../components/ConfirmModal';
 import MfaModal from '../components/MfaModal';
 import CompanyDossierView from '../components/CompanyDossierView';
 import MasterAdminAIManagementView from '../components/MasterAdminAIManagementView';
+import MasterAdminDocumentTypesView from '../components/MasterAdminDocumentTypesView';
+import MfaResetRequestsView from '../components/MfaResetRequestsView';
+import MasterAdminRbacView from '../components/MasterAdminRbacView';
 
 export default function AdminCompaniesPage() {
   const { user, logout } = useAuth();
   const navigate = useNavigate();
   const [searchParams, setSearchParams] = useSearchParams();
 
-  // Active view tab: 'dashboard' | 'companies' | 'onboarding' | 'audit' | 'ai' | 'settings' | 'security' | 'company_detail'
+  // Active view tab: 'dashboard' | 'companies' | 'onboarding' | 'audit' | 'ai' | 'mfa_resets' | 'rbac' | 'settings' | 'security' | 'company_detail'
   const tabFromUrl = searchParams.get('tab');
-  const validTabs = ['dashboard', 'companies', 'onboarding', 'audit', 'ai', 'settings', 'security', 'company_detail'];
+  const validTabs = ['dashboard', 'companies', 'onboarding', 'audit', 'ai', 'mfa_resets', 'rbac', 'settings', 'security', 'company_detail'];
   const [activeTab, setActiveTab] = useState(
     validTabs.includes(tabFromUrl) ? (tabFromUrl === 'security' ? 'settings' : tabFromUrl) : 'dashboard'
   );
@@ -85,6 +88,7 @@ export default function AdminCompaniesPage() {
   const [onboardings, setOnboardings] = useState([]);
   const [allOnboardings, setAllOnboardings] = useState([]);
   const [companies, setCompanies] = useState([]);
+  const [pendingMfaResetsCount, setPendingMfaResetsCount] = useState(0);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
 
@@ -428,6 +432,15 @@ export default function AdminCompaniesPage() {
     }
   };
 
+  const loadPendingMfaResetsCount = () => {
+    api.listMfaResetRequests('platform', 'PENDING')
+      .then((res) => {
+        const count = (res?.items || []).filter((item) => item.can_decide !== false).length;
+        setPendingMfaResetsCount(count);
+      })
+      .catch(() => {});
+  };
+
   const loadData = async () => {
     setLoading(true);
     setError('');
@@ -441,6 +454,7 @@ export default function AdminCompaniesPage() {
       setAllOnboardings(fullList);
       setOnboardings(statusFilter === 'all' ? fullList : (Array.isArray(filteredOnbData) ? filteredOnbData : []));
       setCompanies(Array.isArray(companiesData) ? companiesData : []);
+      loadPendingMfaResetsCount();
     } catch (err) {
       setError(err.message || 'Failed to load platform data.');
     } finally {
@@ -451,6 +465,21 @@ export default function AdminCompaniesPage() {
   useEffect(() => {
     loadData();
   }, [statusFilter]);
+
+  useEffect(() => {
+    const onFocus = () => loadPendingMfaResetsCount();
+    const onVisibility = () => {
+      if (document.visibilityState === 'visible') loadPendingMfaResetsCount();
+    };
+    window.addEventListener('focus', onFocus);
+    document.addEventListener('visibilitychange', onVisibility);
+    const intervalId = setInterval(loadPendingMfaResetsCount, 30000);
+    return () => {
+      window.removeEventListener('focus', onFocus);
+      document.removeEventListener('visibilitychange', onVisibility);
+      clearInterval(intervalId);
+    };
+  }, []);
 
   const handleLogout = () => {
     logout();
@@ -1026,6 +1055,76 @@ export default function AdminCompaniesPage() {
 
           <button
             type="button"
+            onClick={() => switchTab('mfa_resets')}
+            className={`nav-link ${activeTab === 'mfa_resets' ? 'active' : ''}`}
+            style={{
+              width: '100%',
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              textAlign: 'left',
+              border: activeTab === 'mfa_resets' ? '1px solid #fca5a5' : '1px solid transparent',
+              backgroundColor: activeTab === 'mfa_resets' ? '#fee2e2' : 'transparent',
+              color: activeTab === 'mfa_resets' ? '#b91c1c' : '#475569',
+              fontWeight: activeTab === 'mfa_resets' ? 600 : 500,
+              cursor: 'pointer',
+              marginBottom: '2px',
+            }}
+          >
+            <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
+              <span className="nav-icon">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" style={{ width: '18px', height: '18px' }}>
+                  <rect x="3" y="11" width="18" height="11" rx="2" ry="2" />
+                  <path d="M7 11V7a5 5 0 0 1 10 0v4" />
+                </svg>
+              </span>
+              MFA Reset Requests
+            </div>
+            {pendingMfaResetsCount > 0 && (
+              <span
+                style={{
+                  backgroundColor: activeTab === 'mfa_resets' ? '#dc2626' : '#e2e8f0',
+                  color: activeTab === 'mfa_resets' ? '#ffffff' : '#475569',
+                  padding: '1px 7px',
+                  borderRadius: '10px',
+                  fontSize: '11px',
+                  fontWeight: 700,
+                }}
+                title={`${pendingMfaResetsCount} pending MFA reset request${pendingMfaResetsCount === 1 ? '' : 's'}`}
+              >
+                {pendingMfaResetsCount}
+              </span>
+            )}
+          </button>
+
+          <button
+            type="button"
+            onClick={() => switchTab('rbac')}
+            className={`nav-link ${activeTab === 'rbac' ? 'active' : ''}`}
+            style={{
+              width: '100%',
+              display: 'flex',
+              alignItems: 'center',
+              gap: '10px',
+              textAlign: 'left',
+              border: activeTab === 'rbac' ? '1px solid #fca5a5' : '1px solid transparent',
+              backgroundColor: activeTab === 'rbac' ? '#fee2e2' : 'transparent',
+              color: activeTab === 'rbac' ? '#b91c1c' : '#475569',
+              fontWeight: activeTab === 'rbac' ? 600 : 500,
+              cursor: 'pointer',
+              marginBottom: '2px',
+            }}
+          >
+            <span className="nav-icon">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" style={{ width: '18px', height: '18px' }}>
+                <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z" />
+              </svg>
+            </span>
+            RBAC &amp; Policies
+          </button>
+
+          <button
+            type="button"
             onClick={() => switchTab('settings')}
             className={`nav-link ${activeTab === 'settings' ? 'active' : ''}`}
             style={{
@@ -1347,6 +1446,15 @@ export default function AdminCompaniesPage() {
             <div style={{ marginBottom: '16px' }}>
               <h2 style={{ fontSize: '20px', fontWeight: 700, margin: 0, color: '#0f172a', letterSpacing: '-0.01em' }}>
                 AI Infrastructure &amp; Model Governance
+              </h2>
+            </div>
+          )}
+
+          {/* Section Header: MFA Reset Requests */}
+          {activeTab === 'mfa_resets' && (
+            <div style={{ marginBottom: '16px' }}>
+              <h2 style={{ fontSize: '20px', fontWeight: 700, margin: 0, color: '#0f172a', letterSpacing: '-0.01em' }}>
+                MFA Reset Requests
               </h2>
             </div>
           )}
@@ -1956,6 +2064,17 @@ export default function AdminCompaniesPage() {
         ) : activeTab === 'ai' ? (
           /* ── AI INFRASTRUCTURE & MODEL GOVERNANCE TAB ─────────────────────── */
           <MasterAdminAIManagementView showToast={showToast} />
+        ) : activeTab === 'mfa_resets' ? (
+          /* ── MFA RESET REQUESTS TAB ───────────────────────────────────────── */
+          <MfaResetRequestsView
+            portalType="platform"
+            onToast={showToast}
+            onNavigateSecurity={() => switchTab('settings')}
+            onPendingCountChange={setPendingMfaResetsCount}
+          />
+        ) : activeTab === 'rbac' ? (
+          /* ── DYNAMIC RBAC & COMPANY ADMIN POLICIES TAB ───────────────────── */
+          <MasterAdminRbacView companies={companies} onToast={showToast} />
         ) : (
           /* ── SYSTEM SETTINGS & SECURITY TAB ────────────────────────────────── */
           <div style={{ display: 'flex', flexDirection: 'column', gap: '20px' }}>
@@ -2286,6 +2405,9 @@ export default function AdminCompaniesPage() {
                 )}
               </div>
             </div>
+
+            {/* Global Default Document Type Templates */}
+            <MasterAdminDocumentTypesView showToast={showToast} />
 
             {/* AI & Model Governance Hub Callout */}
             <div style={{

@@ -3,67 +3,87 @@ import { api, setAuthToken } from '../api';
 
 export const AuthContext = createContext(null);
 
+/**
+ * Pure helper for safely hydrating user profile via /api/auth/me.
+ * Guarantees fallbackUser is preserved and hydration never stalls or throws if /me fails.
+ */
+export async function fetchHydratedUser(fetchMe, fallbackUser = null) {
+  try {
+    const me = await fetchMe();
+    if (me) {
+      return { user: me, hydratedFromMe: true };
+    }
+  } catch {
+    // Graceful fallback: never block or crash app when /api/auth/me fails transiently
+  }
+  return { user: fallbackUser, hydratedFromMe: false };
+}
+
 export function AuthProvider({ children }) {
   const [user, setUser] = useState(null);
   const [portal, setPortal] = useState('app');
   const [mustChangePassword, setMustChangePassword] = useState(false);
   const [loading, setLoading] = useState(true);
+  const [authHydrated, setAuthHydrated] = useState(false);
 
   useEffect(() => {
     async function initAuth() {
-      const savedUser = localStorage.getItem('dms_user');
-      const savedPortal = localStorage.getItem('dms_portal') || 'app';
-      if (savedUser) {
-        try {
+      try {
+        const savedUser = localStorage.getItem('dms_user');
+        const savedPortal = localStorage.getItem('dms_portal') || 'app';
+        if (savedUser) {
           const parsed = JSON.parse(savedUser);
           setUser(parsed);
           setPortal(savedPortal);
-          // Verify session validity with backend
-          const me = await api.me();
-          setUser(me);
-          localStorage.setItem('dms_user', JSON.stringify(me));
-        } catch {
-          // If token expired, single-flight refresh inside api.js will attempt rotation
+          const { user: hydrated, hydratedFromMe } = await fetchHydratedUser(() => api.me(), parsed);
+          if (hydratedFromMe && hydrated) {
+            setUser(hydrated);
+            localStorage.setItem('dms_user', JSON.stringify(hydrated));
+          }
         }
+      } catch {
+        // Ignore storage parse or session fetch errors; finally releases loading state
+      } finally {
+        setAuthHydrated(true);
+        setLoading(false);
       }
-      setLoading(false);
     }
     initAuth();
   }, []);
 
+  const hydrateFromMe = async (fallbackUser) => {
+    const { user: hydrated, hydratedFromMe } = await fetchHydratedUser(() => api.me(), fallbackUser);
+    if (hydratedFromMe && hydrated) {
+      setUser(hydrated);
+      localStorage.setItem('dms_user', JSON.stringify(hydrated));
+    }
+    setAuthHydrated(true);
+    return hydrated;
+  };
+
   const login = async (email, password, requestedPortal = 'app') => {
     const data = await api.login(email, password, requestedPortal);
-    if (data.mfa_required || data.mfa_enrollment_required) {
+    if (data.mfa_required || data.mfa_enrollment_required || data.mfa_reset_required) {
       return data;
     }
+    setAuthHydrated(false);
     localStorage.setItem('dms_user', JSON.stringify(data.user));
     localStorage.setItem('dms_portal', data.portal || requestedPortal);
     setUser(data.user);
     setPortal(data.portal || requestedPortal);
     setMustChangePassword(Boolean(data.must_change_password));
-    // Refresh user profile asynchronously to ensure full permissions and assignments are synced
-    api.me().then((me) => {
-      if (me) {
-        setUser(me);
-        localStorage.setItem('dms_user', JSON.stringify(me));
-      }
-    }).catch(() => {});
+    await hydrateFromMe(data.user);
     return data;
   };
 
-  const completeMfaLogin = (data, requestedPortal = 'app') => {
+  const completeMfaLogin = async (data, requestedPortal = 'app') => {
+    setAuthHydrated(false);
     localStorage.setItem('dms_user', JSON.stringify(data.user));
     localStorage.setItem('dms_portal', data.portal || requestedPortal);
     setUser(data.user);
     setPortal(data.portal || requestedPortal);
     setMustChangePassword(Boolean(data.must_change_password));
-    // Refresh user profile asynchronously to ensure full permissions and assignments are synced
-    api.me().then((me) => {
-      if (me) {
-        setUser(me);
-        localStorage.setItem('dms_user', JSON.stringify(me));
-      }
-    }).catch(() => {});
+    await hydrateFromMe(data.user);
     return data;
   };
 
@@ -129,6 +149,7 @@ export function AuthProvider({ children }) {
         logout,
         logoutAll,
         loading,
+        authHydrated,
       }}
     >
       {children}

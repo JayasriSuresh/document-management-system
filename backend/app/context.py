@@ -63,6 +63,7 @@ class AuthContext:
     token_version: int = 1
     permissions: Set[str] = field(default_factory=set)
     assignments: tuple = field(default_factory=tuple)
+    rbac_mode: str = "legacy"
 
     @property
     def is_global_admin(self) -> bool:
@@ -117,9 +118,9 @@ def _build_master_admin_context(
     """Validate platform JWT and return MasterAdminContext."""
     payload = decode_token(token, audience=settings.JWT_AUDIENCE_PLATFORM)
 
-    # Reject restricted intermediate MFA tokens on standard platform routes
+    # Reject restricted intermediate MFA / reset tokens on standard platform routes
     token_type = payload.get("token_type")
-    if token_type in ("mfa_pending", "mfa_enrollment_required"):
+    if token_type in ("mfa_pending", "mfa_enrollment_required", "mfa_reset_session"):
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Authentication incomplete: Multi-factor authentication is required.",
@@ -143,6 +144,12 @@ def _build_master_admin_context(
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="Administrator account is inactive or locked",
+        )
+
+    if getattr(admin, "mfa_reset_required", False):
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="MFA reset in progress: email verification and MFA re-enrollment are required.",
         )
 
     claim_tv = payload.get("token_version")
@@ -173,7 +180,7 @@ def resolve_user_permissions_and_assignments(user: User, db: Session):
     """
     Resolves active roles, role assignments, and effective permissions for a user.
     """
-    from app.models import UserRoleAssignment
+    from app.models import UserBranchAssignment, UserRoleAssignment
     from app.auth.role_permissions import (
         get_effective_permissions,
         ROLE_GLOBAL_ADMIN,
@@ -184,7 +191,15 @@ def resolve_user_permissions_and_assignments(user: User, db: Session):
 
     db_assignments = (
         db.query(UserRoleAssignment)
-        .filter(UserRoleAssignment.user_id == user.id)
+        .filter(
+            UserRoleAssignment.user_id == user.id,
+            UserRoleAssignment.status == "active",
+        )
+        .all()
+    )
+    branch_memberships = (
+        db.query(UserBranchAssignment)
+        .filter(UserBranchAssignment.user_id == user.id)
         .all()
     )
 
@@ -199,6 +214,18 @@ def resolve_user_permissions_and_assignments(user: User, db: Session):
                 "scope_type": a.scope_type,
                 "scope_id": a.scope_id,
             })
+        if branch_memberships and ROLE_GLOBAL_ADMIN not in roles:
+            seen_branch_ids = {r["scope_id"] for r in assignment_records if r["scope_type"] == "branch"}
+            primary_role = db_assignments[0].role
+            for uba in branch_memberships:
+                if uba.branch_id not in seen_branch_ids:
+                    assignment_records.append({
+                        "id": None,
+                        "role": primary_role,
+                        "scope_type": "branch",
+                        "scope_id": uba.branch_id,
+                    })
+                    seen_branch_ids.add(uba.branch_id)
     else:
         # Fallback to legacy user.role if no explicit assignments yet
         if user.role:
@@ -264,9 +291,9 @@ def _build_auth_context(
     ]
     payload = decode_token(token, audience=target_aud)
 
-    # Reject restricted intermediate MFA tokens on standard data routes
+    # Reject restricted intermediate MFA / reset tokens on standard data routes
     token_type = payload.get("token_type")
-    if token_type in ("mfa_pending", "mfa_enrollment_required"):
+    if token_type in ("mfa_pending", "mfa_enrollment_required", "mfa_reset_session"):
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Authentication incomplete: Multi-factor authentication is required.",
@@ -299,6 +326,12 @@ def _build_auth_context(
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Session revoked: please log in again",
+        )
+
+    if getattr(user, "mfa_reset_required", False):
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="MFA reset in progress: email verification and MFA re-enrollment are required.",
         )
 
     # Validate company association
@@ -354,6 +387,7 @@ def _build_auth_context(
         token_version=user.token_version,
         permissions=perms,
         assignments=tuple(assignment_records),
+        rbac_mode=getattr(company, "rbac_mode", "legacy") or "legacy",
     )
 
     if not allow_suspended:

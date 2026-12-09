@@ -1,20 +1,22 @@
 """
 Test suite for Company Name, Display Name, and Company Logo upload/management.
-Validates:
+Validate:
 1. Company name and display name updates via PUT /api/company/profile
-2. Company logo upload (PNG, JPEG, WebP, SVG) via POST /api/company/logo
-3. 2MB file size enforcement and content-type rejection
-4. Serving logo image via GET /api/company/logo and GET /api/company/{company_id}/logo
-5. Removing company logo via DELETE /api/company/logo
-6. Dynamic propagation to UserOut in GET /api/auth/me
+2. Company logo upload (PNG, JPEG, WebP only; SVG & polyglots rejected) via POST /api/company/logo
+3. 2MB file size enforcement, magic-byte & Pillow validation, and derived extensions
+4. Serving logo image via GET /api/company/logo and GET /api/company/{company_id}/logo with safe headers
+5. Legacy SVG logo safe attachment handling
+6. Removing company logo via DELETE /api/company/logo
+7. Dynamic propagation to UserOut in GET /api/auth/me
 """
 import io
 import uuid
 import pytest
+from PIL import Image
 from sqlalchemy.orm import Session
 from starlette.testclient import TestClient
 
-from app.models import Company, Branch, User, UserRole, AccountStatus, CompanyStatus, UserRoleAssignment
+from app.models import Company, Branch, User, UserRole, AccountStatus, CompanyStatus, UserRoleAssignment, UserSession
 from app.auth import get_password_hash
 
 
@@ -120,11 +122,10 @@ def test_upload_and_retrieve_company_logo(client: TestClient, test_setup):
     headers = {"Authorization": f"Bearer {test_setup['token']}"}
     company_id = test_setup["company"].id
 
-    # 1x1 transparent PNG bytes
-    png_bytes = (
-        b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x00\x01\x00\x00\x00\x01\x08\x06\x00\x00\x00\x1f\x15c4"
-        b"\x00\x00\x00\nIDATx\x9cc\x00\x01\x00\x00\x05\x00\x01\r\n-\xb4\x00\x00\x00\x00IEND\xaeB`\x82"
-    )
+    # Real 1x1 transparent PNG bytes generated via Pillow
+    _buf = io.BytesIO()
+    Image.new("RGBA", (1, 1), (0, 0, 0, 0)).save(_buf, format="PNG")
+    png_bytes = _buf.getvalue()
 
     upload_resp = client.post(
         "/api/company/logo",
@@ -140,12 +141,16 @@ def test_upload_and_retrieve_company_logo(client: TestClient, test_setup):
     get_logo_resp = client.get("/api/company/logo", headers=headers)
     assert get_logo_resp.status_code == 200
     assert get_logo_resp.headers["content-type"] == "image/png"
-    assert get_logo_resp.content == png_bytes
+    assert get_logo_resp.headers.get("x-content-type-options") == "nosniff"
+    decoded = Image.open(io.BytesIO(get_logo_resp.content))
+    assert decoded.format == "PNG"
+    assert decoded.size == (1, 1)
 
     # Stream logo via public/company endpoint GET /api/company/{company_id}/logo
     get_id_logo_resp = client.get(f"/api/company/{company_id}/logo")
     assert get_id_logo_resp.status_code == 200
     assert get_id_logo_resp.headers["content-type"] == "image/png"
+    assert get_id_logo_resp.headers.get("x-content-type-options") == "nosniff"
 
     # Verify /api/auth/me has company_logo_url
     me_resp = client.get("/api/auth/me", headers=headers)

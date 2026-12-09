@@ -71,7 +71,10 @@ class DocumentAccessPolicy:
                 status_code=status.HTTP_404_NOT_FOUND,
                 detail="Document not found",
             )
-        if not allow_deleted and document.deleted_at is not None:
+        if not allow_deleted and (
+            document.deleted_at is not None
+            or getattr(document, "permanent_delete_status", None) in ("pending_delete", "deleting", "delete_failed", "purged")
+        ):
             raise HTTPException(
                 status_code=status.HTTP_404_NOT_FOUND,
                 detail="Document not found",
@@ -116,7 +119,7 @@ class DocumentAccessPolicy:
         # 4. Action-level permission check
         if not can(ctx, permission, document, allow_deleted=allow_deleted):
             # Known user in scope, but lacks the specific action permission (e.g. staff deleting)
-            if permission == DOCUMENT_DELETE and ctx.is_staff:
+            if permission == DOCUMENT_DELETE and ctx.role == UserRole.STAFF:
                 raise HTTPException(
                     status_code=status.HTTP_403_FORBIDDEN,
                     detail="Staff cannot delete documents",
@@ -191,6 +194,11 @@ class DocumentAccessPolicy:
                         status_code=status.HTTP_404_NOT_FOUND,
                         detail="Invoice not found",
                     )
+            if not can(ctx, permission, invoice):
+                raise HTTPException(
+                    status_code=status.HTTP_403_FORBIDDEN,
+                    detail="Permission denied: You do not have permission to perform this action",
+                )
         elif invoice.document is not None:
             # Supplier Copy with attached source document: inherits source document restrictions (inc. 30-day cutoff)
             DocumentAccessPolicy.verify_document_access(ctx, permission, invoice.document)

@@ -1,29 +1,18 @@
 import { useState, useRef, useEffect } from 'react';
-import { useNavigate } from 'react-router-dom';
+import { useNavigate, useSearchParams } from 'react-router-dom';
 import { api } from '../api';
+import { useAuth } from '../context/AuthContext';
 import StorageQuotaBar from '../components/StorageQuotaBar';
+import FolderPicker from '../components/FolderPicker';
+import { CreateFolderModal } from '../components/FolderManagementModals';
+import { INVOICE_TYPES } from '../constants/invoiceTypes';
+import { canManageFolders, isUploadableFolder } from '../utils/folderPermissions';
+
+export { INVOICE_TYPES };
 
 const ALLOWED_EXT = ['.jpg', '.jpeg', '.png', '.pdf'];
 const MAX_FILE_SIZE = 20 * 1024 * 1024; // 20 MB
 const MAX_BATCH_FILES = 10;
-
-export const INVOICE_TYPES = [
-  'Tax Invoice',
-  'Invoice',
-  'Bill of Supply',
-  'Cash Memo',
-  'Retail Invoice',
-  'Export Invoice',
-  'Proforma Invoice',
-  'Credit Note',
-  'Debit Note',
-  'Receipt Voucher',
-  'Payment Voucher',
-  'Refund Voucher',
-  'Revised Invoice',
-  'Delivery Challan',
-  'Other',
-];
 
 // SVG Icons
 const IconUploadCloud = () => (
@@ -72,8 +61,23 @@ function formatBytes(bytes) {
 
 export default function UploadPage() {
   const navigate = useNavigate();
+  const [searchParams] = useSearchParams();
+  const { user, hasPermission } = useAuth();
+  const initialFolderParam = searchParams.get('folder_id');
+  const parsedInitialFolderId = initialFolderParam && /^\d+$/.test(initialFolderParam) ? Number(initialFolderParam) : null;
+
   const [selectedFiles, setSelectedFiles] = useState([]);
-  const [invoiceType, setInvoiceType] = useState('');
+  const [companyDocTypes, setCompanyDocTypes] = useState([]);
+  const [loadingDocTypes, setLoadingDocTypes] = useState(true);
+  const [selectedDocTypeId, setSelectedDocTypeId] = useState('');
+  const [invoiceType, setInvoiceType] = useState('Tax Invoice');
+  const [selectedFolderId, setSelectedFolderId] = useState(parsedInitialFolderId);
+  const [selectedFolderObj, setSelectedFolderObj] = useState(null);
+  const [branches, setBranches] = useState([]);
+  const [showCreateFolderModal, setShowCreateFolderModal] = useState(false);
+  const [showSaveLocationModal, setShowSaveLocationModal] = useState(false);
+  const [folderPickerRefreshKey, setFolderPickerRefreshKey] = useState(0);
+  const [folderWarning, setFolderWarning] = useState('');
   const [validationError, setValidationError] = useState('');
   const [hasAttemptedUpload, setHasAttemptedUpload] = useState(false);
   const [uploading, setUploading] = useState(false);
@@ -85,13 +89,55 @@ export default function UploadPage() {
   const fileInputRef = useRef(null);
   const cameraInputRef = useRef(null);
 
+  const selectedDocType = companyDocTypes.find((t) => String(t.id) === String(selectedDocTypeId)) || null;
+
   const loadStorageQuota = () => {
     api.getCompanyStorage().then(setStorageSummary).catch(() => {});
   };
 
   useEffect(() => {
     loadStorageQuota();
-  }, []);
+    api.getCompanyDocumentTypes('upload')
+      .then((res) => {
+        setCompanyDocTypes(Array.isArray(res) ? res : []);
+      })
+      .catch(() => {
+        setCompanyDocTypes([]);
+      })
+      .finally(() => setLoadingDocTypes(false));
+
+    if (user?.role === 'GLOBAL_ADMIN' || user?.role === 'ADMIN') {
+      api.listCompanyBranches()
+        .then((data) => {
+          if (Array.isArray(data)) setBranches(data);
+          else if (data?.items) setBranches(data.items);
+        })
+        .catch(() => {});
+    }
+  }, [user]);
+
+  useEffect(() => {
+    if (!parsedInitialFolderId) return;
+    api.getFolderDetail(parsedInitialFolderId)
+      .then((detail) => {
+        if (detail && isUploadableFolder(user, detail)) {
+          setSelectedFolderObj(detail);
+          setSelectedFolderId(detail.id);
+          setFolderWarning('');
+        } else if (detail) {
+          setSelectedFolderId(null);
+          setSelectedFolderObj(null);
+          setFolderWarning(`Folder "${detail.name}" belongs to a different branch than your upload branch. Choose an authorized folder before saving.`);
+        }
+      })
+      .catch((err) => {
+        setSelectedFolderId(null);
+        setSelectedFolderObj(null);
+        if (err?.status === 404 || err?.status === 403) {
+          setFolderWarning('The selected folder is no longer available. Choose an authorized destination folder before uploading.');
+        }
+      });
+  }, [parsedInitialFolderId, user]);
 
   const selectedTotalBytes = selectedFiles.reduce((acc, f) => acc + (f.size || 0), 0);
   const isBlockedByQuota = Boolean(
@@ -139,7 +185,8 @@ export default function UploadPage() {
     if (updated.length === 0) {
       setDuplicateWarning(null);
       setShowDuplicateModal(false);
-      setInvoiceType('');
+      setSelectedDocTypeId('');
+      setInvoiceType('Tax Invoice');
       setValidationError('');
       setHasAttemptedUpload(false);
     }
@@ -152,7 +199,8 @@ export default function UploadPage() {
     setShowDuplicateModal(false);
     setBatchResults(null);
     setUploading(false);
-    setInvoiceType('');
+    setSelectedDocTypeId('');
+    setInvoiceType('Tax Invoice');
     setValidationError('');
     setHasAttemptedUpload(false);
     if (fileInputRef.current) fileInputRef.current.value = '';
@@ -170,19 +218,38 @@ export default function UploadPage() {
     if (cameraInputRef.current) cameraInputRef.current.value = '';
   };
 
-  const handleUpload = async (allowDuplicate = false) => {
+  const handleUpload = async (allowDuplicate = false, overrideFolderId = null) => {
     const shouldAllowDuplicate = allowDuplicate === true;
     if (selectedFiles.length === 0) return;
 
-    // Enforce compulsory invoice type selection
-    const effectiveInvoiceType = (invoiceType || '').trim();
-    if (!effectiveInvoiceType) {
+    // Enforce explicit company document type selection
+    if (!selectedDocType) {
       setHasAttemptedUpload(true);
-      setValidationError('Invoice type is compulsory. Please select an invoice type before uploading.');
+      setValidationError('Document type is required. Please choose a document classification before uploading.');
       return;
     }
+
+    const effectiveInvoiceType = selectedDocType.supports_invoice_subtype
+      ? ((invoiceType || '').trim() || 'Tax Invoice')
+      : null;
+
+    if (selectedDocType.supports_invoice_subtype && !(invoiceType || '').trim()) {
+      setHasAttemptedUpload(true);
+      setValidationError('Invoice subtype is compulsory for invoice document types.');
+      return;
+    }
+
+    const targetFolderId = overrideFolderId ?? selectedFolderId;
+    if (!targetFolderId) {
+      setHasAttemptedUpload(true);
+      setValidationError('Save location (folder) is required. No file can be saved without choosing a folder.');
+      setShowSaveLocationModal(true);
+      return;
+    }
+
     setValidationError('');
     setHasAttemptedUpload(false);
+    setShowSaveLocationModal(false);
 
     setUploading(true);
     setGlobalError('');
@@ -195,7 +262,13 @@ export default function UploadPage() {
     try {
       if (selectedFiles.length === 1) {
         // Single file upload mode
-        const doc = await api.uploadDocument(selectedFiles[0], shouldAllowDuplicate, effectiveInvoiceType);
+        const doc = await api.uploadDocument(
+          selectedFiles[0],
+          shouldAllowDuplicate,
+          effectiveInvoiceType,
+          selectedDocType.id,
+          targetFolderId
+        );
         setBatchResults({
           total: 1,
           successful: 1,
@@ -209,7 +282,13 @@ export default function UploadPage() {
         setDuplicateWarning(null);
       } else {
         // Multi-file batch upload mode
-        const res = await api.uploadDocuments(selectedFiles, shouldAllowDuplicate, effectiveInvoiceType);
+        const res = await api.uploadDocuments(
+          selectedFiles,
+          shouldAllowDuplicate,
+          effectiveInvoiceType,
+          selectedDocType.id,
+          targetFolderId
+        );
         setBatchResults(res);
         setDuplicateWarning(null);
       }
@@ -316,12 +395,26 @@ export default function UploadPage() {
 
                 <div>
                   {item.status === 'success' ? (
-                    <button
-                      className="btn btn-secondary btn-sm"
-                      onClick={() => navigate(`/documents/${item.document.id}`)}
-                    >
-                      View Document #{item.document.id}
-                    </button>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                      <span
+                        style={{
+                          fontSize: 11,
+                          padding: '2px 7px',
+                          borderRadius: 4,
+                          background: item.document?.folder_id ? '#f0fdf4' : '#f1f5f9',
+                          color: item.document?.folder_id ? '#166534' : '#475569',
+                          border: item.document?.folder_id ? '1px solid #bbf7d0' : '1px solid #cbd5e1',
+                        }}
+                      >
+                        {item.document?.folder_name ? `📁 ${item.document.folder_name}` : '🗂️ Unfiled'}
+                      </span>
+                      <button
+                        className="btn btn-secondary btn-sm"
+                        onClick={() => navigate(`/documents/${item.document.id}`)}
+                      >
+                        View Document #{item.document.id}
+                      </button>
+                    </div>
                   ) : (
                     <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
                       <span style={{ color: '#ef4444', fontSize: 13 }}>
@@ -354,8 +447,11 @@ export default function UploadPage() {
           </div>
 
           <div style={{ marginTop: 24, display: 'flex', gap: 12 }}>
-            <button className="btn btn-primary" onClick={() => navigate('/')}>
-              Go to Document List
+            <button
+              className="btn btn-primary"
+              onClick={() => navigate(selectedFolderId ? `/documents?folder_id=${selectedFolderId}` : '/documents')}
+            >
+              {selectedFolderId ? 'Open Destination Folder' : 'Go to Document List'}
             </button>
             <button className="btn btn-secondary" onClick={resetAll}>
               Upload More Files
@@ -402,6 +498,40 @@ export default function UploadPage() {
               />
             </div>
           </div>
+
+          {/* Pre-selected Destination Folder badge only when navigated from an existing folder */}
+          {(parsedInitialFolderId || selectedFolderId) && selectedFiles.length === 0 && (
+            <div
+              style={{
+                marginTop: 14,
+                background: '#f8fafc',
+                borderRadius: 8,
+                padding: '10px 14px',
+                border: '1px solid #cbd5e1',
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                gap: 12,
+                flexWrap: 'wrap',
+              }}
+            >
+              <div style={{ fontSize: 12.5, color: '#334155' }}>
+                Destination Folder:{' '}
+                <strong>
+                  {selectedFolderObj
+                    ? `📁 ${selectedFolderObj.name} (${selectedFolderObj.branch_id === null ? 'Company-Wide' : selectedFolderObj.branch_name || `Branch #${selectedFolderObj.branch_id}`})`
+                    : `📁 Folder #${selectedFolderId}`}
+                </strong>
+              </div>
+              <span style={{ fontSize: 11.5, color: '#64748b' }}>You can confirm or change folder after picking files</span>
+            </div>
+          )}
+
+          {folderWarning && (
+            <div style={{ marginTop: 12, fontSize: 12, color: '#92400e', background: '#fffbeb', border: '1px solid #fde68a', padding: '8px 12px', borderRadius: 6 }}>
+              {folderWarning}
+            </div>
+          )}
 
           {/* Selected files queue */}
           {selectedFiles.length > 0 && (
@@ -450,67 +580,200 @@ export default function UploadPage() {
                 })}
               </div>
 
-              {/* Compulsory Invoice Type Selection */}
+              {/* Mandatory Save Location (Destination Folder) — No file can be saved without a folder */}
               <div
                 style={{
                   marginTop: 14,
                   padding: '12px 16px',
-                  background: (!invoiceType && hasAttemptedUpload) ? '#fff1f2' : '#f8fafc',
+                  background: (!selectedFolderId && hasAttemptedUpload) ? '#fff1f2' : '#f8fafc',
                   borderRadius: 6,
-                  border: (!invoiceType && hasAttemptedUpload) ? '1.5px solid #fda4af' : '1px solid #e2e8f0',
-                  display: 'flex',
-                  alignItems: 'center',
-                  justifyContent: 'space-between',
-                  gap: 16,
-                  flexWrap: 'wrap',
+                  border: (!selectedFolderId && hasAttemptedUpload) ? '1.5px solid #fda4af' : '1px solid #e2e8f0',
                 }}
               >
-                <div>
-                  <label
-                    htmlFor="invoice-type-compulsory"
-                    style={{
-                      display: 'block',
-                      fontSize: 13,
-                      fontWeight: 700,
-                      color: (!invoiceType && hasAttemptedUpload) ? '#be123c' : '#1e293b',
-                      marginBottom: 2,
-                    }}
-                  >
-                    Invoice Type <span style={{ color: '#ef233c', fontWeight: 800 }}>* (Compulsory)</span>
-                  </label>
-                  <span style={{ fontSize: 12, color: (!invoiceType && hasAttemptedUpload) ? '#e11d48' : '#64748b' }}>
-                    Select the legal document or invoice type before uploading
-                  </span>
+                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12, flexWrap: 'wrap', marginBottom: 8 }}>
+                  <div>
+                    <div
+                      style={{
+                        fontSize: 13,
+                        fontWeight: 700,
+                        color: (!selectedFolderId && hasAttemptedUpload) ? '#be123c' : '#1e293b',
+                      }}
+                    >
+                      Save Location (Destination Folder) <span style={{ color: '#ef233c', fontWeight: 800 }}>* (Required)</span>
+                    </div>
+                    <div style={{ fontSize: 12, color: (!selectedFolderId && hasAttemptedUpload) ? '#e11d48' : '#475569', marginTop: 2 }}>
+                      {selectedFolderObj ? (
+                        <>
+                          Saving to:{' '}
+                          <strong>
+                            📁 {selectedFolderObj.name} ({selectedFolderObj.branch_id === null ? 'Company-Wide' : selectedFolderObj.branch_name || `Branch #${selectedFolderObj.branch_id}`})
+                          </strong>
+                        </>
+                      ) : selectedFolderId ? (
+                        <>Saving to: <strong>📁 Folder #{selectedFolderId}</strong></>
+                      ) : (
+                        'Select the folder where these files will be saved (no file can be saved without a folder)'
+                      )}
+                    </div>
+                  </div>
+                  {canManageFolders(user, hasPermission) && (
+                    <button
+                      type="button"
+                      className="btn btn-secondary btn-sm"
+                      onClick={() => setShowCreateFolderModal(true)}
+                      disabled={uploading}
+                      style={{ fontSize: 12, padding: '4px 10px' }}
+                    >
+                      + New Folder
+                    </button>
+                  )}
                 </div>
-                <div style={{ minWidth: 240, flex: '0 1 300px' }}>
-                  <select
-                    id="invoice-type-compulsory"
-                    value={invoiceType}
-                    onChange={(e) => {
-                      setInvoiceType(e.target.value);
-                      if (e.target.value) setValidationError('');
-                    }}
-                    style={{
-                      width: '100%',
-                      padding: '8px 12px',
-                      fontSize: 13,
-                      fontWeight: 600,
-                      color: invoiceType ? '#0f172a' : '#64748b',
-                      background: '#ffffff',
-                      border: (!invoiceType && hasAttemptedUpload) ? '2px solid #ef233c' : '1.5px solid #cbd5e1',
-                      borderRadius: 6,
-                      outline: 'none',
-                      cursor: 'pointer',
-                    }}
-                  >
-                    <option value="">-- Choose Invoice Type (Required) * --</option>
-                    {INVOICE_TYPES.map((type) => (
-                      <option key={type} value={type}>
-                        {type}
-                      </option>
-                    ))}
-                  </select>
+
+                <FolderPicker
+                  value={selectedFolderId}
+                  refreshKey={folderPickerRefreshKey}
+                  onChange={(folder) => {
+                    if (folder) {
+                      setSelectedFolderId(folder.id);
+                      setSelectedFolderObj(folder);
+                      setFolderWarning('');
+                      setValidationError('');
+                    }
+                  }}
+                  allowNullOption={false}
+                  evaluateFolder={(folder) =>
+                    isUploadableFolder(user, folder)
+                      ? { allowed: true }
+                      : { allowed: false, reason: 'Folder belongs to a different branch than your upload branch.' }
+                  }
+                  disabled={uploading}
+                  emptyMessage="No uploadable folders available yet — create a folder first."
+                  maxHeight={190}
+                  ariaLabel="Upload save location folder picker"
+                />
+              </div>
+
+              {/* Compulsory Company Document Type + Conditional GST Invoice Subtype */}
+              <div
+                style={{
+                  marginTop: 14,
+                  padding: '12px 16px',
+                  background: (!selectedDocTypeId && hasAttemptedUpload) ? '#fff1f2' : '#f8fafc',
+                  borderRadius: 6,
+                  border: (!selectedDocTypeId && hasAttemptedUpload) ? '1.5px solid #fda4af' : '1px solid #e2e8f0',
+                  display: 'flex',
+                  flexDirection: 'column',
+                  gap: 12,
+                }}
+              >
+                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 16, flexWrap: 'wrap' }}>
+                  <div>
+                    <label
+                      htmlFor="document-type-compulsory"
+                      style={{
+                        display: 'block',
+                        fontSize: 13,
+                        fontWeight: 700,
+                        color: (!selectedDocTypeId && hasAttemptedUpload) ? '#be123c' : '#1e293b',
+                        marginBottom: 2,
+                      }}
+                    >
+                      Document Type <span style={{ color: '#ef233c', fontWeight: 800 }}>* (Required)</span>
+                    </label>
+                    <span style={{ fontSize: 12, color: (!selectedDocTypeId && hasAttemptedUpload) ? '#e11d48' : '#64748b' }}>
+                      {selectedDocType?.description || 'Choose your company document classification before uploading'}
+                    </span>
+                  </div>
+                  <div style={{ minWidth: 240, flex: '0 1 300px' }}>
+                    <select
+                      id="document-type-compulsory"
+                      value={selectedDocTypeId}
+                      disabled={loadingDocTypes}
+                      onChange={(e) => {
+                        const val = e.target.value;
+                        setSelectedDocTypeId(val);
+                        const found = companyDocTypes.find((t) => String(t.id) === String(val));
+                        if (found?.supports_invoice_subtype) {
+                          setInvoiceType((prev) => prev || 'Tax Invoice');
+                        } else {
+                          setInvoiceType('');
+                        }
+                        if (val) setValidationError('');
+                      }}
+                      style={{
+                        width: '100%',
+                        padding: '8px 12px',
+                        fontSize: 13,
+                        fontWeight: 600,
+                        color: selectedDocTypeId ? '#0f172a' : '#64748b',
+                        background: '#ffffff',
+                        border: (!selectedDocTypeId && hasAttemptedUpload) ? '2px solid #ef233c' : '1.5px solid #cbd5e1',
+                        borderRadius: 6,
+                        outline: 'none',
+                        cursor: 'pointer',
+                      }}
+                    >
+                      <option value="">{loadingDocTypes ? 'Loading document types...' : '-- Choose Document Type (Required) * --'}</option>
+                      {companyDocTypes.map((type) => (
+                        <option key={type.id} value={type.id}>
+                          {type.name}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
                 </div>
+
+                {selectedDocType?.supports_invoice_subtype && (
+                  <div style={{
+                    paddingTop: 10,
+                    borderTop: '1px solid #e2e8f0',
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'space-between',
+                    gap: 16,
+                    flexWrap: 'wrap',
+                  }}>
+                    <div>
+                      <label
+                        htmlFor="invoice-type-compulsory"
+                        style={{ display: 'block', fontSize: 12.5, fontWeight: 700, color: '#1e293b', marginBottom: 2 }}
+                      >
+                        GST / Invoice Subtype <span style={{ color: '#ef233c', fontWeight: 800 }}>*</span>
+                      </label>
+                      <span style={{ fontSize: 11.5, color: '#64748b' }}>
+                        Specify the GST / tax invoice category for this upload
+                      </span>
+                    </div>
+                    <div style={{ minWidth: 240, flex: '0 1 300px' }}>
+                      <select
+                        id="invoice-type-compulsory"
+                        value={invoiceType}
+                        onChange={(e) => {
+                          setInvoiceType(e.target.value);
+                          if (e.target.value) setValidationError('');
+                        }}
+                        style={{
+                          width: '100%',
+                          padding: '8px 12px',
+                          fontSize: 13,
+                          fontWeight: 600,
+                          color: invoiceType ? '#0f172a' : '#64748b',
+                          background: '#ffffff',
+                          border: '1.5px solid #cbd5e1',
+                          borderRadius: 6,
+                          outline: 'none',
+                          cursor: 'pointer',
+                        }}
+                      >
+                        {INVOICE_TYPES.map((type) => (
+                          <option key={type} value={type}>
+                            {type}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                  </div>
+                )}
               </div>
 
               {validationError && (
@@ -562,6 +825,116 @@ export default function UploadPage() {
           )}
         </>
       )}
+
+      {/* "Save to Folder" Prompt Modal if user hits Upload without choosing a folder */}
+      {showSaveLocationModal && (
+        <div
+          className="modal-overlay"
+          style={{
+            position: 'fixed',
+            inset: 0,
+            backgroundColor: 'rgba(15, 23, 42, 0.55)',
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+            zIndex: 9998,
+            padding: 20,
+          }}
+          onClick={() => setShowSaveLocationModal(false)}
+        >
+          <div
+            style={{
+              background: '#ffffff',
+              borderRadius: 10,
+              maxWidth: 480,
+              width: '100%',
+              padding: 20,
+              boxShadow: '0 20px 25px -5px rgba(0,0,0,0.15)',
+              border: '1px solid #e2e8f0',
+            }}
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 10 }}>
+              <h3 style={{ margin: 0, fontSize: 16, fontWeight: 700, color: '#0f172a' }}>
+                Choose Folder to Save File{selectedFiles.length === 1 ? '' : 's'}
+              </h3>
+              {canManageFolders(user, hasPermission) && (
+                <button
+                  type="button"
+                  className="btn btn-secondary btn-sm"
+                  onClick={() => setShowCreateFolderModal(true)}
+                  style={{ fontSize: 11.5, padding: '3px 9px' }}
+                >
+                  + New Folder
+                </button>
+              )}
+            </div>
+            <p style={{ margin: '0 0 12px 0', fontSize: 12.5, color: '#64748b' }}>
+              Select a destination folder — no file can be saved without a folder.
+            </p>
+
+            <FolderPicker
+              value={selectedFolderId}
+              refreshKey={folderPickerRefreshKey}
+              onChange={(folder) => {
+                if (folder) {
+                  setSelectedFolderId(folder.id);
+                  setSelectedFolderObj(folder);
+                  setValidationError('');
+                }
+              }}
+              allowNullOption={false}
+              evaluateFolder={(folder) =>
+                isUploadableFolder(user, folder)
+                  ? { allowed: true }
+                  : { allowed: false, reason: 'Folder belongs to a different branch than your upload branch.' }
+              }
+              emptyMessage="No uploadable folders available yet — create a folder first."
+              maxHeight={220}
+              ariaLabel="Save location folder modal picker"
+            />
+
+            <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 10, marginTop: 16 }}>
+              <button
+                type="button"
+                className="btn btn-secondary"
+                onClick={() => setShowSaveLocationModal(false)}
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                className="btn btn-primary"
+                disabled={!selectedFolderId || uploading}
+                onClick={() => handleUpload(false, selectedFolderId)}
+              >
+                Save to Folder &amp; Upload
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Inline Create Folder Modal inside Upload flow */}
+      <CreateFolderModal
+        isOpen={showCreateFolderModal}
+        user={user}
+        parentFolder={null}
+        branches={branches}
+        onClose={() => setShowCreateFolderModal(false)}
+        onSuccess={(created) => {
+          setShowCreateFolderModal(false);
+          setFolderPickerRefreshKey((k) => k + 1);
+          if (created && isUploadableFolder(user, created)) {
+            setSelectedFolderId(created.id);
+            setSelectedFolderObj(created);
+            setValidationError('');
+            setFolderWarning('');
+          } else if (created) {
+            setFolderWarning(`Created folder "${created.name}", but it belongs to a different branch than your upload branch.`);
+          }
+        }}
+      />
 
       {/* Duplicate Confirmation Pop-up Modal */}
       {showDuplicateModal && duplicateWarning && (

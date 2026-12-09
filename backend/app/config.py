@@ -74,6 +74,20 @@ class Settings(BaseSettings):
     MFA_MAX_FAILED_ATTEMPTS: int = 5
     MFA_LOCKOUT_MINUTES: int = 15
 
+    # ── MFA Reset Request & Recovery Workflow ────────────────────────────────
+    MFA_RESET_PENDING_EXPIRY_HOURS: int = 72
+    MFA_RESET_ESCALATION_HOURS: int = 24
+    MFA_RESET_ENROLLMENT_WINDOW_HOURS: int = 24
+    MFA_RESET_DENIAL_COOLDOWN_HOURS: int = 24
+    MFA_RESET_VERIFICATION_LINK_EXPIRE_HOURS: int = 24
+    MFA_RESET_RESEND_COOLDOWN_SECONDS: int = 120
+    MFA_RESET_MAX_RESENDS_PER_WINDOW: int = 5
+    MFA_RESET_REASON_MIN_LENGTH: int = 10
+    MFA_RESET_REASON_MAX_LENGTH: int = 1000
+    NOTIFICATION_OUTBOX_MAX_ATTEMPTS: int = 5
+    NOTIFICATION_OUTBOX_BASE_RETRY_SECONDS: int = 60
+    BREAK_GLASS_CREDENTIALS_PATH: str = "./.break_glass_mfa.json"
+
     # ── Invitations & Password Reset ─────────────────────────────────────────
     INVITATION_EXPIRE_HOURS: int = 48
     PASSWORD_RESET_EXPIRE_MINUTES: int = 60
@@ -219,6 +233,12 @@ def validate_production_config(cfg: "Settings") -> None:
     # 4. Warn about SQLite in production (unlikely but guard anyway)
     if cfg.is_production and cfg.DATABASE_URL.startswith("sqlite"):
         errors.append("SQLite is not supported in production. Use PostgreSQL.")
+
+    # 5. Enforce HTTPS verification links in production
+    if cfg.is_production and not (cfg.FRONTEND_URL or "").strip().lower().startswith("https://"):
+        errors.append(
+            "FRONTEND_URL must use https:// in production so verification links are always transmitted securely."
+        )
 
     # ── Report ────────────────────────────────────────────────────────────────
     import logging

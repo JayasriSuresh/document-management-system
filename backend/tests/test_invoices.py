@@ -60,3 +60,81 @@ def test_invoices_stats_endpoint(client, auth_headers):
     assert "sales_count" in data
     assert "total_billed_value" in data
     assert isinstance(data["total_count"], int)
+
+
+def test_invoice_folder_summary_filtering_and_move(client, auth_headers, db):
+    from app.models import GstRegistration, Customer, User, Folder
+
+    headers = auth_headers("jayasri@example.com")
+    jayasri = db.query(User).filter(User.email == "jayasri@example.com").first()
+    assert jayasri is not None
+
+    # Clean up any stale test folder from interrupted runs
+    stale = db.query(Folder).filter(
+        Folder.company_id == jayasri.company_id,
+        Folder.name == "Inv Folder Test 2026",
+        Folder.deleted_at.is_(None),
+    ).all()
+    for s in stale:
+        db.delete(s)
+    if stale:
+        db.commit()
+
+    # Pick company's active GST registration & customer
+    gst = db.query(GstRegistration).filter(GstRegistration.company_id == jayasri.company_id, GstRegistration.is_active == True).first()
+    cust = db.query(Customer).filter(Customer.company_id == jayasri.company_id, Customer.is_active == True).first()
+    if not gst or not cust:
+        pytest.skip("Company GST registration or customer not seeded in test DB")
+
+    # Create a company-wide folder
+    fld_resp = client.post("/api/folders", json={"name": "Inv Folder Test 2026"}, headers=headers)
+    assert fld_resp.status_code == 201
+    folder = fld_resp.json()
+    fid = folder["id"]
+
+    # Create a draft Sales Invoice inside that folder
+    draft_payload = {
+        "branch_id": jayasri.branch_id,
+        "folder_id": fid,
+        "gst_registration_id": gst.id,
+        "customer_id": cust.id,
+        "place_of_supply": "33",
+        "items": [
+            {"item_order": 1, "description": "Consulting Service", "quantity": 1, "unit": "nos", "unit_price": 1000, "gst_rate": 18, "gst_classification": "TAXABLE"}
+        ],
+    }
+    created_resp = client.post("/api/sales-invoices", json=draft_payload, headers=headers)
+    assert created_resp.status_code in (200, 201), created_resp.text
+    created = created_resp.json()
+    assert created["folder_id"] == fid
+    assert created["folder_name"] == "Inv Folder Test 2026"
+    inv_id = created["id"]
+
+    try:
+        # Folder summary counts it under fid
+        sum_resp = client.get("/api/invoices/folder-summary", headers=headers)
+        assert sum_resp.status_code == 200
+        counts = sum_resp.json()["counts_by_folder"]
+        assert counts.get(str(fid), counts.get(fid, 0)) >= 1
+
+        # Filter by folder_id returns the created draft
+        list_resp = client.get(f"/api/invoices?folder_id={fid}", headers=headers)
+        assert list_resp.status_code == 200
+        assert any(i["id"] == inv_id and i["folder_id"] == fid for i in list_resp.json())
+
+        # Deleting non-empty folder containing an invoice is blocked with 409
+        del_blocked = client.delete(f"/api/folders/{fid}", headers=headers)
+        assert del_blocked.status_code == 409
+
+        # Move invoice to Unfiled (target_folder_id=None)
+        move_resp = client.post("/api/invoices/move", json={"invoice_ids": [inv_id], "target_folder_id": None}, headers=headers)
+        assert move_resp.status_code == 200
+        assert move_resp.json()[0]["folder_id"] is None
+
+        # Verify unfiled=true filter returns it
+        uf_resp = client.get("/api/invoices?unfiled=true", headers=headers)
+        assert uf_resp.status_code == 200
+        assert any(i["id"] == inv_id and i["folder_id"] is None for i in uf_resp.json())
+    finally:
+        client.delete(f"/api/sales-invoices/{inv_id}", headers=headers)
+        client.delete(f"/api/folders/{fid}", headers=headers)

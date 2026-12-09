@@ -4,10 +4,13 @@ import { useNavigate, useSearchParams, Link } from 'react-router-dom';
 import { api } from '../api';
 import ConfirmModal from '../components/ConfirmModal';
 import MfaModal from '../components/MfaModal';
+import MfaResetRequestsView from '../components/MfaResetRequestsView';
 import CompanyAIProvidersView from '../components/CompanyAIProvidersView';
 import TemplateManagementView from '../components/TemplateManagementView';
+import CompanyDocumentTypesView from '../components/CompanyDocumentTypesView';
 import CompanyAIUsageReportView from '../components/CompanyAIUsageReportView';
 import CompanyJobsView from '../components/CompanyJobsView';
+import CompanyRbacView from '../components/CompanyRbacView';
 import DocumentsPage from './DocumentsPage';
 import { formatStorageBytes } from '../components/StorageQuotaBar';
 
@@ -36,8 +39,8 @@ export default function CompanyAdminPortalPage({ defaultTab = 'dashboard' }) {
   const navigate = useNavigate();
   const [searchParams, setSearchParams] = useSearchParams();
 
-  // Active view tab: 'dashboard' | 'profile' | 'branches' | 'users' | 'documents' | 'templates' | 'ai' | 'ai-usage' | 'jobs' | 'security' | 'audit'
-  const validTabs = ['dashboard', 'profile', 'branches', 'users', 'documents', 'templates', 'ai', 'ai-usage', 'jobs', 'security', 'audit'];
+  // Active view tab: 'dashboard' | 'profile' | 'branches' | 'users' | 'roles' | 'role-assignments' | 'role-requests' | 'documents' | 'templates' | 'document-types' | 'ai' | 'ai-usage' | 'jobs' | 'security' | 'audit'
+  const validTabs = ['dashboard', 'profile', 'branches', 'users', 'roles', 'role-assignments', 'role-requests', 'documents', 'templates', 'document-types', 'ai', 'ai-usage', 'jobs', 'security', 'audit'];
   const tabFromUrl = searchParams.get('tab');
   const [activeTab, setActiveTab] = useState(
     validTabs.includes(tabFromUrl) ? tabFromUrl : (validTabs.includes(defaultTab) ? defaultTab : 'dashboard')
@@ -61,8 +64,12 @@ export default function CompanyAdminPortalPage({ defaultTab = 'dashboard' }) {
     profile: '/company/profile',
     branches: '/company/branches',
     users: '/company/users',
+    roles: '/company/roles',
+    'role-assignments': '/company/role-assignments',
+    'role-requests': '/company/role-requests',
     documents: '/company/documents',
     templates: '/company/templates',
+    'document-types': '/company/document-types',
     ai: '/company/ai',
     'ai-usage': '/company/ai-usage',
     jobs: '/company/jobs',
@@ -183,6 +190,12 @@ export default function CompanyAdminPortalPage({ defaultTab = 'dashboard' }) {
             />
           )}
 
+          {activeTab === 'document-types' && (
+            <CompanyDocumentTypesView
+              showToast={showToast}
+            />
+          )}
+
           {activeTab === 'ai' && (
             <CompanyAIProvidersView
               branchesList={branchesList}
@@ -214,6 +227,20 @@ export default function CompanyAdminPortalPage({ defaultTab = 'dashboard' }) {
             <CompanyAuditLogsView
               branchesList={branchesList}
               showToast={showToast}
+            />
+          )}
+
+          {(activeTab === 'roles' || activeTab === 'role-assignments' || activeTab === 'role-requests') && (
+            <CompanyRbacView
+              section={
+                activeTab === 'role-assignments'
+                  ? 'assignments'
+                  : activeTab === 'role-requests'
+                  ? 'requests'
+                  : 'roles'
+              }
+              branchesList={branchesList}
+              onToast={showToast}
             />
           )}
 
@@ -271,6 +298,41 @@ function CompanyDashboardView({ switchTab, showToast, branchesList = [] }) {
   const [customTo, setCustomTo] = useState('');
   const [selectedBranch, setSelectedBranch] = useState('');
   const [exportingReport, setExportingReport] = useState(null);
+  const [exportMenuOpen, setExportMenuOpen] = useState(false);
+  const [filtersPinned, setFiltersPinned] = useState(false);
+  const [filtersHovered, setFiltersHovered] = useState(false);
+
+  const exportMenuRef = useRef(null);
+  const filterContainerRef = useRef(null);
+  const filterHoverTimeoutRef = useRef(null);
+
+  const filtersVisible = filtersPinned || filtersHovered;
+
+  useEffect(() => {
+    const handleClickOutside = (e) => {
+      if (exportMenuRef.current && !exportMenuRef.current.contains(e.target)) {
+        setExportMenuOpen(false);
+      }
+      if (filterContainerRef.current && !filterContainerRef.current.contains(e.target)) {
+        setFiltersPinned(false);
+        setFiltersHovered(false);
+      }
+    };
+    const handleKeyDown = (e) => {
+      if (e.key === 'Escape') {
+        setExportMenuOpen(false);
+        setFiltersPinned(false);
+        setFiltersHovered(false);
+      }
+    };
+    document.addEventListener('mousedown', handleClickOutside);
+    document.addEventListener('keydown', handleKeyDown);
+    return () => {
+      document.removeEventListener('mousedown', handleClickOutside);
+      document.removeEventListener('keydown', handleKeyDown);
+      if (filterHoverTimeoutRef.current) clearTimeout(filterHoverTimeoutRef.current);
+    };
+  }, []);
 
   const calculateDateRange = useCallback(() => {
     const now = new Date();
@@ -374,18 +436,25 @@ function CompanyDashboardView({ switchTab, showToast, branchesList = [] }) {
   const pctUploaded = docTotal > 0 ? Math.round(((docStatus.uploaded || 0) / docTotal) * 100) : 0;
   const pctFailed = docTotal > 0 ? Math.round(((docStatus.failed || 0) / docTotal) * 100) : 0;
 
+  const datePresetLabels = {
+    last7: 'Last 7 Days',
+    last30: 'Last 30 Days',
+    month: 'This Month',
+    all: 'All Time',
+    custom: customFrom || customTo ? `${customFrom || '…'} → ${customTo || '…'}` : 'Custom Range',
+  };
+  const selectedBranchObj = branchesList.find((b) => String(b.id) === String(selectedBranch));
+  const activeFilterSummary = `${datePresetLabels[datePreset] || 'Last 30 Days'}${
+    selectedBranchObj ? ` · ${selectedBranchObj.name}` : ' · All Branches'
+  }`;
+
   return (
     <div>
-      {/* ── Section Header ────────────────────────────────────────────── */}
-      <div style={{ display: 'flex', alignItems: 'flex-start', justifyContent: 'space-between', marginBottom: '20px', flexWrap: 'wrap', gap: '16px' }}>
-        <div>
-          <h2 style={{ fontSize: '20px', fontWeight: 700, margin: '0 0 3px 0', color: '#0f172a', letterSpacing: '-0.01em' }}>
-            Company Operational Dashboard
-          </h2>
-          <p style={{ margin: 0, color: '#64748b', fontSize: '13px' }}>
-            Operational health, branch distribution, OCR throughput, and financial visibility for <strong>{company?.display_name || company?.name}</strong>.
-          </p>
-        </div>
+      {/* ── Section Header & Top Actions ──────────────────────────────── */}
+      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '14px', flexWrap: 'wrap', gap: '12px' }}>
+        <h2 style={{ fontSize: '20px', fontWeight: 700, margin: 0, color: '#0f172a', letterSpacing: '-0.01em' }}>
+          Company Operational Dashboard
+        </h2>
 
         {/* Action Buttons */}
         <div style={{ display: 'flex', gap: '10px', alignItems: 'center', flexWrap: 'wrap' }}>
@@ -436,248 +505,305 @@ function CompanyDashboardView({ switchTab, showToast, branchesList = [] }) {
             </svg>
             Invite User
           </button>
-        </div>
-      </div>
 
-      {/* ── Direct CSV Exports Toolbar ────────────────────────────────── */}
-      <div style={{
-        backgroundColor: '#ffffff',
-        border: '1px solid #e2e8f0',
-        borderRadius: '12px',
-        padding: '12px 18px',
-        marginBottom: '20px',
-        display: 'flex',
-        alignItems: 'center',
-        justifyContent: 'space-between',
-        flexWrap: 'wrap',
-        gap: '12px',
-        boxShadow: '0 1px 3px rgba(0,0,0,0.02)',
-      }}>
-        <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-          <span style={{ fontSize: '12px', fontWeight: 700, color: '#475569', textTransform: 'uppercase', letterSpacing: '0.5px' }}>
-            Export Reports (CSV):
-          </span>
-        </div>
-
-        <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
-          <button
-            onClick={() => handleExportCsv('documents')}
-            disabled={exportingReport !== null}
-            style={{
-              display: 'inline-flex',
-              alignItems: 'center',
-              gap: '6px',
-              backgroundColor: '#ffffff',
-              color: '#334155',
-              padding: '7px 12px',
-              borderRadius: '6px',
-              border: '1px solid #cbd5e1',
-              fontSize: '12px',
-              fontWeight: 600,
-              cursor: exportingReport ? 'not-allowed' : 'pointer',
-            }}
-            title="Export all documents across branches matching filters"
-          >
-            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
-            {exportingReport === 'documents' ? 'Exporting...' : 'Documents CSV'}
-          </button>
-
-          <button
-            onClick={() => handleExportCsv('invoices')}
-            disabled={exportingReport !== null}
-            style={{
-              display: 'inline-flex',
-              alignItems: 'center',
-              gap: '6px',
-              backgroundColor: '#ffffff',
-              color: '#334155',
-              padding: '7px 12px',
-              borderRadius: '6px',
-              border: '1px solid #cbd5e1',
-              fontSize: '12px',
-              fontWeight: 600,
-              cursor: exportingReport ? 'not-allowed' : 'pointer',
-            }}
-            title="Export all invoices across branches matching filters"
-          >
-            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
-            {exportingReport === 'invoices' ? 'Exporting...' : 'Invoices CSV'}
-          </button>
-
-          <button
-            onClick={() => handleExportCsv('ai-usage')}
-            disabled={exportingReport !== null}
-            style={{
-              display: 'inline-flex',
-              alignItems: 'center',
-              gap: '6px',
-              backgroundColor: '#ffffff',
-              color: '#334155',
-              padding: '7px 12px',
-              borderRadius: '6px',
-              border: '1px solid #cbd5e1',
-              fontSize: '12px',
-              fontWeight: 600,
-              cursor: exportingReport ? 'not-allowed' : 'pointer',
-            }}
-            title="Export AI token and cost breakdown matching filters"
-          >
-            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
-            {exportingReport === 'ai-usage' ? 'Exporting...' : 'AI Usage CSV'}
-          </button>
-
-          <button
-            onClick={() => handleExportCsv('failed-jobs')}
-            disabled={exportingReport !== null}
-            style={{
-              display: 'inline-flex',
-              alignItems: 'center',
-              gap: '6px',
-              backgroundColor: '#ffffff',
-              color: '#991b1b',
-              padding: '7px 12px',
-              borderRadius: '6px',
-              border: '1px solid #fecaca',
-              fontSize: '12px',
-              fontWeight: 600,
-              cursor: exportingReport ? 'not-allowed' : 'pointer',
-            }}
-            title="Export failed processing jobs diagnostics matching filters"
-          >
-            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
-            {exportingReport === 'failed-jobs' ? 'Exporting...' : 'Failed Jobs CSV'}
-          </button>
-        </div>
-      </div>
-
-      {/* ── Filters Bar (Time Window & Branch) ────────────────────────── */}
-      <div style={{
-        backgroundColor: '#ffffff',
-        border: '1px solid #e2e8f0',
-        borderRadius: '12px',
-        padding: '16px 20px',
-        marginBottom: '24px',
-        display: 'flex',
-        alignItems: 'center',
-        justifyContent: 'space-between',
-        flexWrap: 'wrap',
-        gap: '14px',
-        boxShadow: '0 1px 3px rgba(0,0,0,0.02)',
-      }}>
-        {/* Date Presets */}
-        <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
-          <span style={{ fontSize: '13px', fontWeight: 600, color: '#475569' }}>
-            Time Window:
-          </span>
-          {[
-            { id: 'last7', label: 'Last 7 Days' },
-            { id: 'last30', label: 'Last 30 Days' },
-            { id: 'month', label: 'This Month' },
-            { id: 'all', label: 'All Time' },
-            { id: 'custom', label: 'Custom' },
-          ].map(p => (
+          {/* Export Reports Dropdown */}
+          <div ref={exportMenuRef} style={{ position: 'relative' }}>
             <button
-              key={p.id}
-              onClick={() => setDatePreset(p.id)}
+              type="button"
+              onClick={() => setExportMenuOpen((prev) => !prev)}
+              disabled={exportingReport !== null}
               style={{
-                padding: '6px 14px',
-                borderRadius: '6px',
-                border: datePreset === p.id ? '1px solid #ef233c' : '1px solid #cbd5e1',
-                backgroundColor: datePreset === p.id ? '#fef2f2' : '#ffffff',
-                color: datePreset === p.id ? '#b91c1c' : '#475569',
-                fontSize: '13px',
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: '7px',
+                backgroundColor: exportMenuOpen ? '#f8fafc' : '#ffffff',
+                color: '#334155',
+                padding: '9px 15px',
+                borderRadius: '8px',
+                border: exportMenuOpen ? '1px solid #94a3b8' : '1px solid #cbd5e1',
                 fontWeight: 600,
-                cursor: 'pointer',
-                transition: 'all 0.15s ease-in-out',
+                fontSize: '13px',
+                cursor: exportingReport ? 'not-allowed' : 'pointer',
+                boxShadow: '0 1px 2px rgba(0,0,0,0.05)',
               }}
             >
-              {p.label}
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+                <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" /><polyline points="7 10 12 15 17 10" /><line x1="12" y1="15" x2="12" y2="3" />
+              </svg>
+              {exportingReport ? 'Exporting...' : 'Export Reports'}
+              <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" style={{ opacity: 0.7 }}>
+                <polyline points="6 9 12 15 18 9" />
+              </svg>
             </button>
-          ))}
 
-          {/* Custom Date Pickers */}
-          {datePreset === 'custom' && (
-            <div style={{ display: 'flex', alignItems: 'center', gap: '6px', marginLeft: '6px' }}>
-              <input
-                type="date"
-                value={customFrom}
-                onChange={(e) => setCustomFrom(e.target.value)}
+            {exportMenuOpen && (
+              <div
                 style={{
-                  padding: '5px 8px',
-                  borderRadius: '6px',
-                  border: '1px solid #cbd5e1',
-                  fontSize: '12px',
-                  color: '#0f172a',
-                }}
-              />
-              <span style={{ color: '#94a3b8', fontSize: '12px' }}>to</span>
-              <input
-                type="date"
-                value={customTo}
-                onChange={(e) => setCustomTo(e.target.value)}
-                style={{
-                  padding: '5px 8px',
-                  borderRadius: '6px',
-                  border: '1px solid #cbd5e1',
-                  fontSize: '12px',
-                  color: '#0f172a',
-                }}
-              />
-            </div>
-          )}
-        </div>
-
-        {/* Branch Filter & Refresh */}
-        <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
-          {branchesList.length > 0 && (
-            <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
-              <label style={{ fontSize: '13px', fontWeight: 600, color: '#475569' }}>
-                Branch:
-              </label>
-              <select
-                value={selectedBranch}
-                onChange={(e) => setSelectedBranch(e.target.value)}
-                style={{
-                  padding: '6px 10px',
-                  borderRadius: '6px',
-                  border: '1px solid #cbd5e1',
-                  fontSize: '13px',
-                  color: '#0f172a',
+                  position: 'absolute',
+                  right: 0,
+                  top: 'calc(100% + 6px)',
+                  minWidth: '215px',
                   backgroundColor: '#ffffff',
-                  cursor: 'pointer',
+                  border: '1px solid #e2e8f0',
+                  borderRadius: '10px',
+                  boxShadow: '0 10px 25px -5px rgba(15, 23, 42, 0.12), 0 4px 10px -2px rgba(15, 23, 42, 0.06)',
+                  padding: '6px',
+                  zIndex: 50,
+                  display: 'flex',
+                  flexDirection: 'column',
+                  gap: '2px',
                 }}
               >
-                <option value="">All Branches</option>
-                {branchesList.map(b => (
-                  <option key={b.id} value={b.id}>{b.name} ({b.code})</option>
+                {[
+                  { id: 'documents', label: 'Documents CSV', title: 'Export all documents across branches matching filters' },
+                  { id: 'invoices', label: 'Invoices CSV', title: 'Export all invoices across branches matching filters' },
+                  { id: 'ai-usage', label: 'AI Usage CSV', title: 'Export AI token and cost breakdown matching filters' },
+                  { id: 'failed-jobs', label: 'Failed Jobs CSV', title: 'Export failed processing jobs diagnostics matching filters', danger: true },
+                ].map((item) => (
+                  <button
+                    key={item.id}
+                    type="button"
+                    disabled={exportingReport !== null}
+                    title={item.title}
+                    onClick={() => {
+                      setExportMenuOpen(false);
+                      handleExportCsv(item.id);
+                    }}
+                    style={{
+                      display: 'flex',
+                      alignItems: 'center',
+                      gap: '8px',
+                      width: '100%',
+                      textAlign: 'left',
+                      padding: '8px 10px',
+                      borderRadius: '6px',
+                      border: 'none',
+                      backgroundColor: 'transparent',
+                      color: item.danger ? '#991b1b' : '#334155',
+                      fontSize: '13px',
+                      fontWeight: 500,
+                      cursor: exportingReport ? 'not-allowed' : 'pointer',
+                    }}
+                    onMouseEnter={(e) => {
+                      e.currentTarget.style.backgroundColor = item.danger ? '#fef2f2' : '#f8fafc';
+                    }}
+                    onMouseLeave={(e) => {
+                      e.currentTarget.style.backgroundColor = 'transparent';
+                    }}
+                  >
+                    <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+                      <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" /><polyline points="7 10 12 15 17 10" /><line x1="12" y1="15" x2="12" y2="3" />
+                    </svg>
+                    {exportingReport === item.id ? 'Exporting...' : item.label}
+                  </button>
                 ))}
-              </select>
-            </div>
-          )}
+              </div>
+            )}
+          </div>
+        </div>
+      </div>
 
+      {/* ── Compact Filter & Refresh Strip (Expands on Click/Hover) ───── */}
+      <div
+        style={{
+          display: 'flex',
+          alignItems: 'center',
+          justifyContent: 'space-between',
+          flexWrap: 'wrap',
+          gap: '10px',
+          marginBottom: '18px',
+        }}
+      >
+        <div
+          ref={filterContainerRef}
+          style={{ position: 'relative', display: 'inline-flex', alignItems: 'center', gap: '8px' }}
+          onMouseEnter={() => {
+            if (filterHoverTimeoutRef.current) clearTimeout(filterHoverTimeoutRef.current);
+            setFiltersHovered(true);
+          }}
+          onMouseLeave={() => {
+            if (filterContainerRef.current?.contains(document.activeElement) && document.activeElement?.tagName !== 'BUTTON') {
+              return;
+            }
+            filterHoverTimeoutRef.current = setTimeout(() => setFiltersHovered(false), 160);
+          }}
+        >
           <button
-            onClick={loadDashboard}
-            disabled={loading}
+            type="button"
+            onClick={() => setFiltersPinned((prev) => !prev)}
             style={{
-              padding: '6px 12px',
-              borderRadius: '6px',
-              border: '1px solid #cbd5e1',
-              backgroundColor: '#ffffff',
-              color: '#334155',
-              fontSize: '13px',
-              fontWeight: 600,
-              cursor: loading ? 'not-allowed' : 'pointer',
               display: 'inline-flex',
               alignItems: 'center',
-              gap: '6px',
+              gap: '7px',
+              padding: '6px 12px',
+              borderRadius: '8px',
+              border: filtersVisible ? '1px solid #94a3b8' : '1px solid #e2e8f0',
+              backgroundColor: '#ffffff',
+              color: '#334155',
+              fontSize: '12.5px',
+              fontWeight: 600,
+              cursor: 'pointer',
+              boxShadow: '0 1px 2px rgba(0,0,0,0.03)',
             }}
           >
-            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" style={{ animation: loading ? 'spin 1s linear infinite' : 'none' }}>
-              <path d="M23 4v6h-6"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/>
+            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+              <polygon points="22 3 2 3 10 12.46 10 19 14 21 14 12.46 22 3" />
             </svg>
-            Refresh
+            <span>Filters</span>
+            <span style={{ color: '#cbd5e1' }}>|</span>
+            <span style={{ color: '#475569', fontWeight: 500 }}>{activeFilterSummary}</span>
+            <svg
+              width="12"
+              height="12"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="2.2"
+              style={{
+                opacity: 0.65,
+                transform: filtersVisible ? 'rotate(180deg)' : 'rotate(0deg)',
+                transition: 'transform 0.15s ease',
+              }}
+            >
+              <polyline points="6 9 12 15 18 9" />
+            </svg>
           </button>
+
+          {filtersVisible && (
+            <div
+              style={{
+                position: 'absolute',
+                left: 0,
+                top: 'calc(100% + 6px)',
+                minWidth: '460px',
+                maxWidth: 'calc(100vw - 48px)',
+                backgroundColor: '#ffffff',
+                border: '1px solid #e2e8f0',
+                borderRadius: '10px',
+                boxShadow: '0 12px 28px -6px rgba(15, 23, 42, 0.14), 0 4px 12px -2px rgba(15, 23, 42, 0.06)',
+                padding: '14px 16px',
+                zIndex: 45,
+                display: 'flex',
+                flexDirection: 'column',
+                gap: '12px',
+              }}
+            >
+              <div>
+                <div style={{ fontSize: '11.5px', fontWeight: 700, color: '#64748b', textTransform: 'uppercase', letterSpacing: '0.4px', marginBottom: '7px' }}>
+                  Time Window
+                </div>
+                <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap' }}>
+                  {[
+                    { id: 'last7', label: 'Last 7 Days' },
+                    { id: 'last30', label: 'Last 30 Days' },
+                    { id: 'month', label: 'This Month' },
+                    { id: 'all', label: 'All Time' },
+                    { id: 'custom', label: 'Custom' },
+                  ].map((p) => (
+                    <button
+                      key={p.id}
+                      type="button"
+                      onClick={() => setDatePreset(p.id)}
+                      style={{
+                        padding: '5px 11px',
+                        borderRadius: '6px',
+                        border: datePreset === p.id ? '1px solid #ef233c' : '1px solid #cbd5e1',
+                        backgroundColor: datePreset === p.id ? '#fef2f2' : '#ffffff',
+                        color: datePreset === p.id ? '#b91c1c' : '#475569',
+                        fontSize: '12.5px',
+                        fontWeight: 600,
+                        cursor: 'pointer',
+                      }}
+                    >
+                      {p.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              {datePreset === 'custom' && (
+                <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+                  <input
+                    type="date"
+                    value={customFrom}
+                    onChange={(e) => setCustomFrom(e.target.value)}
+                    style={{
+                      padding: '5px 8px',
+                      borderRadius: '6px',
+                      border: '1px solid #cbd5e1',
+                      fontSize: '12px',
+                      color: '#0f172a',
+                    }}
+                  />
+                  <span style={{ color: '#94a3b8', fontSize: '12px' }}>to</span>
+                  <input
+                    type="date"
+                    value={customTo}
+                    onChange={(e) => setCustomTo(e.target.value)}
+                    style={{
+                      padding: '5px 8px',
+                      borderRadius: '6px',
+                      border: '1px solid #cbd5e1',
+                      fontSize: '12px',
+                      color: '#0f172a',
+                    }}
+                  />
+                </div>
+              )}
+
+              {branchesList.length > 0 && (
+                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '10px', paddingTop: '4px', borderTop: '1px solid #f1f5f9' }}>
+                  <label style={{ fontSize: '12.5px', fontWeight: 600, color: '#475569' }}>
+                    Branch
+                  </label>
+                  <select
+                    value={selectedBranch}
+                    onChange={(e) => setSelectedBranch(e.target.value)}
+                    style={{
+                      padding: '5px 10px',
+                      borderRadius: '6px',
+                      border: '1px solid #cbd5e1',
+                      fontSize: '12.5px',
+                      color: '#0f172a',
+                      backgroundColor: '#ffffff',
+                      cursor: 'pointer',
+                      minWidth: '180px',
+                    }}
+                  >
+                    <option value="">All Branches</option>
+                    {branchesList.map((b) => (
+                      <option key={b.id} value={b.id}>{b.name} ({b.code})</option>
+                    ))}
+                  </select>
+                </div>
+              )}
+            </div>
+          )}
         </div>
+
+        <button
+          onClick={loadDashboard}
+          disabled={loading}
+          style={{
+            padding: '6px 12px',
+            borderRadius: '8px',
+            border: '1px solid #e2e8f0',
+            backgroundColor: '#ffffff',
+            color: '#334155',
+            fontSize: '12.5px',
+            fontWeight: 600,
+            cursor: loading ? 'not-allowed' : 'pointer',
+            display: 'inline-flex',
+            alignItems: 'center',
+            gap: '6px',
+            boxShadow: '0 1px 2px rgba(0,0,0,0.03)',
+          }}
+        >
+          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" style={{ animation: loading ? 'spin 1s linear infinite' : 'none' }}>
+            <path d="M23 4v6h-6" /><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10" />
+          </svg>
+          Refresh
+        </button>
       </div>
 
       {/* ── Failed Background Jobs Alert Banner ──────────────────────── */}
@@ -2701,7 +2827,10 @@ function BranchManagementView({ showToast, onBranchesChanged }) {
 // TAB 4: USER MANAGEMENT VIEW
 // ─────────────────────────────────────────────────────────────────────────────
 function UserManagementView({ branchesList, showToast, setConfirmDialog }) {
-  const [activeSubTab, setActiveSubTab] = useState('users');
+  const [activeSubTab, setActiveSubTab] = useState(() => {
+    const params = new URLSearchParams(window.location.search);
+    return params.get('tab') === 'mfa_resets' ? 'mfa_resets' : 'users';
+  });
 
   const [users, setUsers] = useState([]);
   const [totalUsers, setTotalUsers] = useState(0);
@@ -2718,6 +2847,9 @@ function UserManagementView({ branchesList, showToast, setConfirmDialog }) {
   // Invitations
   const [invitations, setInvitations] = useState([]);
   const [loadingInvitations, setLoadingInvitations] = useState(false);
+
+  // Pending MFA Reset Requests count
+  const [pendingMfaResetsCount, setPendingMfaResetsCount] = useState(0);
 
   // Invite Modal
   const [showInviteModal, setShowInviteModal] = useState(false);
@@ -2787,6 +2919,25 @@ function UserManagementView({ branchesList, showToast, setConfirmDialog }) {
       loadInvitations();
     }
   }, [activeSubTab]);
+
+  useEffect(() => {
+    let cancelled = false;
+    const loadPendingMfaResets = () => {
+      api.listMfaResetRequests('company', 'PENDING')
+        .then((res) => {
+          if (cancelled) return;
+          const count = (res?.items || []).filter((item) => item.can_decide !== false).length;
+          setPendingMfaResetsCount(count);
+        })
+        .catch(() => {});
+    };
+    loadPendingMfaResets();
+    const intervalId = setInterval(loadPendingMfaResets, 30000);
+    return () => {
+      cancelled = true;
+      clearInterval(intervalId);
+    };
+  }, []);
 
   const handleInviteSubmit = async (e) => {
     e.preventDefault();
@@ -2883,29 +3034,6 @@ function UserManagementView({ branchesList, showToast, setConfirmDialog }) {
           loadUsers();
         } catch (err) {
           showToast(err.message || 'Force logout failed.', 'error');
-        }
-      },
-    });
-  };
-
-  const handleMfaResetRequest = (u) => {
-    setConfirmDialog({
-      title: 'Admin-Assisted MFA Reset',
-      message: `Reset multi-factor authentication credentials for "${u.name}" (${u.email})?`,
-      details: (
-        <div style={{ color: '#0369a1', fontSize: '13px' }}>
-          This will clear the user's registered authenticator app and failed login lockouts without exposing TOTP secrets. The user will be prompted to re-enroll a new authenticator upon their next login.
-        </div>
-      ),
-      confirmText: 'Reset MFA',
-      variant: 'primary',
-      onConfirm: async () => {
-        try {
-          await api.requestCompanyUserMfaReset(u.id);
-          showToast(`MFA credentials reset for ${u.email}. User must re-enroll.`);
-          loadUsers();
-        } catch (err) {
-          showToast(err.message || 'MFA reset failed.', 'error');
         }
       },
     });
@@ -3060,6 +3188,21 @@ function UserManagementView({ branchesList, showToast, setConfirmDialog }) {
           }}
         >
           Pending Invitations
+        </button>
+        <button
+          onClick={() => setActiveSubTab('mfa_resets')}
+          style={{
+            padding: '10px 18px',
+            background: 'none',
+            border: 'none',
+            borderBottom: activeSubTab === 'mfa_resets' ? '2px solid #ef233c' : '2px solid transparent',
+            color: activeSubTab === 'mfa_resets' ? '#ef233c' : '#64748b',
+            fontWeight: 600,
+            fontSize: '14px',
+            cursor: 'pointer',
+          }}
+        >
+          MFA Reset Requests ({pendingMfaResetsCount})
         </button>
       </div>
 
@@ -3222,15 +3365,6 @@ function UserManagementView({ branchesList, showToast, setConfirmDialog }) {
                           >
                             Force Logout
                           </button>
-                          {u.role !== 'GLOBAL_ADMIN' && (
-                            <button
-                              onClick={() => handleMfaResetRequest(u)}
-                              style={{ padding: '5px 9px', borderRadius: '6px', border: '1px solid #bae6fd', backgroundColor: '#f0f9ff', color: '#0369a1', fontSize: '12px', fontWeight: 600, cursor: 'pointer' }}
-                              title="Reset User MFA"
-                            >
-                              Reset MFA
-                            </button>
-                          )}
                           {u.status === 'active' ? (
                             <button
                               onClick={() => handleDeactivateUser(u)}
@@ -3377,6 +3511,15 @@ function UserManagementView({ branchesList, showToast, setConfirmDialog }) {
             </table>
           )}
         </div>
+      )}
+
+      {activeSubTab === 'mfa_resets' && (
+        <MfaResetRequestsView
+          portalType="company"
+          securityPath="/company/security"
+          onPendingCountChange={setPendingMfaResetsCount}
+          onToast={showToast}
+        />
       )}
 
       {/* Invite Modal */}
@@ -3784,7 +3927,7 @@ function DocumentArchiveView({ branchesList, showToast }) {
             <table className="doc-table" style={{ width: '100%', tableLayout: 'fixed', minWidth: 840, borderCollapse: 'collapse', textAlign: 'left' }}>
               <thead>
                 <tr style={{ backgroundColor: '#f8fafc', borderBottom: '1px solid #e2e8f0', color: '#64748b', fontSize: '10.5px', textTransform: 'uppercase', letterSpacing: '0.4px' }}>
-                  <th style={{ width: 48, padding: '8px 10px' }}>Preview</th>
+                  <th style={{ width: 76, padding: '8px 10px' }}>Preview</th>
                   <th style={{ padding: '8px 10px' }}>Document Details</th>
                   <th style={{ width: 140, padding: '8px 10px' }}>Branch</th>
                   <th style={{ width: 100, padding: '8px 10px' }}>Type</th>
@@ -3804,7 +3947,7 @@ function DocumentArchiveView({ branchesList, showToast }) {
                       style={{ borderBottom: '1px solid #f1f5f9' }}
                     >
                       {/* Thumbnail Preview */}
-                      <td style={{ verticalAlign: 'middle', padding: '7px 10px', width: 48 }}>
+                      <td style={{ verticalAlign: 'middle', padding: '7px 10px', width: 76 }}>
                         <div
                           style={{
                             width: 36,

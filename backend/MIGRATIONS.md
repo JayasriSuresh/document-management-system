@@ -98,3 +98,62 @@ alembic downgrade a39ceb30351a
 1. **Never commit hardcoded database credentials**: `alembic.ini` pulls `DATABASE_URL` dynamically from `app.config.settings` which respects environment variables and `.env`.
 2. **Always test downgrades**: Before deploying to production, verify that `downgrade()` reverses changes cleanly.
 3. **CI Validation**: The GitHub Actions CI pipeline runs `alembic upgrade head` against a test PostgreSQL container on every push and pull request.
+
+---
+
+## Staged Production Rollout & Concurrent-Index (`INVALID`) Recovery Runbook
+
+Staged migrations split DDL into:
+1. **Stage 1 (Expand)**: Fast metadata changes under `SET LOCAL lock_timeout = '5s';` (`NOT VALID` constraints, nullable columns).
+2. **Stage 2 (Concurrent Index & Validation)**: `CREATE INDEX CONCURRENTLY` and `ALTER TABLE ... VALIDATE CONSTRAINT` executed inside an `autocommit_block()` (`SHARE UPDATE EXCLUSIVE` lock only).
+
+Apply staged revisions explicitly one step at a time in production rather than jumping directly with `upgrade head`:
+
+```bash
+alembic upgrade <stage1_rev>
+alembic upgrade <stage2_rev>
+```
+
+### Recovering from a Failed Concurrent Index (`INVALID` State)
+
+If `CREATE INDEX CONCURRENTLY` fails or is interrupted mid-build (for example, by a lock timeout, duplicate-key violation, or operator cancellation), PostgreSQL leaves an **`INVALID`** index shell in `pg_index`. An `INVALID` index is ignored by queries, continues imposing write overhead, and causes `CREATE INDEX CONCURRENTLY IF NOT EXISTS` on re-run to silently skip rebuilding the index.
+
+1. **Inspect all `INVALID` indexes before retrying Stage 2:**
+
+```sql
+SELECT
+    n.nspname AS schema_name,
+    t.relname AS table_name,
+    c.relname AS index_name,
+    i.indisvalid,
+    i.indisready
+FROM pg_index i
+JOIN pg_class c ON c.oid = i.indexrelid
+JOIN pg_class t ON t.oid = i.indrelid
+JOIN pg_namespace n ON n.oid = c.relnamespace
+WHERE NOT i.indisvalid
+ORDER BY t.relname, c.relname;
+```
+
+2. **Drop every `INVALID` target index non-blockingly (`CONCURRENTLY`, outside any transaction block):**
+
+```sql
+DROP INDEX CONCURRENTLY IF EXISTS public.ix_documents_company_folder_created;
+DROP INDEX CONCURRENTLY IF EXISTS public.ix_documents_folder_branch;
+DROP INDEX CONCURRENTLY IF EXISTS public.ix_documents_company_copied_from;
+```
+
+3. **Verify zero `INVALID` indexes remain**, then re-run the Stage 2 Alembic revision:
+
+```bash
+alembic upgrade <stage2_rev>
+```
+
+4. **Confirm validity (`indisvalid = true`) and constraint validation (`convalidated = true`):**
+
+```sql
+SELECT conname, convalidated
+FROM pg_constraint
+WHERE conrelid = 'documents'::regclass
+  AND conname IN ('fk_documents_company_folder', 'fk_documents_company_copied_from', 'chk_documents_no_self_copy');
+```

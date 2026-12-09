@@ -1,0 +1,17 @@
+export const INVOICE_TYPES = [
+  'Tax Invoice',
+  'Invoice',
+  'Bill of Supply',
+  'Cash Memo',
+  'Retail Invoice',
+  'Export Invoice',
+  'Proforma Invoice',
+  'Credit Note',
+  'Debit Note',
+  'Receipt Voucher',
+  'Payment Voucher',
+  'Refund Voucher',
+  'Revised Invoice',
+  'Delivery Challan',
+  'Other',
+];

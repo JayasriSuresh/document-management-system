@@ -39,11 +39,13 @@ from app.models import (
     Company,
     Invitation,
     User,
+    UserBranchAssignment,
     UserRole,
     UserRoleAssignment,
     UserSession,
 )
 from app.auth import get_password_hash
+from app.services.rbac_service import RbacService
 from app.services.session_service import session_service
 
 client = TestClient(app)
@@ -80,11 +82,11 @@ def ensure_clean_test_state(db: Session):
     # Ensure Company 40 exists
     c40 = db.query(Company).filter_by(id=40).first()
     if not c40:
-        c40 = Company(id=40, name="Test Company 40", code="TC40", max_users=100)
+        c40 = Company(id=40, name="Test Company 40", code="TC40", max_users=500)
         db.add(c40)
         db.commit()
     else:
-        c40.max_users = 100
+        c40.max_users = 500
         db.commit()
 
     # Ensure Branch 4932 (Primary) and Branch 5648 (Secondary) exist in Company 40
@@ -134,14 +136,19 @@ def ensure_clean_test_state(db: Session):
         staff.branch_id = 4932
         staff.password_hash = pwd_hash
 
-    # Reset assignments for BA
-    db.query(UserRoleAssignment).filter_by(user_id=ba.id).delete()
-    db.add(UserRoleAssignment(user_id=ba.id, role="ADMIN", scope_type="branch", scope_id=4932))
+    sys_roles = RbacService.ensure_company_system_roles(db, 40)
 
-    # Reset assignments for Staff
+    # Reset assignments for BA (single Dynamic RBAC ADMIN role + primary branch membership)
+    db.query(UserRoleAssignment).filter_by(user_id=ba.id).delete()
+    db.query(UserBranchAssignment).filter_by(user_id=ba.id).delete()
+    db.add(UserBranchAssignment(company_id=40, user_id=ba.id, branch_id=4932, is_primary=True))
+    db.add(UserRoleAssignment(company_id=40, user_id=ba.id, role_id=sys_roles["ADMIN"].id, role="ADMIN", scope_type="branch", scope_id=4932, status="active"))
+
+    # Reset assignments for Staff (single Dynamic RBAC STAFF role + primary branch membership)
     db.query(UserRoleAssignment).filter_by(user_id=staff.id).delete()
-    db.add(UserRoleAssignment(user_id=staff.id, role="STAFF", scope_type="branch", scope_id=4932))
-    db.add(UserRoleAssignment(user_id=staff.id, role="UPLOADER", scope_type="branch", scope_id=4932))
+    db.query(UserBranchAssignment).filter_by(user_id=staff.id).delete()
+    db.add(UserBranchAssignment(company_id=40, user_id=staff.id, branch_id=4932, is_primary=True))
+    db.add(UserRoleAssignment(company_id=40, user_id=staff.id, role_id=sys_roles["STAFF"].id, role="STAFF", scope_type="branch", scope_id=4932, status="active"))
 
     db.commit()
 
@@ -353,7 +360,9 @@ def test_branch_admin_can_deactivate_uploader(db: Session):
     up_user = User(company_id=40, branch_id=4932, name="Test Uploader", email=f"up_{uuid.uuid4().hex[:6]}@example.com", password_hash=pwd_hash, role=UserRole.UPLOADER, status=AccountStatus.ACTIVE)
     db.add(up_user)
     db.flush()
-    db.add(UserRoleAssignment(user_id=up_user.id, role="UPLOADER", scope_type="branch", scope_id=4932))
+    sys_roles = RbacService.ensure_company_system_roles(db, 40)
+    db.add(UserBranchAssignment(company_id=40, user_id=up_user.id, branch_id=4932, is_primary=True))
+    db.add(UserRoleAssignment(company_id=40, user_id=up_user.id, role_id=sys_roles["UPLOADER"].id, role="UPLOADER", scope_type="branch", scope_id=4932, status="active"))
     db.commit()
 
     res = client.post(f"/api/branch/users/{up_user.id}/deactivate", headers=ba_headers)
@@ -442,8 +451,9 @@ def test_branch_admin_cannot_manage_users_outside_scope_or_admins(db: Session):
 def test_multibranch_admin_can_manage_users_in_all_authorized_branches(db: Session):
     """17. Multi-branch Branch Admin can manage users in all authorized branches."""
     ba = db.query(User).filter_by(email="samrethi@example.com").first()
-    # Add secondary branch assignment to BA for branch 5648
-    db.add(UserRoleAssignment(user_id=ba.id, role="ADMIN", scope_type="branch", scope_id=5648))
+    # Add secondary branch membership to BA for branch 5648
+    if not db.query(UserBranchAssignment).filter_by(user_id=ba.id, branch_id=5648).first():
+        db.add(UserBranchAssignment(company_id=40, user_id=ba.id, branch_id=5648, is_primary=False))
     db.commit()
 
     # User in branch 5648

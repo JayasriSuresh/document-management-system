@@ -174,9 +174,31 @@ def get_document_extraction(
         if doc.template_version_id:
             tmpl_v = db.query(TemplateVersion).filter(TemplateVersion.id == doc.template_version_id).first()
         if not tmpl_v:
-            tmpl_v = TemplateResolver.resolve_template(db, doc.company_id, doc.branch_id, "gst_invoice")
-            doc.template_version_id = tmpl_v.id
-            db.flush()
+            if getattr(doc, "document_type_id", None) is not None:
+                from app.models import CompanyDocumentType
+                cdt = (
+                    db.query(CompanyDocumentType)
+                    .filter(
+                        CompanyDocumentType.company_id == doc.company_id,
+                        CompanyDocumentType.id == doc.document_type_id,
+                    )
+                    .first()
+                )
+                if cdt and cdt.extraction_template_type:
+                    tmpl_v = TemplateResolver.resolve_template(
+                        db, doc.company_id, doc.branch_id, cdt.extraction_template_type
+                    )
+                    doc.template_version_id = tmpl_v.id
+                    db.flush()
+                else:
+                    raise HTTPException(
+                        status_code=status.HTTP_404_NOT_FOUND,
+                        detail="No structured extraction template applies to this document type.",
+                    )
+            else:
+                tmpl_v = TemplateResolver.resolve_template(db, doc.company_id, doc.branch_id, "gst_invoice")
+                doc.template_version_id = tmpl_v.id
+                db.flush()
 
         parsed_data = {}
         if doc.structured_data:

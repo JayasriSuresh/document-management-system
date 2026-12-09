@@ -603,9 +603,17 @@ def test_legacy_replica_cleanup_and_two_stage_alembic_guard(db, storage_tenants)
     assert not leg_file.exists()
 
     # Two-stage Alembic downgrade safeguard refuses destructive drop when active
+    # Invoke storage migration b3c4d5e6f7a8 downgrade directly so newer head migrations remain intact
+    from alembic.operations import Operations
+    from alembic.runtime.migration import MigrationContext
+    from alembic.script import ScriptDirectory
+
     cfg = AlembicConfig(str(BACKEND_DIR / "alembic.ini"))
-    with pytest.raises(RuntimeError, match="Refusing destructive storage schema downgrade"):
-        alembic_command.downgrade(cfg, "-1")
+    storage_rev = ScriptDirectory.from_config(cfg).get_revision("b3c4d5e6f7a8")
+    mc = MigrationContext.configure(db.connection())
+    with Operations.context(mc):
+        with pytest.raises(RuntimeError, match="Refusing destructive storage schema downgrade"):
+            storage_rev.module.downgrade()
 
 
 def test_auto_trash_purge_and_over_quota_logo_block(client, db, storage_tenants):

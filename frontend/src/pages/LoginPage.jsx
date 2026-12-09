@@ -12,11 +12,14 @@ export default function LoginPage({ portal = 'app' }) {
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(false);
 
-  // MFA Challenge / Enrollment state
+  // MFA Challenge / Enrollment / Reset state
   const [showMfaModal, setShowMfaModal] = useState(false);
   const [mfaModalMode, setMfaModalMode] = useState('challenge');
   const [mfaPendingToken, setMfaPendingToken] = useState(null);
   const [mfaEnrollmentToken, setMfaEnrollmentToken] = useState(null);
+  const [mfaResetSessionToken, setMfaResetSessionToken] = useState(null);
+  const [mfaResetState, setMfaResetState] = useState(null);
+  const [mfaResetMeta, setMfaResetMeta] = useState(null);
 
   const portalConfig = {
     platform: {
@@ -58,7 +61,17 @@ export default function LoginPage({ portal = 'app' }) {
     setLoading(true);
     try {
       const data = await login(email, password, portal);
-      if (data.mfa_required) {
+      if (data.mfa_reset_required && data.mfa_reset_session_token) {
+        setMfaResetSessionToken(data.mfa_reset_session_token);
+        setMfaResetState(data.mfa_reset_state);
+        setMfaResetMeta({
+          enrollment_window_expires_at: data.enrollment_window_expires_at,
+          cooldown_until: data.cooldown_until,
+          mfa_reset_request_id: data.mfa_reset_request_id,
+        });
+        setMfaModalMode('reset_status');
+        setShowMfaModal(true);
+      } else if (data.mfa_required) {
         setMfaPendingToken(data.mfa_pending_token);
         setMfaModalMode('challenge');
         setShowMfaModal(true);
@@ -78,8 +91,8 @@ export default function LoginPage({ portal = 'app' }) {
     }
   };
 
-  const handleMfaSuccess = (result) => {
-    completeMfaLogin(result, portal);
+  const handleMfaSuccess = async (result) => {
+    await completeMfaLogin(result, portal);
     setShowMfaModal(false);
     if (result.must_change_password) {
       navigate('/change-password');
@@ -219,12 +232,18 @@ export default function LoginPage({ portal = 'app' }) {
           mode={mfaModalMode}
           mfaPendingToken={mfaPendingToken}
           mfaEnrollmentToken={mfaEnrollmentToken}
+          mfaResetSessionToken={mfaResetSessionToken}
+          mfaResetState={mfaResetState}
+          mfaResetMeta={mfaResetMeta}
           portalConfig={portalConfig}
           onSuccess={handleMfaSuccess}
           onCancel={() => {
             setShowMfaModal(false);
             setMfaPendingToken(null);
             setMfaEnrollmentToken(null);
+            setMfaResetSessionToken(null);
+            setMfaResetState(null);
+            setMfaResetMeta(null);
           }}
         />
       )}

@@ -3,6 +3,9 @@ import { useParams, useNavigate } from 'react-router-dom';
 import { api } from '../api';
 import { useAuth } from '../context/AuthContext';
 import ConfirmModal from '../components/ConfirmModal';
+import { MoveDocumentsModal, CopyDocumentModal } from '../components/DocumentOrganizeModals';
+import { INVOICE_TYPES } from '../constants/invoiceTypes';
+import { canInitiateDocumentMove, canInitiateDocumentCopy, isDocumentCopyReady } from '../utils/folderPermissions';
 
 const STATUS_INFO = {
   UPLOADED:   { label: 'Uploaded',       cls: 'status-uploaded' },
@@ -217,6 +220,9 @@ export default function DocumentViewPage() {
   const [showOverrideModal, setShowOverrideModal] = useState(false);
   const [overrideReason, setOverrideReason] = useState('');
   const [showDeleteConfirm, setShowDeleteConfirm] = useState(false);
+  const [showMoveModal, setShowMoveModal] = useState(false);
+  const [showCopyModal, setShowCopyModal] = useState(false);
+  const [sourceFolderDetail, setSourceFolderDetail] = useState(null);
 
   // Preview Mode: 'original' | 'standardised'
   const [viewMode, setViewMode] = useState('original');
@@ -252,6 +258,13 @@ export default function DocumentViewPage() {
 
   // Optional Signature Attachment for Document / Standardised Copy
   const signatureInputRef = useRef(null);
+
+  // Reclassify Document Type Modal
+  const [showReclassifyModal, setShowReclassifyModal] = useState(false);
+  const [uploadDocTypes, setUploadDocTypes] = useState([]);
+  const [reclassifyTypeId, setReclassifyTypeId] = useState('');
+  const [reclassifyInvoiceType, setReclassifyInvoiceType] = useState('Tax Invoice');
+  const [reclassifying, setReclassifying] = useState(false);
 
   const handleSignatureFileSelect = (e) => {
     const file = e.target.files?.[0];
@@ -352,6 +365,11 @@ export default function DocumentViewPage() {
     try {
       const data = await api.getDocument(id);
       setDoc(data);
+      if (data?.folder_id) {
+        api.getFolderDetail(data.folder_id).then(setSourceFolderDetail).catch(() => setSourceFolderDetail(null));
+      } else {
+        setSourceFolderDetail(null);
+      }
       if (data.ocr_status === 'COMPLETED') {
         fetchExtraction();
       }
@@ -639,6 +657,44 @@ export default function DocumentViewPage() {
   const canRestore = Boolean(doc?.deleted_at) &&
     (hasPermission('document.restore') || user?.role === 'GLOBAL_ADMIN' || user?.role === 'ADMIN');
 
+  const canReclassify = !doc?.deleted_at &&
+    (hasPermission('document.classify') || user?.role === 'GLOBAL_ADMIN' || user?.role === 'ADMIN');
+
+  const canMoveHere = !doc?.deleted_at && canInitiateDocumentMove(user, hasPermission, doc, sourceFolderDetail);
+  const canCopyHere = canInitiateDocumentCopy(user, hasPermission, doc, sourceFolderDetail);
+
+  const openReclassifyModal = async () => {
+    try {
+      const types = await api.getCompanyDocumentTypes('upload');
+      setUploadDocTypes(Array.isArray(types) ? types : []);
+    } catch {
+      setUploadDocTypes([]);
+    }
+    setReclassifyTypeId(doc?.document_type_id && doc?.document_type_code !== 'general_invoice_legacy' ? String(doc.document_type_id) : '');
+    setReclassifyInvoiceType(doc?.invoice_type || 'Tax Invoice');
+    setShowReclassifyModal(true);
+  };
+
+  const handleSaveClassification = async (e) => {
+    e.preventDefault();
+    if (!reclassifyTypeId) return;
+    const chosen = uploadDocTypes.find((t) => String(t.id) === String(reclassifyTypeId));
+    setReclassifying(true);
+    try {
+      const updated = await api.updateDocumentClassification(doc.id, {
+        documentTypeId: Number(reclassifyTypeId),
+        invoiceType: chosen?.supports_invoice_subtype ? (reclassifyInvoiceType || 'Tax Invoice') : null,
+      });
+      setDoc(updated);
+      setShowReclassifyModal(false);
+      showToast('Document classification updated.', 'success');
+    } catch (err) {
+      showToast(err.message || 'Failed to update classification.', 'error');
+    } finally {
+      setReclassifying(false);
+    }
+  };
+
   // Readable display title (prioritize invoice number over technical filename)
   const displayTitle = activeData?.invoice?.number || doc?.invoice_number
     ? `Invoice: ${activeData?.invoice?.number || doc.invoice_number}`
@@ -692,6 +748,7 @@ export default function DocumentViewPage() {
         <div className="alert alert-warning" style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '0.875rem', padding: '0.75rem 1.25rem' }}>
           <div>
             <strong>⚠️ Document in Trash</strong> — Soft-deleted on {formatDate(doc.deleted_at)}.
+            {' '}Folder: <strong>{doc.folder_name ? `📁 ${doc.folder_name}` : (doc.folder_id ? `📁 Folder #${doc.folder_id}` : '🗂️ Unfiled')}</strong>
           </div>
           {canRestore && (
             <button className="btn btn-primary btn-sm" onClick={handleRestore} disabled={restoring}>
@@ -738,6 +795,25 @@ export default function DocumentViewPage() {
                 </span>
               )}
 
+              {/* Company Document Type Badge */}
+              {doc.document_type_name && (
+                <span
+                  style={{
+                    fontSize: '0.75rem',
+                    fontWeight: 700,
+                    background: doc.document_type_is_active === false ? '#f1f5f9' : '#fff1f2',
+                    color: doc.document_type_is_active === false ? '#475569' : '#9f1239',
+                    border: doc.document_type_is_active === false ? '1px solid #cbd5e1' : '1px solid #fecdd3',
+                    padding: '0.2rem 0.55rem',
+                    borderRadius: '4px',
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                  }}
+                >
+                  {doc.document_type_name}{doc.document_type_is_active === false ? ' (Inactive)' : ''}
+                </span>
+              )}
+
               {/* Invoice Type Badge */}
               {doc.invoice_type && (
                 <span
@@ -761,6 +837,45 @@ export default function DocumentViewPage() {
             <div className="doc-header-meta">
               <span style={{ fontWeight: 500, color: '#334155' }}>{doc.original_filename}</span>
               <span>•</span>
+              <button
+                type="button"
+                onClick={() => navigate(doc.folder_id ? `/documents?folder_id=${doc.folder_id}` : '/documents?unfiled=true')}
+                style={{
+                  border: '1px solid #cbd5e1',
+                  background: '#f8fafc',
+                  color: '#0f172a',
+                  borderRadius: '4px',
+                  padding: '1px 7px',
+                  fontSize: '0.75rem',
+                  fontWeight: 600,
+                  cursor: 'pointer',
+                }}
+                title={doc.folder_id ? `Open folder ${doc.folder_name || doc.folder_id}` : 'Open Unfiled documents'}
+              >
+                {doc.folder_name ? `📁 ${doc.folder_name}` : (doc.folder_id ? `📁 Folder #${doc.folder_id}` : '🗂️ Unfiled')}
+              </button>
+              {doc.copied_from_document_id && (
+                <>
+                  <span>•</span>
+                  <button
+                    type="button"
+                    onClick={() => navigate(`/documents/${doc.copied_from_document_id}`)}
+                    style={{
+                      border: 'none',
+                      background: '#eff6ff',
+                      color: '#1d4ed8',
+                      borderRadius: '4px',
+                      padding: '1px 7px',
+                      fontSize: '0.75rem',
+                      fontWeight: 600,
+                      cursor: 'pointer',
+                    }}
+                  >
+                    Copied from Doc #{doc.copied_from_document_id}
+                  </button>
+                </>
+              )}
+              <span>•</span>
               <span>{formatBytes(doc.file_size)}</span>
               <span>•</span>
               <span>Uploaded {formatDate(doc.created_at)}</span>
@@ -775,6 +890,50 @@ export default function DocumentViewPage() {
 
           {/* Right: Action Toolbar */}
           <div className="doc-header-actions">
+            {canMoveHere && (
+              <button
+                type="button"
+                className="btn btn-secondary"
+                onClick={() => setShowMoveModal(true)}
+                style={{ fontSize: '0.8125rem' }}
+                title="Move document to a folder or Unfiled"
+              >
+                Move to Folder
+              </button>
+            )}
+
+            {canCopyHere && (() => {
+              const copyReady = isDocumentCopyReady(doc);
+              return (
+                <button
+                  type="button"
+                  className="btn btn-secondary"
+                  disabled={!copyReady}
+                  onClick={() => copyReady && setShowCopyModal(true)}
+                  style={{
+                    fontSize: '0.8125rem',
+                    opacity: copyReady ? 1 : 0.5,
+                    cursor: copyReady ? 'pointer' : 'not-allowed',
+                  }}
+                  title={copyReady ? 'Create an independent logical copy' : 'Copy is available once OCR processing completes'}
+                >
+                  Copy Document
+                </button>
+              );
+            })()}
+
+            {canReclassify && (
+              <button
+                type="button"
+                className="btn btn-secondary"
+                onClick={openReclassifyModal}
+                style={{ fontSize: '0.8125rem' }}
+                title="Change business document classification"
+              >
+                Reclassify
+              </button>
+            )}
+
             {canReprocess && (
               <button
                 type="button"
@@ -2765,6 +2924,78 @@ export default function DocumentViewPage() {
         </div>
       )}
 
+      {/* Reclassify Document Type Modal */}
+      {showReclassifyModal && (
+        <div
+          style={{
+            position: 'fixed',
+            inset: 0,
+            backgroundColor: 'rgba(15, 23, 42, 0.6)',
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+            zIndex: 10000,
+            padding: '16px',
+          }}
+        >
+          <div style={{ backgroundColor: '#ffffff', borderRadius: '12px', maxWidth: '460px', width: '100%', padding: '22px' }}>
+            <h3 style={{ margin: '0 0 12px 0', fontSize: '16px', fontWeight: 700, color: '#0f172a' }}>
+              Update Document Classification
+            </h3>
+            <form onSubmit={handleSaveClassification} style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
+              <div>
+                <label style={{ display: 'block', fontSize: '12px', fontWeight: 600, marginBottom: '4px' }}>
+                  Document Type *
+                </label>
+                <select
+                  required
+                  value={reclassifyTypeId}
+                  onChange={(e) => setReclassifyTypeId(e.target.value)}
+                  style={{ width: '100%', padding: '8px 10px', borderRadius: '6px', border: '1px solid #cbd5e1' }}
+                >
+                  <option value="">-- Choose Document Type --</option>
+                  {uploadDocTypes.map((dt) => (
+                    <option key={dt.id} value={dt.id}>{dt.name}</option>
+                  ))}
+                </select>
+              </div>
+              {uploadDocTypes.find((t) => String(t.id) === String(reclassifyTypeId))?.supports_invoice_subtype && (
+                <div>
+                  <label style={{ display: 'block', fontSize: '12px', fontWeight: 600, marginBottom: '4px' }}>
+                    GST / Invoice Subtype
+                  </label>
+                  <select
+                    value={reclassifyInvoiceType}
+                    onChange={(e) => setReclassifyInvoiceType(e.target.value)}
+                    style={{ width: '100%', padding: '8px 10px', borderRadius: '6px', border: '1px solid #cbd5e1' }}
+                  >
+                    {INVOICE_TYPES.map((t) => (
+                      <option key={t} value={t}>{t}</option>
+                    ))}
+                  </select>
+                </div>
+              )}
+              <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '8px', marginTop: '6px' }}>
+                <button
+                  type="button"
+                  className="btn btn-secondary"
+                  onClick={() => setShowReclassifyModal(false)}
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  className="btn btn-primary"
+                  disabled={!reclassifyTypeId || reclassifying}
+                >
+                  {reclassifying ? 'Saving...' : 'Save Classification'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
       {/* Delete Confirmation Modal */}
       <ConfirmModal
         isOpen={showDeleteConfirm}
@@ -2776,6 +3007,32 @@ export default function DocumentViewPage() {
         loading={deleting}
         onConfirm={confirmDelete}
         onCancel={() => setShowDeleteConfirm(false)}
+      />
+
+      <MoveDocumentsModal
+        isOpen={showMoveModal}
+        user={user}
+        docs={doc ? [doc] : []}
+        folderLookup={sourceFolderDetail ? { [sourceFolderDetail.id]: sourceFolderDetail } : {}}
+        onClose={() => setShowMoveModal(false)}
+        onSuccess={() => {
+          setShowMoveModal(false);
+          fetchDoc();
+          showToast('Document moved successfully.', 'success');
+        }}
+      />
+
+      <CopyDocumentModal
+        isOpen={showCopyModal}
+        user={user}
+        doc={doc}
+        sourceFolder={sourceFolderDetail}
+        onClose={() => setShowCopyModal(false)}
+        onSuccess={(copiedDoc) => {
+          setShowCopyModal(false);
+          showToast(`Logical copy #${copiedDoc.id} created.`, 'success');
+          navigate(`/documents/${copiedDoc.id}`);
+        }}
       />
     </div>
   );

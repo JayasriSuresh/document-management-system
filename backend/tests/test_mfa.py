@@ -32,6 +32,9 @@ from app.models import (
     AuditLog,
     UserRole,
     AccountStatus,
+    MfaResetRequest,
+    MfaResetVerificationToken,
+    NotificationOutbox,
 )
 from app.security.encryption import (
     AESGCMEncryptionHelper,
@@ -58,8 +61,14 @@ def db():
 
 
 @pytest.fixture(autouse=True)
-def clean_mfa_state(db: Session):
-    """Ensure clean platform MFA policy and wipe test user_mfa records before each test."""
+def clean_mfa_state(db: Session, monkeypatch):
+    """Ensure clean platform MFA policy and wipe test user_mfa/reset records before each test."""
+    from app.services.email_service import email_service
+    monkeypatch.setattr(email_service, "smtp_host", None)
+
+    db.query(NotificationOutbox).delete()
+    db.query(MfaResetVerificationToken).delete()
+    db.query(MfaResetRequest).delete()
     db.query(MfaRecoveryCode).delete()
     db.query(UserMfa).delete()
 
@@ -77,19 +86,24 @@ def clean_mfa_state(db: Session):
     for c in companies:
         c.mfa_required_for_all = False
 
-    # Unlock any locked test users
+    # Unlock any locked test users & clear mfa_reset_required
     users = db.query(User).all()
     for u in users:
         u.failed_attempts = 0
         u.locked_until = None
+        u.mfa_reset_required = False
     admins = db.query(MasterAdmin).all()
     for a in admins:
         a.failed_attempts = 0
         a.locked_until = None
+        a.mfa_reset_required = False
 
     db.commit()
     yield
     # Teardown: ensure no MFA records, locks, or enforced policies leak to other tests
+    db.query(NotificationOutbox).delete()
+    db.query(MfaResetVerificationToken).delete()
+    db.query(MfaResetRequest).delete()
     db.query(MfaRecoveryCode).delete()
     db.query(UserMfa).delete()
     for c in db.query(Company).all():
@@ -100,9 +114,11 @@ def clean_mfa_state(db: Session):
     for u in db.query(User).all():
         u.failed_attempts = 0
         u.locked_until = None
+        u.mfa_reset_required = False
     for a in db.query(MasterAdmin).all():
         a.failed_attempts = 0
         a.locked_until = None
+        a.mfa_reset_required = False
     db.commit()
 
 
@@ -513,11 +529,44 @@ def test_mfa_lockout_on_consecutive_failures(db: Session):
 
 # ── 8. Admin-Assisted MFA Reset Tests ────────────────────────────────────────
 
-def test_company_admin_mfa_reset(db: Session):
+def _enroll_and_login_admin(db: Session, email: str, portal: str):
+    """Helper to log in as admin, enroll TOTP MFA, and return (headers, totp_secret)."""
+    login_res = client.post(
+        "/api/auth/login",
+        json={"email": email, "password": "Pasword@123", "portal": portal},
+    )
+    assert login_res.status_code == 200, login_res.text
+    token = login_res.json()["access_token"]
+    headers = {"Authorization": f"Bearer {token}"}
+    start = client.post("/api/auth/mfa/enroll/start", headers=headers)
+    assert start.status_code == 200, start.text
+    secret = start.json()["secret"]
+    ver = client.post(
+        "/api/auth/mfa/enroll/verify",
+        headers=headers,
+        json={"code": pyotp.TOTP(secret).now()},
+    )
+    assert ver.status_code == 200, ver.text
+    return headers, secret
+
+
+def test_company_admin_mfa_reset(db: Session, monkeypatch):
     """
-    Company Admin can reset MFA for their company's user.
-    Tenant isolation: Company Admin CANNOT reset MFA for a user from another company.
+    Company Admin approves MFA reset request for their company's user with fresh TOTP + checkbox,
+    triggering email-verified re-enrollment workflow. Old direct bypass route is retired (404).
     """
+    from app.services.email_service import email_service
+    sent_urls = []
+
+    def _capture_send(to_email, subject, html_content, text_content, **kwargs):
+        import re as _re
+        m = _re.search(r"token=([A-Za-z0-9_-]+)", text_content)
+        if m:
+            sent_urls.append(m.group(1))
+        return True
+
+    monkeypatch.setattr(email_service, "send_email", _capture_send)
+
     # Setup MFA for sujipriya (Company 1)
     user = db.query(User).filter_by(email="sujipriya@example.com").first()
     user_mfa = UserMfa(
@@ -528,25 +577,73 @@ def test_company_admin_mfa_reset(db: Session):
     db.add(user_mfa)
     db.commit()
 
-    # Login as Company Admin (jayasri@example.com)
-    admin_login = client.post(
+    # Enroll Company Admin (jayasri@example.com) first (prerequisite for approving resets)
+    ca_headers, ca_secret = _enroll_and_login_admin(db, "jayasri@example.com", "company")
+
+    # Old direct bypass route must NOT exist
+    old_bypass = client.post(f"/api/company/users/{user.id}/reset-mfa", headers=ca_headers)
+    assert old_bypass.status_code in (404, 405)
+
+    # User logs in with password -> hits MFA challenge -> submits Reset Request
+    u_login = client.post(
         "/api/auth/login",
-        json={"email": "jayasri@example.com", "password": "Pasword@123", "portal": "company"},
+        json={"email": "sujipriya@example.com", "password": "Pasword@123", "portal": "app"},
     )
-    admin_token = admin_login.json()["access_token"]
-    headers = {"Authorization": f"Bearer {admin_token}"}
+    assert u_login.status_code == 200
+    assert u_login.json()["mfa_required"] is True
+    pending_tok = u_login.json()["mfa_pending_token"]
 
-    # Reset sujipriya's MFA
-    reset_res = client.post(f"/api/company/users/{user.id}/reset-mfa", headers=headers)
-    assert reset_res.status_code == 200, reset_res.text
-    assert "reset successfully" in reset_res.json()["message"].lower()
+    req_res = client.post(
+        "/api/auth/mfa/reset-request",
+        json={"pre_mfa_token": pending_tok, "reason": "Lost phone and uninstalled authenticator app."},
+    )
+    assert req_res.status_code == 200, req_res.text
+    req_id = req_res.json()["request_id"]
 
-    # Verify MFA record was deleted
+    # Company Admin approves with fresh TOTP + checkbox
+    approve_res = client.post(
+        f"/api/company/mfa-reset-requests/{req_id}/approve",
+        headers=ca_headers,
+        json={
+            "totp_code": pyotp.TOTP(ca_secret).now(),
+            "identity_verified_confirmed": True,
+            "admin_note": "Verified on company call",
+        },
+    )
+    assert approve_res.status_code == 200, approve_res.text
+    assert approve_res.json()["status"] == "APPROVED"
+
+    # Old MFA record was deleted, mfa_reset_required is TRUE, and email verification link was sent
+    db.expire_all()
     assert db.query(UserMfa).filter_by(user_id=user.id).first() is None
+    refreshed_u = db.query(User).filter_by(id=user.id).first()
+    assert refreshed_u.mfa_reset_required is True
+    assert len(sent_urls) == 1
+
+    # Password login alone CANNOT enroll MFA yet
+    blocked_login = client.post(
+        "/api/auth/login",
+        json={"email": "sujipriya@example.com", "password": "Pasword@123", "portal": "app"},
+    ).json()
+    assert blocked_login["mfa_reset_required"] is True
+    assert blocked_login["mfa_enrollment_required"] is False
+    assert blocked_login["mfa_reset_state"] == "awaiting_email_verification"
 
 
-def test_master_admin_mfa_reset(db: Session):
-    """Master Admin can reset MFA for any user or master admin."""
+def test_master_admin_mfa_reset(db: Session, monkeypatch):
+    """Master Admin approves MFA reset for any user and user completes email-verified re-enrollment."""
+    from app.services.email_service import email_service
+    captured_tokens = []
+
+    def _capture_send(to_email, subject, html_content, text_content, **kwargs):
+        import re as _re
+        m = _re.search(r"token=([A-Za-z0-9_-]+)", text_content)
+        if m:
+            captured_tokens.append(m.group(1))
+        return True
+
+    monkeypatch.setattr(email_service, "send_email", _capture_send)
+
     user = db.query(User).filter_by(email="samrethi@example.com").first()
     user_mfa = UserMfa(
         user_id=user.id,
@@ -556,17 +653,54 @@ def test_master_admin_mfa_reset(db: Session):
     db.add(user_mfa)
     db.commit()
 
-    # Login as Master Admin
-    m_login = client.post(
-        "/api/auth/login",
-        json={"email": "master@platform.local", "password": "Pasword@123", "portal": "platform"},
-    )
-    m_token = m_login.json()["access_token"]
-    headers = {"Authorization": f"Bearer {m_token}"}
+    # Master Admin enrolls MFA first
+    m_headers, m_secret = _enroll_and_login_admin(db, "master@platform.local", "platform")
 
-    reset_res = client.post(f"/api/admin/users/{user.id}/reset-mfa", headers=headers)
-    assert reset_res.status_code == 200, reset_res.text
-    assert db.query(UserMfa).filter_by(user_id=user.id).first() is None
+    # Old direct route must NOT exist
+    assert client.post(f"/api/admin/users/{user.id}/reset-mfa", headers=m_headers).status_code in (404, 405)
+
+    # samrethi requests MFA reset
+    s_login = client.post(
+        "/api/auth/login",
+        json={"email": "samrethi@example.com", "password": "Pasword@123", "portal": "app"},
+    ).json()
+    req_res = client.post(
+        "/api/auth/mfa/reset-request",
+        json={"pre_mfa_token": s_login["mfa_pending_token"], "reason": "Replaced device without backup key."},
+    )
+    req_id = req_res.json()["request_id"]
+
+    # Master Admin approves
+    app_res = client.post(
+        f"/api/admin/mfa-reset-requests/{req_id}/approve",
+        headers=m_headers,
+        json={"totp_code": pyotp.TOTP(m_secret).now(), "identity_verified_confirmed": True},
+    )
+    assert app_res.status_code == 200, app_res.text
+    assert len(captured_tokens) == 1
+
+    # Redeem email token + password -> get enrollment token -> enroll new TOTP -> RESET_COMPLETED
+    ver_email = client.post(
+        "/api/auth/mfa/reset-verify-email",
+        json={"token": captured_tokens[0], "password": "Pasword@123"},
+    )
+    assert ver_email.status_code == 200, ver_email.text
+    enroll_token = ver_email.json()["mfa_enrollment_token"]
+
+    start = client.post("/api/auth/mfa/enroll/start", headers={"Authorization": f"Bearer {enroll_token}"})
+    assert start.status_code == 200
+    new_secret = start.json()["secret"]
+
+    done = client.post(
+        "/api/auth/mfa/enroll/verify",
+        headers={"Authorization": f"Bearer {enroll_token}"},
+        json={"code": pyotp.TOTP(new_secret).now()},
+    )
+    assert done.status_code == 200, done.text
+    assert done.json().get("access_token")
+    db.expire_all()
+    assert db.query(MfaResetRequest).filter_by(id=req_id).first().status == "RESET_COMPLETED"
+    assert db.query(User).filter_by(id=user.id).first().mfa_reset_required is False
 
 
 # ── 9. Audit Logging and Metadata Sanitization Tests ─────────────────────────

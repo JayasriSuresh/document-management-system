@@ -19,8 +19,6 @@ from app.auth.permissions import is_valid_permission
 PUBLIC_ALLOWLIST: Dict[str, str] = {
     # System & Documentation
     "GET:/health": "Liveness and health check endpoint for monitoring and deployment probes.",
-    "GET:/metrics": "Operational Prometheus metrics exposition endpoint for scrapers.",
-    "GET:/api/metrics": "Operational JSON metrics telemetry endpoint for dashboards.",
     "GET:/{full_path:path}": "Frontend SPA static file catchall serving React dist/index.html.",
     "HEAD:/{full_path:path}": "Frontend SPA static file HEAD request handler.",
     "GET:/openapi.json": "OpenAPI schema definition for API clients.",
@@ -55,6 +53,10 @@ PUBLIC_ALLOWLIST: Dict[str, str] = {
     "GET:/api/auth/mfa/status": "MFA status check for current authenticated user or administrator.",
     "POST:/api/auth/mfa/disable": "Self-service MFA disablement with password and TOTP verification.",
     "POST:/api/auth/mfa/recovery/regenerate": "Self-service recovery codes regeneration with password/code verification.",
+    "POST:/api/auth/mfa/reset-request": "Pre-MFA session gated request for administrator-approved MFA reset.",
+    "GET:/api/auth/mfa/reset-status": "Pre-MFA session gated status check for caller's active MFA reset workflow.",
+    "POST:/api/auth/mfa/reset-verify-email": "One-time registered-email verification token redemption paired with password proof.",
+    "POST:/api/auth/mfa/reset-verify-email/resend": "Rate-limited verification link resend inside an approved 24-hour reset window.",
 
     # Prospective Company Public Onboarding (Token-Gated)
     "GET:/api/onboarding/{token}": "Public token-gated company onboarding application form viewer.",

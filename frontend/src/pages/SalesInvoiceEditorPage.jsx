@@ -1,26 +1,14 @@
 import { useState, useEffect, useCallback, useMemo } from 'react';
-import { useNavigate, useParams } from 'react-router-dom';
+import { useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import { api } from '../api';
 import { useAuth } from '../context/AuthContext';
 import InvoiceA4PreviewCanvas from '../components/InvoiceA4PreviewCanvas';
+import FolderPicker from '../components/FolderPicker';
+import { CreateFolderModal } from '../components/FolderManagementModals';
+import { INVOICE_TYPES } from '../constants/invoiceTypes';
+import { canManageFolders } from '../utils/folderPermissions';
 
-export const INVOICE_TYPES = [
-  'Tax Invoice',
-  'Invoice',
-  'Bill of Supply',
-  'Cash Memo',
-  'Retail Invoice',
-  'Export Invoice',
-  'Proforma Invoice',
-  'Credit Note',
-  'Debit Note',
-  'Receipt Voucher',
-  'Payment Voucher',
-  'Refund Voucher',
-  'Revised Invoice',
-  'Delivery Challan',
-  'Other',
-];
+export { INVOICE_TYPES };
 
 const INDIAN_STATES = [
   { code: '01', name: 'Jammu and Kashmir' },
@@ -75,7 +63,10 @@ function formatCurrency(amount, currency = 'INR') {
 
 export default function SalesInvoiceEditorPage() {
   const { id } = useParams(); // If present, edit mode
-  const { user } = useAuth();
+  const [searchParams] = useSearchParams();
+  const initialFolderParam = searchParams.get('folder_id');
+  const parsedInitialFolderId = initialFolderParam && /^\d+$/.test(initialFolderParam) ? Number(initialFolderParam) : null;
+  const { user, hasPermission } = useAuth();
   const navigate = useNavigate();
 
   const [loading, setLoading] = useState(true);
@@ -99,6 +90,11 @@ export default function SalesInvoiceEditorPage() {
 
   // Form state
   const [branchId, setBranchId] = useState('');
+  const [folderId, setFolderId] = useState(parsedInitialFolderId);
+  const [selectedFolderObj, setSelectedFolderObj] = useState(null);
+  const [showFolderPicker, setShowFolderPicker] = useState(false);
+  const [showCreateFolderModal, setShowCreateFolderModal] = useState(false);
+  const [folderRefreshKey, setFolderRefreshKey] = useState(0);
   const [gstRegistrationId, setGstRegistrationId] = useState('');
   const [customerId, setCustomerId] = useState('');
   const [billingAddressId, setBillingAddressId] = useState('');
@@ -160,6 +156,15 @@ export default function SalesInvoiceEditorPage() {
         setGstRegistrations(gsts || []);
         setCustomers(custs || []);
 
+        if (user?.role === 'GLOBAL_ADMIN' || user?.role === 'ADMIN') {
+          api.listCompanyBranches()
+            .then((data) => {
+              if (Array.isArray(data)) setBranches(data);
+              else if (data?.items) setBranches(data.items);
+            })
+            .catch(() => {});
+        }
+
         if (gsts && gsts.length > 0) {
           setGstRegistrationId(gsts[0].id);
         }
@@ -169,11 +174,26 @@ export default function SalesInvoiceEditorPage() {
           setBranchId(user.branch_id);
         }
 
+        if (!id && parsedInitialFolderId) {
+          api.getFolderDetail(parsedInitialFolderId)
+            .then((detail) => {
+              if (detail) {
+                setSelectedFolderObj(detail);
+                setFolderId(detail.id);
+              }
+            })
+            .catch(() => setFolderId(null));
+        }
+
         // If editing existing invoice
         if (id) {
           const invData = await api.getSalesInvoice(id);
           if (invData) {
             setBranchId(invData.branch_id || '');
+            setFolderId(invData.folder_id ?? null);
+            if (invData.folder_id) {
+              api.getFolderDetail(invData.folder_id).then(setSelectedFolderObj).catch(() => {});
+            }
             setGstRegistrationId(invData.gst_registration_id || (gsts[0]?.id || ''));
             setCustomerId(invData.customer_id || '');
             setBillingAddressId(invData.billing_address_id || '');
@@ -459,6 +479,7 @@ export default function SalesInvoiceEditorPage() {
     try {
       const payload = {
         branch_id: branchId ? parseInt(branchId, 10) : user?.branch_id,
+        folder_id: folderId ? Number(folderId) : null,
         gst_registration_id: parseInt(gstRegistrationId, 10),
         customer_id: parseInt(customerId, 10),
         billing_address_id: billingAddressId ? parseInt(billingAddressId, 10) : null,
@@ -555,6 +576,7 @@ export default function SalesInvoiceEditorPage() {
       // First save draft
       const payload = {
         branch_id: branchId ? parseInt(branchId, 10) : user?.branch_id,
+        folder_id: folderId ? Number(folderId) : null,
         gst_registration_id: parseInt(gstRegistrationId, 10),
         customer_id: parseInt(customerId, 10),
         billing_address_id: billingAddressId ? parseInt(billingAddressId, 10) : null,
@@ -605,7 +627,7 @@ export default function SalesInvoiceEditorPage() {
       await api.submitSalesInvoice(targetId);
       setSuccessMsg('Invoice submitted for approval! An authorized approver must approve it before issuance.');
       setTimeout(() => {
-        navigate('/invoices');
+        navigate(folderId ? `/invoices?folder_id=${folderId}` : '/invoices');
       }, 1500);
     } catch (err) {
       setError(err.message || 'Failed to submit sales invoice for approval');
@@ -929,6 +951,68 @@ export default function SalesInvoiceEditorPage() {
                   onChange={(e) => setCustomerPoNumber(e.target.value)}
                 />
               </div>
+            </div>
+
+            {/* Save Location / Destination Folder */}
+            <div style={{ marginTop: '1rem', paddingTop: '1rem', borderTop: '1px dashed var(--border)' }}>
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 12, flexWrap: 'wrap' }}>
+                <div>
+                  <label className="form-label" style={{ fontWeight: 600, marginBottom: 2, display: 'block' }}>
+                    Save Location (Folder)
+                  </label>
+                  <div style={{ fontSize: '0.8125rem', color: 'var(--text-secondary)' }}>
+                    {selectedFolderObj
+                      ? `📁 ${selectedFolderObj.name} (${selectedFolderObj.branch_id === null ? 'Company-Wide' : selectedFolderObj.branch_name || `Branch #${selectedFolderObj.branch_id}`})`
+                      : folderId
+                      ? `📁 Folder #${folderId}`
+                      : '📁 Unfiled (No Folder)'}
+                  </div>
+                </div>
+                <div style={{ display: 'flex', gap: 8 }}>
+                  {canManageFolders(user, hasPermission) && (
+                    <button
+                      type="button"
+                      className="btn btn-secondary btn-sm"
+                      onClick={() => setShowCreateFolderModal(true)}
+                      style={{ fontSize: '0.75rem' }}
+                    >
+                      + New Folder
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    className="btn btn-secondary btn-sm"
+                    onClick={() => setShowFolderPicker((v) => !v)}
+                    style={{ fontSize: '0.75rem' }}
+                  >
+                    {showFolderPicker ? 'Done' : 'Change Folder'}
+                  </button>
+                </div>
+              </div>
+
+              {showFolderPicker && (
+                <div style={{ marginTop: 10 }}>
+                  <FolderPicker
+                    value={folderId}
+                    refreshKey={folderRefreshKey}
+                    allowNullOption={true}
+                    nullLabel="Unfiled (No Folder)"
+                    nullDescription="Store outside folders under Unfiled"
+                    evaluateFolder={(cand) => {
+                      const activeBranch = branchId ? Number(branchId) : Number(user?.branch_id);
+                      if (cand.branch_id === null || cand.branch_id === undefined) return { allowed: true };
+                      if (Number(cand.branch_id) === activeBranch) return { allowed: true };
+                      return { allowed: false, reason: 'Folder belongs to a different branch than this invoice.' };
+                    }}
+                    onChange={(fld) => {
+                      setSelectedFolderObj(fld || null);
+                      setFolderId(fld ? fld.id : null);
+                    }}
+                    maxHeight={180}
+                    ariaLabel="Sales invoice destination folder"
+                  />
+                </div>
+              )}
             </div>
           </div>
 
@@ -1388,6 +1472,22 @@ export default function SalesInvoiceEditorPage() {
           </div>
         </div>
       )}
+
+      <CreateFolderModal
+        isOpen={showCreateFolderModal}
+        user={user}
+        parentFolder={null}
+        branches={branches}
+        onClose={() => setShowCreateFolderModal(false)}
+        onSuccess={(created) => {
+          setShowCreateFolderModal(false);
+          setFolderRefreshKey((k) => k + 1);
+          if (created) {
+            setSelectedFolderObj(created);
+            setFolderId(created.id);
+          }
+        }}
+      />
     </div>
   );
 }

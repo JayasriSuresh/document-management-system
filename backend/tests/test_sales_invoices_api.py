@@ -753,7 +753,8 @@ def test_issuance_pdf_failure_and_retry_workflow(client, auth_headers, setup_tes
     reserved_number = inv_row.invoice_number
     assert reserved_number.startswith("INV/2026-27/")
     assert inv_row.sales_detail.issuance_attempt_count >= 1
-    assert "Simulated WeasyPrint crash" in (inv_row.sales_detail.issuance_error_details or "")
+    assert "PDF generation failed during issuance" in (inv_row.sales_detail.issuance_error_details or "")
+    assert "Simulated WeasyPrint crash" not in (inv_row.sales_detail.issuance_error_details or "")
     assert inv_row.sales_detail.pdf_storage_key is None
 
     # 4. Restore original PDF renderer and retry issuance

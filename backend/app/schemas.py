@@ -2,7 +2,7 @@ from datetime import date, datetime
 from decimal import Decimal
 from typing import Optional, Union, List, Dict, Any
 
-from pydantic import BaseModel, Field, AliasChoices
+from pydantic import BaseModel, Field, AliasChoices, field_validator
 
 from app.models import UserRole, OcrStatus, CompanyStatus, OnboardingStatus
 
@@ -38,6 +38,12 @@ class TokenResponse(BaseModel):
     mfa_pending_token: Optional[str] = None
     mfa_enrollment_required: Optional[bool] = False
     mfa_enrollment_token: Optional[str] = None
+    mfa_reset_required: Optional[bool] = False
+    mfa_reset_session_token: Optional[str] = None
+    mfa_reset_state: Optional[str] = None
+    mfa_reset_request_id: Optional[int] = None
+    enrollment_window_expires_at: Optional[datetime] = None
+    cooldown_until: Optional[datetime] = None
 
 
 # ── MFA Schemas (Module 6) ───────────────────────────────────────────────────
@@ -121,6 +127,118 @@ class BranchMfaPolicyResponse(BaseModel):
 class AdminMfaResetRequest(BaseModel):
     reason: Optional[str] = "Admin-initiated MFA reset"
     confirm_password: Optional[str] = None
+
+
+class MfaResetRequestSubmit(BaseModel):
+    pre_mfa_token: str
+    reason: str
+
+
+class MfaResetRequestSubmitResponse(BaseModel):
+    message: str
+    request_id: int
+    status: str
+    expires_at: datetime
+    initial_approver_tier: str
+    current_escalation_tier: str
+    sole_master_admin_break_glass_required: bool = False
+
+
+class MfaResetStatusResponse(BaseModel):
+    has_request: bool
+    request_id: Optional[int] = None
+    status: Optional[str] = None
+    mfa_reset_required: bool = False
+    mfa_reset_state: Optional[str] = None
+    created_at: Optional[datetime] = None
+    expires_at: Optional[datetime] = None
+    enrollment_window_expires_at: Optional[datetime] = None
+    cooldown_until: Optional[datetime] = None
+    can_submit_new_request: bool = False
+    can_resend_email: bool = False
+    resend_available_at: Optional[datetime] = None
+    decision_note: Optional[str] = None
+    sole_master_admin_break_glass_required: bool = False
+
+
+class MfaResetEmailVerifyRequest(BaseModel):
+    token: str
+    password: Optional[str] = None
+    mfa_reset_session_token: Optional[str] = None
+
+
+class MfaResetEmailVerifyResponse(BaseModel):
+    message: str
+    mfa_enrollment_required: bool = True
+    mfa_enrollment_token: str
+    portal: str
+    reset_request_id: int
+    enrollment_window_expires_at: datetime
+
+
+class MfaResetResendEmailRequest(BaseModel):
+    mfa_reset_session_token: str
+
+
+class MfaResetApproveRequest(BaseModel):
+    totp_code: str
+    identity_verified_confirmed: bool
+    admin_note: Optional[str] = None
+
+
+class MfaResetDenyRequest(BaseModel):
+    denial_note: Optional[str] = None
+
+
+class MfaResetLastLoginInfo(BaseModel):
+    last_login_at: Optional[datetime] = None
+    last_login_ip: Optional[str] = None
+    last_login_device: Optional[str] = None
+    last_login_user_agent: Optional[str] = None
+
+
+class MfaResetRequestListItem(BaseModel):
+    id: int
+    identity_type: str
+    requester_name: str
+    requester_email: str
+    requester_role: str
+    requester_highest_tier: str
+    company_id: Optional[int] = None
+    company_name: Optional[str] = None
+    branch_id: Optional[int] = None
+    branch_name: Optional[str] = None
+    reason: str
+    status: str
+    source: str
+    created_at: datetime
+    expires_at: datetime
+    initial_approver_tier: str
+    current_escalation_tier: str
+    escalation_level_count: int
+    escalated_at: Optional[datetime] = None
+    request_ip: Optional[str] = None
+    request_device_info: Optional[str] = None
+    approximate_location: str
+    decided_by_name: Optional[str] = None
+    decided_by_role: Optional[str] = None
+    decided_by_scope: Optional[str] = None
+    decided_at: Optional[datetime] = None
+    decision_note: Optional[str] = None
+    identity_verified_confirmed: bool = False
+    cooldown_until: Optional[datetime] = None
+    enrollment_window_expires_at: Optional[datetime] = None
+    email_verified_at: Optional[datetime] = None
+    completed_at: Optional[datetime] = None
+    can_decide: bool = False
+
+
+class MfaResetRequestDetailOut(MfaResetRequestListItem):
+    request_user_agent: Optional[str] = None
+    decision_ip: Optional[str] = None
+    admin_mfa_verified_at: Optional[datetime] = None
+    last_login_info: Optional[MfaResetLastLoginInfo] = None
+    caller_mfa_enrolled: bool = True
 
 
 class PlatformMfaPolicyRequest(BaseModel):
@@ -351,7 +469,15 @@ class DocumentOut(BaseModel):
     snippet: Optional[str] = None
     thumbnail_url: Optional[str] = None
     file_url: Optional[str] = None
-    invoice_type: Optional[str] = "Tax Invoice"
+    document_type_id: Optional[int] = None
+    document_type_code: Optional[str] = None
+    document_type_name: Optional[str] = None
+    document_type_is_active: Optional[bool] = None
+    supports_invoice_subtype: Optional[bool] = None
+    invoice_type: Optional[str] = None
+    folder_id: Optional[int] = None
+    folder_name: Optional[str] = None
+    copied_from_document_id: Optional[int] = None
 
     # Backward compatibility
     tenant_id: int
@@ -397,7 +523,15 @@ class DocumentListItem(BaseModel):
     snippet: Optional[str] = None
     thumbnail_url: Optional[str] = None
     file_url: Optional[str] = None
-    invoice_type: Optional[str] = "Tax Invoice"
+    document_type_id: Optional[int] = None
+    document_type_code: Optional[str] = None
+    document_type_name: Optional[str] = None
+    document_type_is_active: Optional[bool] = None
+    supports_invoice_subtype: Optional[bool] = None
+    invoice_type: Optional[str] = None
+    folder_id: Optional[int] = None
+    folder_name: Optional[str] = None
+    copied_from_document_id: Optional[int] = None
 
     # Backward compatibility
     tenant_id: int
@@ -431,7 +565,18 @@ class SearchResultItem(BaseModel):
     snippet: Optional[str] = None
     thumbnail_url: str
     file_url: str
-    invoice_type: Optional[str] = "Tax Invoice"
+    document_type_id: Optional[int] = None
+    document_type_code: Optional[str] = None
+    document_type_name: Optional[str] = None
+    document_type_is_active: Optional[bool] = None
+    supports_invoice_subtype: Optional[bool] = None
+    invoice_type: Optional[str] = None
+    folder_id: Optional[int] = None
+    folder_name: Optional[str] = None
+    copied_from_document_id: Optional[int] = None
+    deleted_at: Optional[str] = None
+    scheduled_purge_at: Optional[str] = None
+    permanent_delete_status: Optional[str] = None
 
     model_config = {"from_attributes": True}
 
@@ -493,6 +638,8 @@ class InvoiceOut(BaseModel):
     company_name: Optional[str] = None
     branch_id: int
     branch_name: Optional[str] = None
+    folder_id: Optional[int] = None
+    folder_name: Optional[str] = None
     kind: Optional[str] = "copy"
     status: Optional[str] = "available"
     taxable_amount: Optional[str] = None
@@ -1148,8 +1295,19 @@ class TemporarySignatureUploadOut(BaseModel):
     default_height_mm: Decimal
 
 
+class InvoiceFolderSummaryOut(BaseModel):
+    counts_by_folder: Dict[int, int] = {}
+    unfiled_count: int = 0
+
+
+class InvoiceMoveRequest(BaseModel):
+    invoice_ids: List[int]
+    target_folder_id: Optional[int] = None
+
+
 class SalesInvoiceDraftCreate(BaseModel):
     branch_id: int
+    folder_id: Optional[int] = None
     gst_registration_id: int
     customer_id: int
     billing_address_id: Optional[int] = None
@@ -1168,6 +1326,7 @@ class SalesInvoiceDraftCreate(BaseModel):
 
 class SalesInvoiceDraftUpdate(BaseModel):
     branch_id: Optional[int] = None
+    folder_id: Optional[int] = None
     customer_id: Optional[int] = None
     gst_registration_id: Optional[int] = None
     billing_address_id: Optional[int] = None
@@ -1197,6 +1356,8 @@ class SalesInvoiceOut(BaseModel):
     company_id: int
     branch_id: int
     branch_name: Optional[str] = None
+    folder_id: Optional[int] = None
+    folder_name: Optional[str] = None
     kind: str = "generated"
     status: str
     invoice_number: Optional[str] = None
@@ -1311,6 +1472,196 @@ class InvoiceStatsOut(BaseModel):
     approved_count: int
     cancelled_count: int
     total_approved_amount: Decimal
+
+
+# ── Track 1: Company-Specific Document Types Schemas ──────────────────────────
+
+class GlobalDocumentTypeOut(BaseModel):
+    id: int
+    code: str
+    name: str
+    description: Optional[str] = None
+    supports_invoice_subtype: bool
+    extraction_template_type: Optional[str] = None
+    is_default_for_new_companies: bool
+    is_upload_selectable: bool
+    is_system_fallback: bool
+    is_active: bool
+    sort_order: int
+    created_at: datetime
+    updated_at: datetime
+
+    model_config = {"from_attributes": True}
+
+
+class GlobalDocumentTypeCreate(BaseModel):
+    code: Optional[str] = Field(default=None, max_length=64)
+    name: str = Field(..., min_length=1, max_length=100)
+    description: Optional[str] = Field(default=None, max_length=1000)
+    supports_invoice_subtype: bool = False
+    extraction_template_type: Optional[str] = Field(default=None, max_length=64)
+    is_default_for_new_companies: bool = True
+    is_upload_selectable: bool = True
+    sort_order: int = Field(default=100, ge=0, le=10000)
+
+
+class GlobalDocumentTypeUpdate(BaseModel):
+    name: Optional[str] = Field(default=None, min_length=1, max_length=100)
+    description: Optional[str] = Field(default=None, max_length=1000)
+    supports_invoice_subtype: Optional[bool] = None
+    extraction_template_type: Optional[str] = Field(default=None, max_length=64)
+    is_default_for_new_companies: Optional[bool] = None
+    is_upload_selectable: Optional[bool] = None
+    sort_order: Optional[int] = Field(default=None, ge=0, le=10000)
+
+
+class CompanyDocumentTypeOut(BaseModel):
+    id: int
+    company_id: int
+    global_template_id: Optional[int] = None
+    code: str
+    name: str
+    description: Optional[str] = None
+    supports_invoice_subtype: bool
+    extraction_template_type: Optional[str] = None
+    is_upload_selectable: bool
+    is_system_fallback: bool
+    is_active: bool
+    sort_order: int
+    document_count: int = 0
+    created_at: datetime
+    updated_at: datetime
+
+    model_config = {"from_attributes": True}
+
+
+class CompanyDocumentTypeCreate(BaseModel):
+    name: str = Field(..., min_length=1, max_length=100)
+    description: Optional[str] = Field(default=None, max_length=1000)
+    supports_invoice_subtype: bool = False
+    extraction_template_type: Optional[str] = Field(default=None, max_length=64)
+    sort_order: int = Field(default=100, ge=0, le=10000)
+    global_template_id: Optional[int] = None
+
+
+class CompanyDocumentTypeUpdate(BaseModel):
+    name: Optional[str] = Field(default=None, min_length=1, max_length=100)
+    description: Optional[str] = Field(default=None, max_length=1000)
+    supports_invoice_subtype: Optional[bool] = None
+    extraction_template_type: Optional[str] = Field(default=None, max_length=64)
+    sort_order: Optional[int] = Field(default=None, ge=0, le=10000)
+
+
+class DocumentTypeToggleRequest(BaseModel):
+    is_active: bool
+
+
+class DocumentClassificationUpdateRequest(BaseModel):
+    document_type_id: int
+    invoice_type: Optional[str] = Field(default=None, max_length=64)
+
+    @field_validator("invoice_type")
+    @classmethod
+    def validate_invoice_subtype(cls, v: Optional[str]) -> Optional[str]:
+        from app.services.document_type_service import validate_canonical_invoice_type
+        return validate_canonical_invoice_type(v)
+
+
+# ── Track 2 Phase 2A: Hierarchical Folder Schemas ────────────────────────────
+
+class FolderCreate(BaseModel):
+    name: str = Field(..., min_length=1, max_length=120)
+    description: Optional[str] = Field(default=None, max_length=1000)
+    parent_folder_id: Optional[int] = None
+    branch_id: Optional[int] = None
+
+
+class FolderUpdate(BaseModel):
+    name: Optional[str] = Field(default=None, min_length=1, max_length=120)
+    description: Optional[str] = Field(default=None, max_length=1000)
+
+
+class FolderMoveRequest(BaseModel):
+    target_parent_folder_id: Optional[int] = None
+
+
+class FolderBreadcrumbItem(BaseModel):
+    id: int
+    name: str
+    branch_id: Optional[int] = None
+    scope: str
+    depth: int
+
+
+class FolderOut(BaseModel):
+    id: int
+    company_id: int
+    branch_id: Optional[int] = None
+    parent_folder_id: Optional[int] = None
+    name: str
+    description: Optional[str] = None
+    scope: str
+    branch_name: Optional[str] = None
+    depth: int
+    visible_document_count: int = 0
+    child_folder_count: int = 0
+    created_by: Optional[int] = None
+    updated_by: Optional[int] = None
+    created_at: datetime
+    updated_at: datetime
+
+    model_config = {"from_attributes": True}
+
+
+class FolderDetailOut(FolderOut):
+    breadcrumbs: List[FolderBreadcrumbItem] = Field(default_factory=list)
+    children: List[FolderOut] = Field(default_factory=list)
+
+
+class UnfiledSummaryOut(BaseModel):
+    folder_id: Optional[int] = None
+    scope: str = "unfiled"
+    visible_document_count: int
+
+
+# ── Track 2 Phase 2B: Document Move, Bulk Move & Logical Copy Schemas ────────
+
+class DocumentMoveRequest(BaseModel):
+    target_folder_id: Optional[int] = None
+
+
+class DocumentBulkMoveRequest(BaseModel):
+    document_ids: List[int] = Field(..., min_length=1, max_length=200)
+    target_folder_id: Optional[int] = None
+
+
+class DocumentBulkMoveResponse(BaseModel):
+    moved_count: int
+    target_folder_id: Optional[int] = None
+    documents: List[DocumentOut]
+
+
+class DocumentCopyRequest(BaseModel):
+    target_folder_id: Optional[int] = None
+    confirm_cross_branch: bool = False
+    new_filename: Optional[str] = Field(default=None, min_length=1, max_length=512)
+
+
+class FolderCopyRequest(BaseModel):
+    target_parent_folder_id: Optional[int] = None
+    new_name: Optional[str] = Field(default=None, min_length=1, max_length=120)
+    include_documents: bool = False
+    confirm_cross_branch: bool = False
+
+
+class FolderCopyResponse(BaseModel):
+    root_folder: FolderOut
+    folders_copied: int
+    documents_copied: int
+    skipped_trashed_count: int = 0
+    cross_branch_reassigned: bool = False
+    copied_folder_ids: List[int] = Field(default_factory=list)
+    copied_document_ids: List[int] = Field(default_factory=list)
 
 
 # Forward ref resolution

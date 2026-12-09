@@ -13,7 +13,7 @@ from fastapi.testclient import TestClient
 
 from app.main import app
 from app.database import SessionLocal, Base, engine
-from app.models import Tenant, User, UserRole, Document, OcrStatus, UserMfa, MfaRecoveryCode, Company, PlatformSetting, MasterAdmin, Branch, AccountStatus, UserRoleAssignment
+from app.models import Tenant, User, UserRole, Document, OcrStatus, UserMfa, MfaRecoveryCode, Company, CompanyDocumentType, Folder, PlatformSetting, MasterAdmin, Branch, AccountStatus, UserRoleAssignment
 from app.auth import get_password_hash, create_access_token
 
 
@@ -114,7 +114,8 @@ def cleanup_test_seed_artifacts():
         CompanyAISetting, CompanyAIConsent, DocumentExtraction, ExtractionEdit,
         GstRegistration, OutboundSalesInvoice, Customer,
         StorageObject, StorageObjectReference, StorageObjectReplica, StorageReservation,
-        StorageLedger, StorageReconciliationItem, StorageReconciliationRun
+        StorageLedger, StorageReconciliationItem, StorageReconciliationRun,
+        MfaResetRequest, MfaResetVerificationToken, NotificationOutbox,
     )
     clean_db = SessionLocal()
     try:
@@ -144,11 +145,16 @@ def cleanup_test_seed_artifacts():
             clean_db.query(ExtractionEdit).filter(ExtractionEdit.document_extraction_id.in_(subq_extractions)).delete(synchronize_session=False)
             clean_db.query(DocumentExtraction).filter(DocumentExtraction.document_id.in_(subq_docs)).delete(synchronize_session=False)
             clean_db.query(Document).filter(Document.company_id.in_(test_ids)).delete(synchronize_session=False)
+            clean_db.query(Folder).filter(Folder.company_id.in_(test_ids)).delete(synchronize_session=False)
 
             clean_db.query(Invitation).filter(Invitation.company_id.in_(test_ids)).delete(synchronize_session=False)
             test_users = clean_db.query(User).filter(User.company_id.in_(test_ids)).all()
             user_ids = [u.id for u in test_users]
             if user_ids:
+                mfa_req_ids = [r.id for r in clean_db.query(MfaResetRequest).filter(MfaResetRequest.user_id.in_(user_ids)).all()]
+                if mfa_req_ids:
+                    clean_db.query(MfaResetVerificationToken).filter(MfaResetVerificationToken.reset_request_id.in_(mfa_req_ids)).delete(synchronize_session=False)
+                clean_db.query(MfaResetRequest).filter(MfaResetRequest.user_id.in_(user_ids)).delete(synchronize_session=False)
                 clean_db.query(UserRoleAssignment).filter(UserRoleAssignment.user_id.in_(user_ids)).delete(synchronize_session=False)
                 clean_db.query(UserSession).filter(UserSession.user_id.in_(user_ids)).delete(synchronize_session=False)
                 mfa_ids = [m.id for m in clean_db.query(UserMfa).filter(UserMfa.user_id.in_(user_ids)).all()]
@@ -165,6 +171,7 @@ def cleanup_test_seed_artifacts():
             clean_db.query(StorageObjectReplica).filter(StorageObjectReplica.storage_object_id.in_(subq_so)).delete(synchronize_session=False)
             clean_db.query(StorageObjectReference).filter(StorageObjectReference.company_id.in_(test_ids)).delete(synchronize_session=False)
             clean_db.query(StorageObject).filter(StorageObject.company_id.in_(test_ids)).delete(synchronize_session=False)
+            clean_db.query(CompanyDocumentType).filter(CompanyDocumentType.company_id.in_(test_ids)).delete(synchronize_session=False)
             clean_db.query(CompanyOnboarding).filter(CompanyOnboarding.company_id.in_(test_ids)).delete(synchronize_session=False)
             clean_db.query(Company).filter(Company.id.in_(test_ids)).delete(synchronize_session=False)
 

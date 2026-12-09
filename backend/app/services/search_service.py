@@ -166,8 +166,12 @@ class DocumentSearchService:
         branch_id: Optional[int] = None,
         status: Optional[str] = None,
         document_type: Optional[str] = None,
+        document_type_id: Optional[int] = None,
         invoice_type: Optional[str] = None,
+        folder_id: Optional[int] = None,
+        unfiled_only: bool = False,
         include_deleted: bool = False,
+        deleted_only: Optional[bool] = None,
         page: int = 1,
         page_size: int = 20,
     ) -> Dict[str, Any]:
@@ -190,15 +194,33 @@ class DocumentSearchService:
         # 1. Enforce active company status (suspended companies cannot search)
         self.auth_context.assert_active_company()
 
+        if folder_id is not None and unfiled_only:
+            raise HTTPException(
+                status_code=http_status.HTTP_400_BAD_REQUEST,
+                detail="Cannot combine folder_id and unfiled_only filters.",
+            )
+
+        if folder_id is not None:
+            from app.services.folder_service import FolderService
+            FolderService.assert_folder_filter_readable(self.db, self.auth_context, folder_id)
+
         # 2. Base query strictly scoped through DocumentAccessPolicy
+        # When searching Trash (`include_deleted=True` or `deleted_only=True`), default to deleted-only
+        # so active documents never mix into Trash results unless caller explicitly opts out via deleted_only=False.
+        effective_deleted_only = deleted_only if deleted_only is not None else include_deleted
+        scope_include_deleted = bool(include_deleted or effective_deleted_only)
+
         query: Query = DocumentAccessPolicy.apply_query_scope(
             self.auth_context,
             self.db.query(Document),
             Document,
-            include_deleted=include_deleted,
+            include_deleted=scope_include_deleted,
         )
 
         filters_applied: Dict[str, Any] = {}
+        if effective_deleted_only:
+            query = query.filter(Document.deleted_at.isnot(None))
+            filters_applied["deleted_only"] = True
 
         # 3. Branch Security Validation & Filter
         if branch_id is not None:
@@ -232,11 +254,24 @@ class DocumentSearchService:
             query = query.filter(Document.ocr_status == norm_status)
             filters_applied["status"] = norm_status
 
-        # 4b. Invoice Type Filter
+        # 4b. Company Document Type filter
+        if document_type_id is not None:
+            query = query.filter(Document.document_type_id == document_type_id)
+            filters_applied["document_type_id"] = document_type_id
+
+        # 4c. Invoice Type Filter
         if invoice_type and invoice_type.strip() and invoice_type.strip().lower() != "all":
             it = invoice_type.strip()
             query = query.filter(Document.invoice_type == it)
             filters_applied["invoice_type"] = it
+
+        # 4d. Folder / Unfiled Filter
+        if unfiled_only:
+            query = query.filter(Document.folder_id.is_(None))
+            filters_applied["unfiled_only"] = True
+        elif folder_id is not None:
+            query = query.filter(Document.folder_id == folder_id)
+            filters_applied["folder_id"] = folder_id
 
         # 5. Document Type / Mime Type Filter
         if document_type:
@@ -392,6 +427,7 @@ class DocumentSearchService:
         items = []
         for doc in docs:
             snippet = self._generate_snippet(doc, clean_q)
+            cdt = getattr(doc, "company_document_type", None)
             items.append({
                 "id": doc.id,
                 "original_filename": doc.original_filename,
@@ -415,7 +451,18 @@ class DocumentSearchService:
                 "invoice_amount": float(doc.grand_total) if doc.grand_total is not None else None,
                 "grand_total": float(doc.grand_total) if doc.grand_total is not None else None,
                 "currency": doc.currency or "INR",
-                "invoice_type": doc.invoice_type or "Tax Invoice",
+                "document_type_id": doc.document_type_id,
+                "document_type_code": cdt.code if cdt else None,
+                "document_type_name": cdt.name if cdt else None,
+                "document_type_is_active": cdt.is_active if cdt else None,
+                "supports_invoice_subtype": cdt.supports_invoice_subtype if cdt else None,
+                "invoice_type": doc.invoice_type,
+                "folder_id": doc.folder_id,
+                "folder_name": (doc.folder.name if (doc.folder and doc.folder.deleted_at is None) else None),
+                "copied_from_document_id": doc.copied_from_document_id,
+                "deleted_at": doc.deleted_at.isoformat() if doc.deleted_at else None,
+                "scheduled_purge_at": doc.scheduled_purge_at.isoformat() if doc.scheduled_purge_at else None,
+                "permanent_delete_status": doc.permanent_delete_status,
                 "snippet": snippet,
                 "thumbnail_url": f"/api/documents/{doc.id}/thumbnail",
                 "file_url": f"/api/documents/{doc.id}/file",

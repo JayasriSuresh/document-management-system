@@ -1,4 +1,5 @@
 import io
+import logging
 import os
 import uuid
 from datetime import datetime, timedelta
@@ -28,9 +29,12 @@ from app.auth import get_current_user, get_current_user_from_query
 from app.auth.dependencies import require_permission, requires
 from app.auth.document_access_policy import DocumentAccessPolicy
 from app.auth.permissions import (
+    DOCUMENT_CLASSIFY,
+    DOCUMENT_COPY,
     DOCUMENT_DELETE,
     DOCUMENT_PERMANENT_DELETE,
     DOCUMENT_DOWNLOAD,
+    DOCUMENT_MOVE_FOLDER,
     DOCUMENT_REPROCESS,
     DOCUMENT_SEARCH,
     DOCUMENT_UPLOAD,
@@ -46,11 +50,15 @@ from app.audit.events import (
     DOCUMENT_PERMANENT_DELETE as AUDIT_DOCUMENT_PERMANENT_DELETE,
     DOCUMENT_REPROCESS as AUDIT_DOCUMENT_REPROCESS,
     DOCUMENT_RESTORE as AUDIT_DOCUMENT_RESTORE,
+    DOCUMENT_CLASSIFICATION_UPDATE as AUDIT_DOCUMENT_CLASSIFICATION_UPDATE,
+    DOCUMENT_MOVE as AUDIT_DOCUMENT_MOVE,
+    DOCUMENT_COPY as AUDIT_DOCUMENT_COPY,
     ObjectType,
 )
 from app.config import settings
 from app.context import AuthContext, get_auth_context, get_auth_context_from_query
 from app.database import get_db
+from app.middleware import get_request_id
 from app.models import (
     AIUsageLedger,
     Company,
@@ -58,6 +66,7 @@ from app.models import (
     Document,
     OcrStatus,
     PlatformSetting,
+    StorageObject,
     User,
     UserRole,
     ProcessingJob,
@@ -67,6 +76,11 @@ from app.repositories import DocumentRepository
 from app.schemas import (
     DocumentOut,
     DocumentListItem,
+    DocumentClassificationUpdateRequest,
+    DocumentMoveRequest,
+    DocumentBulkMoveRequest,
+    DocumentBulkMoveResponse,
+    DocumentCopyRequest,
     BatchUploadResponse,
     FileUploadResultItem,
     PaginatedDocumentResponse,
@@ -84,6 +98,8 @@ from app.services.storage_manager import (
 )
 from app.storage import get_storage_adapter
 from app.storage.local import LocalStorageAdapter
+
+logger = logging.getLogger("dms.routers.documents")
 
 router = APIRouter(prefix="/api/documents", tags=["documents"])
 
@@ -152,9 +168,10 @@ def run_ocr(document_id: int, file_path: str, mime_type: str):
             doc.structured_data = json.dumps(result.structured_data)
         doc.ocr_status = OcrStatus.COMPLETED
         db.commit()
-    except Exception as exc:
+    except Exception:
+        logger.exception("Cloud OCR failed for document_id=%s", document_id)
         doc.ocr_status = OcrStatus.FAILED
-        doc.ocr_text = f"Cloud OCR failed: {str(exc)}"
+        doc.ocr_text = "Cloud OCR failed due to an internal processing error. Please try re-processing."
         db.commit()
     finally:
         db.close()
@@ -210,14 +227,25 @@ async def _process_single_upload(
     request: Request,
     background_tasks: BackgroundTasks,
     raise_on_error: bool = False,
-    document_type: Optional[str] = "gst_invoice",
+    document_type: Optional[str] = None,
+    document_type_id: Optional[int] = None,
     allow_duplicate: bool = False,
-    invoice_type: Optional[str] = "Tax Invoice",
+    invoice_type: Optional[str] = None,
+    folder_id: Optional[int] = None,
 ):
     """
     Internal helper to validate, store, and enqueue an individual file upload.
     Returns (Document, error_code, error_message).
     """
+    if folder_id is not None:
+        from app.services.folder_service import FolderService
+        try:
+            FolderService.assert_folder_for_upload(db, auth_context, folder_id)
+        except HTTPException as folder_exc:
+            if raise_on_error:
+                raise folder_exc
+            return None, "INVALID_FOLDER", str(folder_exc.detail), None
+
     contents = await file.read()
     filename = file.filename or "uploaded_document"
 
@@ -274,7 +302,35 @@ async def _process_single_upload(
         else:
             is_duplicate_override = True
 
-    # 3. Centralized Storage Quota check + Crash-Recoverable Reservation
+    # 3a. Resolve & validate Company-Specific Document Type & invoice subtype BEFORE reserving storage (Track 1)
+    #     Omitting document_type_id uses the company's dedicated general_invoice_legacy fallback
+    #     so legacy API clients preserve compatibility without guessing Purchase/Sales Invoice.
+    from app.services.document_type_service import DocumentTypeService, validate_canonical_invoice_type
+    try:
+        cdt, _is_legacy_fallback = DocumentTypeService.resolve_for_upload(
+            db,
+            auth_context.company_id,
+            document_type_id,
+        )
+    except HTTPException as doc_type_exc:
+        if raise_on_error:
+            raise doc_type_exc
+        return None, "INVALID_DOCUMENT_TYPE", str(doc_type_exc.detail), None
+
+    try:
+        cleaned_inv_type = validate_canonical_invoice_type(invoice_type)
+    except ValueError as inv_exc:
+        if raise_on_error:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(inv_exc))
+        return None, "INVALID_INVOICE_TYPE", str(inv_exc), None
+
+    if cdt.supports_invoice_subtype:
+        resolved_invoice_type = cleaned_inv_type or "Tax Invoice"
+    else:
+        # Never leak "Tax Invoice" onto non-invoice types (e.g. Expenses, Leave Letter, Quotation)
+        resolved_invoice_type = None
+
+    # 3b. Centralized Storage Quota check + Crash-Recoverable Reservation
     doc_uuid = uuid.uuid4().hex
     storage_key = LocalStorageAdapter.build_original_key(
         auth_context.company_id,
@@ -330,7 +386,7 @@ async def _process_single_upload(
                 raise HTTPException(status_code=500, detail="Failed to store uploaded file")
             return None, "STORAGE_WRITE_FAILED", "Failed to store uploaded file", None
 
-    # 5. Database record creation + Finalization
+    # 5. Database record creation + Finalization + Job queue + Audit log (all cleanup-protected)
     repo = DocumentRepository(db, auth_context)
     try:
         doc = repo.create_document(
@@ -341,7 +397,9 @@ async def _process_single_upload(
             sha256=validation.sha256,
             page_count=validation.page_count,
             error_code=None,
-            invoice_type=invoice_type or "Tax Invoice",
+            document_type_id=cdt.id,
+            invoice_type=resolved_invoice_type,
+            folder_id=folder_id,
             commit=False,
         )
 
@@ -375,58 +433,82 @@ async def _process_single_upload(
                 actor_id=auth_context.user_id,
                 adapter=storage,
             )
+
+        # 5b. Resolve and pin extraction template version (Module 11 + Track 1)
+        #     Precedence:
+        #       - If explicit document_type_id was supplied (_is_legacy_fallback=False): use ONLY CompanyDocumentType.extraction_template_type.
+        #         Legacy form parameter `document_type` MUST NOT force GST extraction onto explicit non-invoice or custom types.
+        #       - If document_type_id was omitted (_is_legacy_fallback=True): preserve legacy `document_type` compatibility if passed;
+        #         otherwise keep template_version_id=None on General Invoice (Legacy) so worker runs neutral OCR.
+        if _is_legacy_fallback:
+            explicit_tpl_type = document_type.strip().lower() if (document_type and document_type.strip()) else None
+            target_tpl_type = explicit_tpl_type or cdt.extraction_template_type
+        else:
+            target_tpl_type = cdt.extraction_template_type
+
+        if target_tpl_type:
+            from app.services.template_service import TemplateResolver
+            try:
+                resolved_v = TemplateResolver.resolve_template(
+                    db,
+                    company_id=auth_context.company_id,
+                    branch_id=auth_context.branch_id,
+                    document_type=target_tpl_type,
+                )
+                doc.template_version_id = resolved_v.id
+            except Exception as te:
+                logger.warning(f"Could not resolve template version '{target_tpl_type}' on upload: {te}")
+
+        # 6. Durable Job Queue registration
+        job = JobQueueService.enqueue_job(
+            db,
+            document_id=doc.id,
+            company_id=auth_context.company_id,
+            branch_id=auth_context.branch_id,
+            commit=False,
+        )
+
+        # 7. Audit log
+        audit_metadata = {
+            "filename": doc.original_filename,
+            "file_size": doc.file_size,
+            "mime_type": doc.mime_type,
+            "sha256": doc.sha256,
+            "job_id": job.id,
+            "document_type_id": cdt.id,
+            "document_type_code": cdt.code,
+            "document_type_name": cdt.name,
+            "folder_id": doc.folder_id,
+        }
+        if is_duplicate_override and dup:
+            audit_metadata["is_duplicate_override"] = True
+            audit_metadata["original_duplicate_id"] = dup.id
+
+        audit.record_event(
+            db=db,
+            action=AUDIT_DOCUMENT_UPLOAD,
+            request=request,
+            auth_context=auth_context,
+            object_type=ObjectType.DOCUMENT,
+            object_id=doc.id,
+            metadata=audit_metadata,
+        )
+
+        db.commit()
     except Exception:
         db.rollback()
+        if not shared_obj:
+            existing_obj = db.query(StorageObject.id).filter(StorageObject.storage_key == storage_key).first()
+            if not existing_obj and storage.exists(storage_key):
+                try:
+                    storage.delete(storage_key)
+                except Exception:
+                    pass
         if reservation:
-            StorageManager.release_reservation(db, reservation.id, reason="Document record creation failed", adapter=storage)
+            StorageManager.release_reservation(db, reservation.id, reason="Document creation failed before commit", adapter=storage)
             db.commit()
         raise
 
-    # 5b. Resolve and pin extraction template version (Module 11)
-    from app.services.template_service import TemplateResolver
-    try:
-        resolved_v = TemplateResolver.resolve_template(
-            db,
-            company_id=auth_context.company_id,
-            branch_id=auth_context.branch_id,
-            document_type=document_type or "gst_invoice",
-        )
-        doc.template_version_id = resolved_v.id
-    except Exception as te:
-        logger.warning(f"Could not resolve template version on upload: {te}")
-
-    # 6. Durable Job Queue registration
-    job = JobQueueService.enqueue_job(
-        db,
-        document_id=doc.id,
-        company_id=auth_context.company_id,
-        branch_id=auth_context.branch_id,
-        commit=False,
-    )
-
-    # 7. Audit log
-    audit_metadata = {
-        "filename": doc.original_filename,
-        "file_size": doc.file_size,
-        "mime_type": doc.mime_type,
-        "sha256": doc.sha256,
-        "job_id": job.id,
-    }
-    if is_duplicate_override and dup:
-        audit_metadata["is_duplicate_override"] = True
-        audit_metadata["original_duplicate_id"] = dup.id
-
-    audit.record_event(
-        db=db,
-        action=AUDIT_DOCUMENT_UPLOAD,
-        request=request,
-        auth_context=auth_context,
-        object_type=ObjectType.DOCUMENT,
-        object_id=doc.id,
-        metadata=audit_metadata,
-    )
-
-    db.commit()
     db.refresh(doc)
     db.refresh(job)
 
@@ -442,8 +524,10 @@ async def upload_document(
     background_tasks: BackgroundTasks,
     file: Optional[UploadFile] = File(None),
     files: Optional[List[UploadFile]] = File(None),
-    document_type: Optional[str] = Form("gst_invoice"),
-    invoice_type: Optional[str] = Form("Tax Invoice"),
+    document_type: Optional[str] = Form(None),
+    document_type_id: Optional[int] = Form(None),
+    invoice_type: Optional[str] = Form(None),
+    folder_id: Optional[int] = Form(None),
     allow_duplicate: bool = Query(False),
     db: Session = Depends(get_db),
     auth_context: AuthContext = Depends(require_permission(DOCUMENT_UPLOAD)),
@@ -458,6 +542,10 @@ async def upload_document(
     if not upload_list:
         raise HTTPException(status_code=400, detail="No files provided for upload.")
 
+    if folder_id is not None:
+        from app.services.folder_service import FolderService
+        FolderService.assert_folder_for_upload(db, auth_context, folder_id)
+
     # Single-file upload mode (preserves 100% backward compatibility for single-file tests & clients)
     if len(upload_list) == 1 and file is not None and not files:
         doc, err_code, err_msg, dup_doc_id = await _process_single_upload(
@@ -468,8 +556,10 @@ async def upload_document(
             background_tasks=background_tasks,
             raise_on_error=True,
             document_type=document_type,
+            document_type_id=document_type_id,
             allow_duplicate=allow_dup,
             invoice_type=invoice_type,
+            folder_id=folder_id,
         )
         return _doc_to_out(doc, auth_context.user_name)
 
@@ -493,8 +583,10 @@ async def upload_document(
             background_tasks=background_tasks,
             raise_on_error=False,
             document_type=document_type,
+            document_type_id=document_type_id,
             allow_duplicate=allow_dup,
             invoice_type=invoice_type,
+            folder_id=folder_id,
         )
         if doc:
             successful_count += 1
@@ -527,7 +619,10 @@ async def upload_documents_batch(
     request: Request,
     background_tasks: BackgroundTasks,
     files: List[UploadFile] = File(...),
-    invoice_type: Optional[str] = Form("Tax Invoice"),
+    document_type: Optional[str] = Form(None),
+    document_type_id: Optional[int] = Form(None),
+    invoice_type: Optional[str] = Form(None),
+    folder_id: Optional[int] = Form(None),
     allow_duplicate: bool = Query(False),
     db: Session = Depends(get_db),
     auth_context: AuthContext = Depends(require_permission(DOCUMENT_UPLOAD)),
@@ -538,6 +633,10 @@ async def upload_documents_batch(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail=f"Batch size exceeds maximum limit of {settings.MAX_BATCH_FILES} files per request.",
         )
+
+    if folder_id is not None:
+        from app.services.folder_service import FolderService
+        FolderService.assert_folder_for_upload(db, auth_context, folder_id)
 
     allow_dup = allow_duplicate or (request.query_params.get("allow_duplicate", "").lower() in ("true", "1"))
     results: List[FileUploadResultItem] = []
@@ -552,8 +651,11 @@ async def upload_documents_batch(
             request=request,
             background_tasks=background_tasks,
             raise_on_error=False,
+            document_type=document_type,
+            document_type_id=document_type_id,
             allow_duplicate=allow_dup,
             invoice_type=invoice_type,
+            folder_id=folder_id,
         )
         if doc:
             successful_count += 1
@@ -595,8 +697,12 @@ def search_documents(
     branch_id: Optional[int] = Query(default=None, description="Filter by branch ID"),
     status: Optional[str] = Query(default=None, description="Filter by document OCR status"),
     document_type: Optional[str] = Query(default=None, description="Filter by document or MIME type"),
+    document_type_id: Optional[int] = Query(default=None, description="Filter by company document type ID"),
     invoice_type: Optional[str] = Query(default=None, description="Filter by invoice type"),
-    include_deleted: bool = Query(default=False, description="Include soft-deleted documents"),
+    folder_id: Optional[int] = Query(default=None, description="Filter by folder ID"),
+    unfiled_only: bool = Query(default=False, description="Show only Unfiled documents (folder_id IS NULL)"),
+    include_deleted: bool = Query(default=False, description="Include soft-deleted documents (returns Trash only unless deleted_only=false)"),
+    deleted_only: Optional[bool] = Query(default=None, description="Explicitly restrict search results to deleted documents in Trash"),
     page: int = Query(default=1, ge=1, description="Page number"),
     page_size: int = Query(default=20, ge=1, le=100, description="Page size"),
     db: Session = Depends(get_db),
@@ -620,8 +726,12 @@ def search_documents(
         branch_id=branch_id,
         status=status,
         document_type=document_type,
+        document_type_id=document_type_id,
         invoice_type=invoice_type,
+        folder_id=folder_id,
+        unfiled_only=unfiled_only,
         include_deleted=include_deleted,
+        deleted_only=deleted_only,
         page=page,
         page_size=page_size,
     )
@@ -644,13 +754,25 @@ def list_documents(
     amount_min: Optional[str] = Query(default=None, description="Minimum invoice amount"),
     amount_max: Optional[str] = Query(default=None, description="Maximum invoice amount"),
     document_type: Optional[str] = Query(default=None, description="Filter by document type or MIME"),
+    document_type_id: Optional[int] = Query(default=None, description="Filter by company document type ID"),
     invoice_type: Optional[str] = Query(default=None, description="Filter by invoice type"),
+    folder_id: Optional[int] = Query(default=None, description="Filter by folder ID"),
+    unfiled_only: bool = Query(default=False, description="Show only Unfiled documents (folder_id IS NULL)"),
     include_deleted: bool = Query(default=False, description="Include soft-deleted documents"),
     paginate: bool = Query(default=False, description="Force paginated response envelope"),
     db: Session = Depends(get_db),
     auth_context: AuthContext = Depends(require_permission(DOCUMENT_VIEW_OWN)),
 ):
     curr_page = page or 1
+
+    if folder_id is not None and unfiled_only:
+        raise HTTPException(
+            status_code=400,
+            detail="Cannot combine folder_id and unfiled_only filters.",
+        )
+    if folder_id is not None:
+        from app.services.folder_service import FolderService
+        FolderService.assert_folder_filter_readable(db, auth_context, folder_id)
 
     # If any search or advanced filter is present, use DocumentSearchService for relevance & FTS
     has_search = bool(
@@ -661,6 +783,7 @@ def list_documents(
         (amount_min and amount_min.strip()) or
         (amount_max and amount_max.strip()) or
         (document_type and document_type.strip()) or
+        (document_type_id is not None) or
         (invoice_type and invoice_type.strip() and invoice_type.strip().lower() != "all")
     )
 
@@ -678,8 +801,12 @@ def list_documents(
             branch_id=branch_id,
             status=status,
             document_type=document_type,
+            document_type_id=document_type_id,
             invoice_type=invoice_type,
+            folder_id=folder_id,
+            unfiled_only=unfiled_only,
             include_deleted=include_deleted,
+            deleted_only=include_deleted,
             page=curr_page,
             page_size=page_size,
         )
@@ -717,7 +844,18 @@ def list_documents(
                 thumbnail_url=item.get("thumbnail_url"),
                 file_url=item.get("file_url"),
                 tenant_id=item["branch_id"],
-                invoice_type=item.get("invoice_type") or "Tax Invoice",
+                document_type_id=item.get("document_type_id"),
+                document_type_code=item.get("document_type_code"),
+                document_type_name=item.get("document_type_name"),
+                document_type_is_active=item.get("document_type_is_active"),
+                supports_invoice_subtype=item.get("supports_invoice_subtype"),
+                invoice_type=item.get("invoice_type"),
+                folder_id=item.get("folder_id"),
+                folder_name=item.get("folder_name"),
+                copied_from_document_id=item.get("copied_from_document_id"),
+                deleted_at=datetime.fromisoformat(item["deleted_at"]) if item.get("deleted_at") else None,
+                scheduled_purge_at=datetime.fromisoformat(item["scheduled_purge_at"]) if item.get("scheduled_purge_at") else None,
+                permanent_delete_status=item.get("permanent_delete_status"),
             )
             for item in res["items"]
         ]
@@ -741,7 +879,10 @@ def list_documents(
         branch_id=branch_id,
         date_from=date_from,
         date_to=date_to,
+        document_type_id=document_type_id,
         invoice_type=invoice_type,
+        folder_id=folder_id,
+        unfiled_only=unfiled_only,
         include_deleted=include_deleted,
     )
 
@@ -750,47 +891,58 @@ def list_documents(
     response.headers["X-Page-Size"] = str(ps)
     response.headers["X-Total-Pages"] = str(total_pages)
 
-    item_schemas = [
-        DocumentListItem(
-            id=doc.id,
-            original_filename=doc.original_filename,
-            mime_type=doc.mime_type,
-            file_size=doc.file_size,
-            ocr_status=doc.ocr_status,
-            sha256=doc.sha256,
-            page_count=doc.page_count,
-            error_code=doc.error_code,
-            created_at=doc.created_at,
-            uploaded_by=doc.uploaded_by,
-            uploader_name=doc.uploader.name if doc.uploader else "Unknown",
-            company_id=doc.company_id,
-            branch_id=doc.branch_id,
-            branch_name=doc.branch.name if doc.branch else "",
-            template_version_id=doc.template_version_id,
-            deleted_at=doc.deleted_at,
-            restored_at=doc.restored_at,
-            restored_by=doc.restored_by,
-            scheduled_purge_at=doc.scheduled_purge_at,
-            permanent_delete_status=doc.permanent_delete_status,
-            permanent_delete_error=doc.permanent_delete_error,
-            purged_at=doc.purged_at,
-            invoice_number=doc.invoice_number,
-            invoice_date=doc.invoice_date.isoformat() if doc.invoice_date else None,
-            vendor_name=doc.seller_name,
-            seller_name=doc.seller_name,
-            seller_gstin=doc.seller_gstin,
-            buyer_name=doc.buyer_name,
-            buyer_gstin=doc.buyer_gstin,
-            invoice_amount=float(doc.grand_total) if doc.grand_total is not None else None,
-            grand_total=float(doc.grand_total) if doc.grand_total is not None else None,
-            currency=doc.currency or "INR",
-            thumbnail_url=f"/api/documents/{doc.id}/thumbnail",
-            file_url=f"/api/documents/{doc.id}/file",
-            tenant_id=doc.branch_id,
-            invoice_type=getattr(doc, "invoice_type", "Tax Invoice") or "Tax Invoice",
+    item_schemas = []
+    for doc in items:
+        cdt = getattr(doc, "company_document_type", None)
+        fld = getattr(doc, "folder", None)
+        item_schemas.append(
+            DocumentListItem(
+                id=doc.id,
+                original_filename=doc.original_filename,
+                mime_type=doc.mime_type,
+                file_size=doc.file_size,
+                ocr_status=doc.ocr_status,
+                sha256=doc.sha256,
+                page_count=doc.page_count,
+                error_code=doc.error_code,
+                created_at=doc.created_at,
+                uploaded_by=doc.uploaded_by,
+                uploader_name=doc.uploader.name if doc.uploader else "Unknown",
+                company_id=doc.company_id,
+                branch_id=doc.branch_id,
+                branch_name=doc.branch.name if doc.branch else "",
+                template_version_id=doc.template_version_id,
+                deleted_at=doc.deleted_at,
+                restored_at=doc.restored_at,
+                restored_by=doc.restored_by,
+                scheduled_purge_at=doc.scheduled_purge_at,
+                permanent_delete_status=doc.permanent_delete_status,
+                permanent_delete_error=doc.permanent_delete_error,
+                purged_at=doc.purged_at,
+                invoice_number=doc.invoice_number,
+                invoice_date=doc.invoice_date.isoformat() if doc.invoice_date else None,
+                vendor_name=doc.seller_name,
+                seller_name=doc.seller_name,
+                seller_gstin=doc.seller_gstin,
+                buyer_name=doc.buyer_name,
+                buyer_gstin=doc.buyer_gstin,
+                invoice_amount=float(doc.grand_total) if doc.grand_total is not None else None,
+                grand_total=float(doc.grand_total) if doc.grand_total is not None else None,
+                currency=doc.currency or "INR",
+                thumbnail_url=f"/api/documents/{doc.id}/thumbnail",
+                file_url=f"/api/documents/{doc.id}/file",
+                tenant_id=doc.branch_id,
+                document_type_id=doc.document_type_id,
+                document_type_code=cdt.code if cdt else None,
+                document_type_name=cdt.name if cdt else None,
+                document_type_is_active=cdt.is_active if cdt else None,
+                supports_invoice_subtype=cdt.supports_invoice_subtype if cdt else None,
+                invoice_type=getattr(doc, "invoice_type", None),
+                folder_id=doc.folder_id,
+                folder_name=(fld.name if (fld and fld.deleted_at is None) else None),
+                copied_from_document_id=doc.copied_from_document_id,
+            )
         )
-        for doc in items
-    ]
 
     if page is not None or paginate:
         return PaginatedDocumentResponse(
@@ -802,6 +954,124 @@ def list_documents(
         )
 
     return item_schemas
+
+
+@router.post("/bulk-move", response_model=DocumentBulkMoveResponse)
+@requires(DOCUMENT_MOVE_FOLDER)
+def bulk_move_documents(
+    request: Request,
+    payload: DocumentBulkMoveRequest,
+    db: Session = Depends(get_db),
+    auth_context: AuthContext = Depends(require_permission(DOCUMENT_MOVE_FOLDER)),
+):
+    """Move a batch of documents atomically into a target folder (or NULL = Unfiled)."""
+    from app.services.folder_service import FolderService
+
+    moved_docs, prev_folders = FolderService.move_documents(
+        db,
+        auth_context,
+        document_ids=payload.document_ids,
+        target_folder_id=payload.target_folder_id,
+    )
+    for doc in moved_docs:
+        audit.record_event(
+            db=db,
+            action=AUDIT_DOCUMENT_MOVE,
+            request=request,
+            auth_context=auth_context,
+            object_type=ObjectType.DOCUMENT,
+            object_id=doc.id,
+            metadata={
+                "document_id": doc.id,
+                "previous_folder_id": prev_folders.get(doc.id),
+                "new_folder_id": doc.folder_id,
+                "target_folder_id": payload.target_folder_id,
+                "moved_count": len(moved_docs),
+            },
+        )
+    db.commit()
+    return DocumentBulkMoveResponse(
+        moved_count=len(moved_docs),
+        target_folder_id=payload.target_folder_id,
+        documents=[_doc_to_out(d, d.uploader.name if d.uploader else "Unknown") for d in moved_docs],
+    )
+
+
+@router.post("/{doc_id}/move", response_model=DocumentOut)
+@requires(DOCUMENT_MOVE_FOLDER)
+def move_document(
+    request: Request,
+    doc_id: int,
+    payload: DocumentMoveRequest,
+    db: Session = Depends(get_db),
+    auth_context: AuthContext = Depends(require_permission(DOCUMENT_MOVE_FOLDER)),
+):
+    """Move a single document into a target folder (or NULL = Unfiled)."""
+    from app.services.folder_service import FolderService
+
+    moved_docs, prev_folders = FolderService.move_documents(
+        db,
+        auth_context,
+        document_ids=[doc_id],
+        target_folder_id=payload.target_folder_id,
+    )
+    doc = moved_docs[0]
+    audit.record_event(
+        db=db,
+        action=AUDIT_DOCUMENT_MOVE,
+        request=request,
+        auth_context=auth_context,
+        object_type=ObjectType.DOCUMENT,
+        object_id=doc.id,
+        metadata={
+            "document_id": doc.id,
+            "previous_folder_id": prev_folders.get(doc.id),
+            "new_folder_id": doc.folder_id,
+            "target_folder_id": payload.target_folder_id,
+        },
+    )
+    db.commit()
+    return _doc_to_out(doc, doc.uploader.name if doc.uploader else "Unknown")
+
+
+@router.post("/{doc_id}/copy", response_model=DocumentOut, status_code=status.HTTP_201_CREATED)
+@requires(DOCUMENT_COPY)
+def copy_document(
+    request: Request,
+    doc_id: int,
+    payload: DocumentCopyRequest,
+    db: Session = Depends(get_db),
+    auth_context: AuthContext = Depends(require_permission(DOCUMENT_COPY)),
+):
+    """Create an independent logical document copy sharing physical storage via StorageObjectReference."""
+    from app.services.folder_service import FolderService
+
+    copied, cross_branch = FolderService.copy_document(
+        db,
+        auth_context,
+        doc_id=doc_id,
+        target_folder_id=payload.target_folder_id,
+        confirm_cross_branch=payload.confirm_cross_branch,
+        new_filename=payload.new_filename,
+    )
+    audit.record_event(
+        db=db,
+        action=AUDIT_DOCUMENT_COPY,
+        request=request,
+        auth_context=auth_context,
+        object_type=ObjectType.DOCUMENT,
+        object_id=copied.id,
+        metadata={
+            "document_id": copied.id,
+            "source_document_id": doc_id,
+            "copied_from_document_id": copied.copied_from_document_id,
+            "target_folder_id": copied.folder_id,
+            "target_branch_id": copied.branch_id,
+            "cross_branch_confirmed": cross_branch,
+        },
+    )
+    db.commit()
+    return _doc_to_out(copied, auth_context.user_name)
 
 
 @router.get("/{doc_id}", response_model=DocumentOut)
@@ -841,6 +1111,9 @@ def get_document_file(
     if doc.deleted_at is not None:
         raise HTTPException(status_code=404, detail="Document not found")
 
+    storage_ok, _, _ = StorageManager.has_valid_main_storage(db, doc)
+    if not storage_ok:
+        raise HTTPException(status_code=404, detail="File not found in storage")
     storage, resolved_key = StorageManager.resolve_document_adapter(db, doc)
     if not storage.exists(resolved_key):
         raise HTTPException(status_code=404, detail="File not found in storage")
@@ -892,6 +1165,9 @@ def get_document_thumbnail(
     if doc.deleted_at is not None:
         raise HTTPException(status_code=404, detail="Document not found")
 
+    storage_ok, _, _ = StorageManager.has_valid_main_storage(db, doc)
+    if not storage_ok:
+        raise HTTPException(status_code=404, detail="File not found in storage")
     storage, resolved_key = StorageManager.resolve_document_adapter(db, doc)
     if not storage.exists(resolved_key):
         raise HTTPException(status_code=404, detail="File not found in storage")
@@ -1024,6 +1300,10 @@ def permanently_delete_document(
     DocumentAccessPolicy.verify_document_access(
         auth_context, DOCUMENT_PERMANENT_DELETE, doc, allow_deleted=True
     )
+    from app.services.folder_service import FolderService
+    FolderService._assert_branch_active(
+        db, auth_context.company_id, doc.branch_id, "permanently delete documents"
+    )
 
     filename = doc.original_filename
     res = StorageManager.permanently_delete_document(
@@ -1125,6 +1405,9 @@ def reprocess_document(
                 detail=f"Monthly AI budget exceeded for this company (${company.monthly_ai_budget_cents / 100:.2f}).",
             )
 
+    storage_ok, _, _ = StorageManager.has_valid_main_storage(db, doc)
+    if not storage_ok:
+        raise HTTPException(status_code=404, detail="File not found in storage")
     storage, resolved_key = StorageManager.resolve_document_adapter(db, doc)
     if not storage.exists(resolved_key):
         raise HTTPException(status_code=404, detail="File not found in storage")
@@ -1289,11 +1572,13 @@ Do NOT invent placeholder values like 'Extracted Seller' or '123'."""
             doc.structured_data = json.dumps(invoice_data)
             db.commit()
 
-        except Exception as exc:
-            # Do NOT save fake data — let the user know extraction failed
+        except Exception:
+            # Do NOT save fake data — let the user know extraction failed safely
+            rid = get_request_id()
+            logger.exception("AI extraction failed during invoice generation [doc_id=%s rid=%s]", doc.id, rid)
             raise HTTPException(
                 status_code=502,
-                detail=f"AI extraction failed: {exc}. Please check your configured AI provider settings or try re-processing."
+                detail=f"AI extraction failed. Please check your configured AI provider settings or try re-processing. (Reference ID: {rid})"
             )
 
     try:
@@ -1317,8 +1602,10 @@ Do NOT invent placeholder values like 'Extracted Seller' or '123'."""
         )
     except HTTPException:
         raise
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=f"Failed to generate PDF: {e}")
+    except Exception:
+        rid = get_request_id()
+        logger.exception("Failed to generate invoice PDF [doc_id=%s rid=%s]", doc.id, rid)
+        raise HTTPException(status_code=500, detail=f"Failed to generate PDF. (Reference ID: {rid})")
 
 
 @router.get("/{doc_id}/copies")
@@ -1435,7 +1722,56 @@ def get_historical_supplier_copy_pdf(
     )
 
 
+@router.patch("/{doc_id}/classification", response_model=DocumentOut)
+@requires(DOCUMENT_CLASSIFY)
+def update_document_classification(
+    request: Request,
+    doc_id: int,
+    payload: DocumentClassificationUpdateRequest,
+    db: Session = Depends(get_db),
+    auth_context: AuthContext = Depends(require_permission(DOCUMENT_CLASSIFY)),
+):
+    """Update a document's business document type and conditional invoice subtype."""
+    from app.services.document_type_service import DocumentTypeService
+
+    repo = DocumentRepository(db, auth_context)
+    doc = repo.get_by_id_or_404(doc_id)
+    DocumentAccessPolicy.verify_document_access(auth_context, DOCUMENT_CLASSIFY, doc)
+    from app.services.folder_service import FolderService
+    FolderService._assert_branch_active(
+        db, auth_context.company_id, doc.branch_id, "update document classification"
+    )
+
+    cdt, _ = DocumentTypeService.resolve_for_upload(db, auth_context.company_id, payload.document_type_id)
+    prev_doc_type_id = doc.document_type_id
+    doc.document_type_id = cdt.id
+    if cdt.supports_invoice_subtype:
+        doc.invoice_type = payload.invoice_type or doc.invoice_type or "Tax Invoice"
+    else:
+        doc.invoice_type = None
+
+    audit.record_event(
+        db=db,
+        action=AUDIT_DOCUMENT_CLASSIFICATION_UPDATE,
+        request=request,
+        auth_context=auth_context,
+        object_type=ObjectType.DOCUMENT,
+        object_id=doc.id,
+        metadata={
+            "previous_document_type_id": prev_doc_type_id,
+            "new_document_type_id": cdt.id,
+            "document_type_code": cdt.code,
+            "document_type_name": cdt.name,
+        },
+    )
+    db.commit()
+    db.refresh(doc)
+    return _doc_to_out(doc, doc.uploader.name if doc.uploader else "Unknown")
+
+
 def _doc_to_out(doc: Document, uploader_name: str) -> DocumentOut:
+    cdt = getattr(doc, "company_document_type", None)
+    fld = getattr(doc, "folder", None)
     return DocumentOut(
         id=doc.id,
         original_filename=doc.original_filename,
@@ -1461,5 +1797,13 @@ def _doc_to_out(doc: Document, uploader_name: str) -> DocumentOut:
         permanent_delete_error=doc.permanent_delete_error,
         purged_at=doc.purged_at,
         tenant_id=doc.branch_id,
-        invoice_type=getattr(doc, "invoice_type", "Tax Invoice") or "Tax Invoice",
+        document_type_id=doc.document_type_id,
+        document_type_code=cdt.code if cdt else None,
+        document_type_name=cdt.name if cdt else None,
+        document_type_is_active=cdt.is_active if cdt else None,
+        supports_invoice_subtype=cdt.supports_invoice_subtype if cdt else None,
+        invoice_type=getattr(doc, "invoice_type", None),
+        folder_id=doc.folder_id,
+        folder_name=(fld.name if (fld and fld.deleted_at is None) else None),
+        copied_from_document_id=doc.copied_from_document_id,
     )

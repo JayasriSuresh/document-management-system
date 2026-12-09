@@ -2,9 +2,12 @@ import React, { useState, useEffect } from 'react';
 import { api } from '../api';
 
 export default function MfaModal({
-  mode, // 'challenge' | 'mandatory_enroll' | 'self_enroll'
+  mode, // 'challenge' | 'mandatory_enroll' | 'self_enroll' | 'reset_status'
   mfaPendingToken,
   mfaEnrollmentToken,
+  mfaResetSessionToken,
+  mfaResetState,
+  mfaResetMeta,
   portalConfig,
   onSuccess,
   onCancel,
@@ -14,6 +17,13 @@ export default function MfaModal({
   const [recoveryCode, setRecoveryCode] = useState('');
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(false);
+
+  // MFA Reset Request modal states
+  const [showResetRequestForm, setShowResetRequestForm] = useState(false);
+  const [resetReason, setResetReason] = useState('');
+  const [resetResult, setResetResult] = useState(null);
+  const [statusData, setStatusData] = useState(null);
+  const [resendMessage, setResendMessage] = useState('');
 
   // Enrollment states
   const [enrollStep, setEnrollStep] = useState(1); // 1: QR & Code, 2: Recovery Codes
@@ -50,6 +60,55 @@ export default function MfaModal({
       ignore = true;
     };
   }, [mode]);
+
+  useEffect(() => {
+    let ignore = false;
+    if (mode === 'reset_status' && mfaResetSessionToken) {
+      api.getMfaResetStatus(mfaResetSessionToken)
+        .then((res) => { if (!ignore) setStatusData(res); })
+        .catch(() => {});
+    }
+    return () => { ignore = true; };
+  }, [mode, mfaResetSessionToken]);
+
+  const handleSubmitResetRequest = async (e) => {
+    e.preventDefault();
+    setError('');
+    const trimmed = resetReason.trim();
+    if (trimmed.length < 10) {
+      setError('Please enter at least 10 characters explaining why you need an MFA reset.');
+      return;
+    }
+    if (trimmed.length > 1000) {
+      setError('Reason cannot exceed 1000 characters.');
+      return;
+    }
+    setLoading(true);
+    try {
+      const tokenToUse = mfaResetSessionToken || mfaPendingToken;
+      const res = await api.submitMfaResetRequest(tokenToUse, trimmed);
+      setResetResult(res);
+      setShowResetRequestForm(false);
+    } catch (err) {
+      setError(err.message || 'Failed to submit MFA reset request.');
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const handleResendEmail = async () => {
+    setError('');
+    setResendMessage('');
+    setLoading(true);
+    try {
+      const res = await api.resendMfaResetEmail(mfaResetSessionToken);
+      setResendMessage(res.message || 'Verification link resent to your registered email address.');
+    } catch (err) {
+      setError(err.message || 'Failed to resend verification email.');
+    } finally {
+      setLoading(false);
+    }
+  };
 
   // Handle Step 2 login challenge submission
   const handleChallengeSubmit = async (e) => {
@@ -173,7 +232,7 @@ export default function MfaModal({
       >
 
         {/* ── 1. LOGIN CHALLENGE MODE ────────────────────────────────────────── */}
-        {mode === 'challenge' && (
+        {mode === 'challenge' && !showResetRequestForm && !resetResult && (
           <div>
             <div style={{ textAlign: 'center', marginBottom: '20px' }}>
               <div
@@ -307,7 +366,7 @@ export default function MfaModal({
                 {loading ? 'Verifying...' : 'Verify & Continue'}
               </button>
 
-              <div style={{ display: 'flex', justifyContent: 'center', marginTop: '10px' }}>
+              <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: '8px', marginTop: '10px' }}>
                 <button
                   type="button"
                   onClick={() => {
@@ -325,6 +384,25 @@ export default function MfaModal({
                   }}
                 >
                   {useRecovery ? '← Back to Authenticator App Code' : 'Having trouble? Use an emergency recovery code'}
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    setError('');
+                    setShowResetRequestForm(true);
+                  }}
+                  style={{
+                    background: 'none',
+                    border: 'none',
+                    color: '#0284c7',
+                    fontSize: '12.5px',
+                    fontWeight: 600,
+                    cursor: 'pointer',
+                    textDecoration: 'underline',
+                  }}
+                >
+                  Request MFA Reset
                 </button>
               </div>
 
@@ -346,6 +424,171 @@ export default function MfaModal({
                 </div>
               )}
             </form>
+          </div>
+        )}
+
+        {/* ── 1B. MFA RESET REQUEST FORM / CONFIRMATION / STATUS ─────────────── */}
+        {(showResetRequestForm || resetResult || mode === 'reset_status') && (
+          <div>
+            {resetResult ? (
+              <div>
+                <h2 style={{ fontSize: '19px', fontWeight: 700, color: '#0f172a', margin: '0 0 8px' }}>
+                  MFA Reset Request Sent
+                </h2>
+                <p style={{ fontSize: '13.5px', color: '#334155', lineHeight: 1.55, margin: '0 0 14px' }}>
+                  {resetResult.message}
+                </p>
+                {resetResult.sole_master_admin_break_glass_required && (
+                  <div style={{ backgroundColor: '#fffbeb', border: '1px solid #fde68a', color: '#92400e', padding: '10px 12px', borderRadius: '8px', fontSize: '12.5px', marginBottom: '14px' }}>
+                    <strong>Sole Master Admin Notice:</strong> No peer Master Admin exists to approve this request via the web portal. An authorized operator must run the restricted server break-glass CLI (<code>python -m app.cli.break_glass_mfa_reset</code>).
+                  </div>
+                )}
+                <p style={{ fontSize: '12.5px', color: '#64748b', margin: '0 0 16px' }}>
+                  Request ID: <strong>#{resetResult.request_id}</strong> &middot; Assigned Review Tier: <strong>{resetResult.current_escalation_tier}</strong>. Once approved, check your registered email for the verification link before enrolling a new authenticator.
+                </p>
+                {onCancel && (
+                  <button
+                    type="button"
+                    onClick={onCancel}
+                    style={{ width: '100%', padding: '11px', borderRadius: '8px', border: 'none', backgroundColor: '#0f172a', color: '#ffffff', fontWeight: 600, fontSize: '13.5px', cursor: 'pointer' }}
+                  >
+                    Back to Sign In
+                  </button>
+                )}
+              </div>
+            ) : showResetRequestForm ? (
+              <div>
+                <h2 style={{ fontSize: '19px', fontWeight: 700, color: '#0f172a', margin: '0 0 8px' }}>
+                  Request MFA Reset
+                </h2>
+                <p style={{ fontSize: '13px', color: '#475569', lineHeight: 1.5, margin: '0 0 14px' }}>
+                  You can request an administrator-approved MFA reset if you lost access to both your authenticator app and emergency recovery codes. After an administrator verifies your identity and approves, a one-time verification link will be sent to your registered email before you can enroll a replacement authenticator.
+                </p>
+                <form onSubmit={handleSubmitResetRequest}>
+                  <label style={{ display: 'block', fontSize: '12px', fontWeight: 600, color: '#334155', marginBottom: '6px' }}>
+                    Reason for MFA Reset * (10–1000 characters)
+                  </label>
+                  <textarea
+                    rows={4}
+                    minLength={10}
+                    maxLength={1000}
+                    required
+                    placeholder="Explain how you lost access to your authenticator app and recovery codes..."
+                    value={resetReason}
+                    onChange={(e) => setResetReason(e.target.value)}
+                    style={{ width: '100%', padding: '10px 12px', borderRadius: '8px', border: '1px solid #cbd5e1', fontSize: '13px', boxSizing: 'border-box', marginBottom: '6px' }}
+                  />
+                  <div style={{ fontSize: '11px', color: '#64748b', textAlign: 'right', marginBottom: '12px' }}>
+                    {resetReason.trim().length} / 1000
+                  </div>
+                  {error && (
+                    <div style={{ backgroundColor: '#fef2f2', border: '1px solid #fecaca', color: '#b91c1c', padding: '10px 12px', borderRadius: '8px', fontSize: '12.5px', marginBottom: '12px' }}>
+                      {error}
+                    </div>
+                  )}
+                  <div style={{ display: 'flex', gap: '8px' }}>
+                    <button
+                      type="button"
+                      disabled={loading}
+                      onClick={() => {
+                        setShowResetRequestForm(false);
+                        setError('');
+                      }}
+                      style={{ flex: 1, padding: '10px', borderRadius: '8px', border: '1px solid #cbd5e1', backgroundColor: '#ffffff', color: '#334155', fontWeight: 600, fontSize: '13px', cursor: 'pointer' }}
+                    >
+                      Cancel
+                    </button>
+                    <button
+                      type="submit"
+                      disabled={loading || resetReason.trim().length < 10}
+                      style={{ flex: 1.4, padding: '10px', borderRadius: '8px', border: 'none', backgroundColor: loading || resetReason.trim().length < 10 ? '#94a3b8' : '#0284c7', color: '#ffffff', fontWeight: 600, fontSize: '13px', cursor: 'pointer' }}
+                    >
+                      {loading ? 'Submitting...' : 'Submit Request'}
+                    </button>
+                  </div>
+                </form>
+              </div>
+            ) : (
+              <div>
+                {(() => {
+                  const st = statusData?.mfa_reset_state || mfaResetState;
+                  const canSubmit = statusData ? statusData.can_submit_new_request : (st === 'window_expired');
+                  const canResend = statusData ? statusData.can_resend_email : (st === 'awaiting_email_verification');
+                  const expAt = statusData?.enrollment_window_expires_at || mfaResetMeta?.enrollment_window_expires_at;
+                  const cdUntil = statusData?.cooldown_until || mfaResetMeta?.cooldown_until;
+
+                  return (
+                    <div>
+                      <h2 style={{ fontSize: '19px', fontWeight: 700, color: '#0f172a', margin: '0 0 8px' }}>
+                        MFA Recovery Status
+                      </h2>
+                      {st === 'awaiting_email_verification' && (
+                        <div style={{ fontSize: '13.5px', color: '#334155', lineHeight: 1.55, marginBottom: '14px' }}>
+                          Your MFA reset has been approved. Please open the one-time verification link sent to your registered email address{expAt ? ` before ${new Date(expAt).toLocaleString()}` : ''}.
+                        </div>
+                      )}
+                      {st === 'pending_approval' && (
+                        <div style={{ fontSize: '13.5px', color: '#334155', lineHeight: 1.55, marginBottom: '14px' }}>
+                          Your MFA reset request (#{statusData?.request_id || mfaResetMeta?.mfa_reset_request_id}) is pending administrator review. Access remains restricted until approved and verified via email.
+                        </div>
+                      )}
+                      {st === 'denied_cooldown' && (
+                        <div style={{ fontSize: '13.5px', color: '#b91c1c', lineHeight: 1.55, marginBottom: '14px' }}>
+                          Your previous MFA reset request was denied.{statusData?.decision_note ? ` Note: "${statusData.decision_note}".` : ''} {cdUntil ? `You may submit a new request after ${new Date(cdUntil).toLocaleString()}.` : ''}
+                        </div>
+                      )}
+                      {(st === 'window_expired' || (!st && canSubmit)) && (
+                        <div style={{ fontSize: '13.5px', color: '#92400e', backgroundColor: '#fffbeb', border: '1px solid #fde68a', borderRadius: '8px', padding: '12px', lineHeight: 1.55, marginBottom: '14px' }}>
+                          Your 24-hour MFA reset enrollment window has expired before completion. Your account remains locked in reset-required state—submit a new MFA reset request for administrator approval.
+                        </div>
+                      )}
+
+                      {resendMessage && (
+                        <div style={{ backgroundColor: '#f0fdf4', border: '1px solid #bbf7d0', color: '#166534', padding: '10px 12px', borderRadius: '8px', fontSize: '12.5px', marginBottom: '12px' }}>
+                          {resendMessage}
+                        </div>
+                      )}
+                      {error && (
+                        <div style={{ backgroundColor: '#fef2f2', border: '1px solid #fecaca', color: '#b91c1c', padding: '10px 12px', borderRadius: '8px', fontSize: '12.5px', marginBottom: '12px' }}>
+                          {error}
+                        </div>
+                      )}
+
+                      <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
+                        {canResend && (
+                          <button
+                            type="button"
+                            disabled={loading}
+                            onClick={handleResendEmail}
+                            style={{ width: '100%', padding: '10px', borderRadius: '8px', border: 'none', backgroundColor: '#0284c7', color: '#ffffff', fontWeight: 600, fontSize: '13.5px', cursor: 'pointer' }}
+                          >
+                            {loading ? 'Sending...' : 'Resend Verification Email'}
+                          </button>
+                        )}
+                        {canSubmit && (
+                          <button
+                            type="button"
+                            onClick={() => { setError(''); setShowResetRequestForm(true); }}
+                            style={{ width: '100%', padding: '10px', borderRadius: '8px', border: 'none', backgroundColor: '#0284c7', color: '#ffffff', fontWeight: 600, fontSize: '13.5px', cursor: 'pointer' }}
+                          >
+                            Request MFA Reset
+                          </button>
+                        )}
+                        {onCancel && (
+                          <button
+                            type="button"
+                            onClick={onCancel}
+                            style={{ width: '100%', padding: '10px', borderRadius: '8px', border: '1px solid #cbd5e1', backgroundColor: '#ffffff', color: '#334155', fontWeight: 600, fontSize: '13px', cursor: 'pointer' }}
+                          >
+                            Back to Sign In
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  );
+                })()}
+              </div>
+            )}
           </div>
         )}
 

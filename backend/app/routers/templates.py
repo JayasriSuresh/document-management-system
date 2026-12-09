@@ -21,7 +21,7 @@ from pydantic import BaseModel, Field, ConfigDict
 from sqlalchemy.orm import Session
 
 from app.database import get_db
-from app.context import AuthContext
+from app.context import AuthContext, MasterAdminContext
 from app.auth.dependencies import require_permission
 from app.auth.permissions import (
     TEMPLATE_VIEW,
@@ -163,6 +163,11 @@ def list_templates(
     auth_context: AuthContext = Depends(require_permission(TEMPLATE_VIEW)),
 ):
     """List templates accessible to the authenticated company and branch scope."""
+    if isinstance(auth_context, MasterAdminContext):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Master Admin cannot access tenant templates.",
+        )
     status_filter = None if include_inactive else "active"
     user_branch_ids = None if auth_context.is_global_admin else auth_context.assigned_branch_ids
 
@@ -255,6 +260,8 @@ def get_template(
     auth_context: AuthContext = Depends(require_permission(TEMPLATE_VIEW)),
 ):
     """Retrieve details for a specific template."""
+    if isinstance(auth_context, MasterAdminContext):
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Master Admin cannot access tenant templates.")
     try:
         template = TemplateService.get_template(db, template_id, auth_context.company_id)
         # Branch scope authorization check
@@ -342,6 +349,8 @@ def list_template_versions(
     auth_context: AuthContext = Depends(require_permission(TEMPLATE_VIEW)),
 ):
     """List all sequential versions for a template."""
+    if isinstance(auth_context, MasterAdminContext):
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Master Admin cannot access tenant templates.")
     template = TemplateService.get_template(db, template_id, auth_context.company_id)
     versions = (
         db.query(TemplateVersion)
@@ -360,6 +369,8 @@ def get_template_version_detail(
     auth_context: AuthContext = Depends(require_permission(TEMPLATE_VIEW)),
 ):
     """Retrieve full schema and validation rules for a specific version."""
+    if isinstance(auth_context, MasterAdminContext):
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Master Admin cannot access tenant templates.")
     TemplateService.get_template(db, template_id, auth_context.company_id)
     version = db.query(TemplateVersion).filter(
         TemplateVersion.id == version_id,

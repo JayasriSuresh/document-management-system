@@ -173,6 +173,8 @@ def _build_sales_invoice_out(db: Session, invoice: Invoice) -> SalesInvoiceOut:
         company_id=invoice.company_id,
         branch_id=invoice.branch_id,
         branch_name=branch_name,
+        folder_id=invoice.folder_id,
+        folder_name=invoice.folder.name if (invoice.folder and invoice.folder.deleted_at is None) else None,
         kind=invoice.kind,
         status=invoice.status,
         invoice_number=invoice.invoice_number,
@@ -218,7 +220,7 @@ def _build_sales_invoice_out(db: Session, invoice: Invoice) -> SalesInvoiceOut:
 @requires(INVOICE_SALES_CREATE)
 def preview_tax(
     data: TaxPreviewRequest,
-    ctx: AuthContext = Depends(get_auth_context),
+    ctx: AuthContext = Depends(require_permission(INVOICE_SALES_CREATE)),
 ):
     """
     Simulates pure-Decimal GST tax calculation without persisting anything to the database.
@@ -313,7 +315,7 @@ def create_draft(
 async def upload_temporary_signature(
     file: UploadFile = File(...),
     db: Session = Depends(get_db),
-    ctx: AuthContext = Depends(get_auth_context),
+    ctx: AuthContext = Depends(require_permission(INVOICE_SALES_CREATE)),
 ):
     if isinstance(ctx, MasterAdminContext):
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Not accessible to master admin")
@@ -438,6 +440,8 @@ def get_temporary_signature_image(
 ):
     if isinstance(ctx, MasterAdminContext):
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Not accessible to master admin")
+    if INVOICE_SALES_VIEW not in ctx.permissions and INVOICE_SALES_CREATE not in ctx.permissions:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Permission denied")
 
     token_hash = hashlib.sha256(token.encode("utf-8")).hexdigest()
     rec = (
@@ -450,6 +454,12 @@ def get_temporary_signature_image(
     )
     if not rec:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Temporary signature not found")
+    if not ctx.is_global_admin:
+        if "document.view_branch" in ctx.permissions:
+            if rec.branch_id not in ctx.assigned_branch_ids:
+                raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Temporary signature not found")
+        elif rec.user_id != ctx.user_id or rec.branch_id != ctx.branch_id:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Temporary signature not found")
 
     now = datetime.now(timezone.utc) if rec.expires_at.tzinfo else datetime.utcnow()
     if rec.expires_at < now:
@@ -476,6 +486,8 @@ def get_signature_image(
 ):
     if isinstance(ctx, MasterAdminContext):
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Not accessible to master admin")
+    if INVOICE_SALES_VIEW not in ctx.permissions:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Permission denied")
 
     sig = (
         db.query(SalesInvoiceSignature)
@@ -487,6 +499,17 @@ def get_signature_image(
     )
     if not sig:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Signature not found")
+
+    parent_invoice = (
+        db.query(Invoice)
+        .filter(
+            Invoice.id == sig.invoice_id,
+            Invoice.company_id == ctx.company_id,
+            Invoice.deleted_at.is_(None),
+        )
+        .first()
+    )
+    DocumentAccessPolicy.verify_invoice_access(ctx, INVOICE_SALES_VIEW, parent_invoice)
 
     from app.services.storage_manager import StorageManager
     sig_adp, resolved_key = StorageManager.resolve_readable_adapter(sig.storage_key, db=db)
@@ -564,6 +587,8 @@ def get_sales_invoice(
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Sales invoice not found")
 
     DocumentAccessPolicy.verify_invoice_access(ctx, INVOICE_SALES_VIEW, invoice)
+
+    DocumentAccessPolicy.verify_invoice_access(ctx, INVOICE_SALES_VIEW, invoice)
     return _build_sales_invoice_out(db, invoice)
 
 
@@ -619,6 +644,8 @@ def get_sales_invoice_pdf(
     )
     if not invoice or invoice.kind != "generated":
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Sales invoice not found")
+
+    DocumentAccessPolicy.verify_invoice_access(ctx, INVOICE_SALES_VIEW, invoice)
 
     if invoice.status not in ("approved", "cancelled"):
         raise HTTPException(

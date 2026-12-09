@@ -1170,6 +1170,8 @@ def export_dashboard_csv(
     date_from: Optional[str] = Query(default=None, description="Start date (YYYY-MM-DD or ISO)"),
     date_to: Optional[str] = Query(default=None, description="End date (YYYY-MM-DD or ISO)"),
     branch_id: Optional[int] = Query(default=None, description="Optional branch ID filter"),
+    folder_id: Optional[int] = Query(default=None, description="Optional folder ID filter"),
+    unfiled_only: bool = Query(default=False, description="Export only Unfiled documents (folder_id IS NULL)"),
     auth_ctx: AuthContext = Depends(require_permission(BRANCH_VIEW)),
     db: Session = Depends(get_db),
 ):
@@ -1196,8 +1198,9 @@ def export_dashboard_csv(
     # 1. Company vs Branch Scope Authorization
     if branch_id is None:
         if not has_company_view:
-            if auth_ctx.assigned_branch_ids and len(auth_ctx.assigned_branch_ids) == 1:
-                branch_id = auth_ctx.assigned_branch_ids[0]
+            assigned = auth_ctx.assigned_branch_ids
+            if assigned and len(assigned) == 1:
+                branch_id = next(iter(assigned))
             else:
                 raise HTTPException(
                     status_code=status.HTTP_403_FORBIDDEN,
@@ -1224,6 +1227,22 @@ def export_dashboard_csv(
                     detail=f"Permission denied: You are not authorized to export data for branch #{branch_id}.",
                 )
 
+    if folder_id is not None and unfiled_only:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Cannot combine folder_id and unfiled_only filters.",
+        )
+
+    if clean_type == "ai-usage" and (folder_id is not None or unfiled_only):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Folder filtering is not supported for AI usage CSV exports.",
+        )
+
+    if folder_id is not None:
+        from app.services.folder_service import FolderService
+        FolderService.assert_folder_filter_readable(db, auth_ctx, folder_id)
+
     start_dt = parse_date_boundary(date_from, is_end=False)
     end_dt = parse_date_boundary(date_to, is_end=True)
 
@@ -1231,13 +1250,22 @@ def export_dashboard_csv(
     filename = f"{auth_ctx.company_code.lower()}_{clean_type}_{date_label}.csv"
 
     if clean_type == "documents":
-        generator = generate_documents_csv(db, auth_ctx, start_dt, end_dt, branch_id)
+        generator = generate_documents_csv(
+            db, auth_ctx, start_dt, end_dt, branch_id,
+            folder_id=folder_id, unfiled_only=unfiled_only,
+        )
     elif clean_type == "ai-usage":
         generator = generate_ai_usage_csv(db, auth_ctx, start_dt, end_dt, branch_id)
     elif clean_type == "failed-jobs":
-        generator = generate_failed_jobs_csv(db, auth_ctx, start_dt, end_dt, branch_id)
+        generator = generate_failed_jobs_csv(
+            db, auth_ctx, start_dt, end_dt, branch_id,
+            folder_id=folder_id, unfiled_only=unfiled_only,
+        )
     elif clean_type == "invoices":
-        generator = generate_invoices_csv(db, auth_ctx, start_dt, end_dt, branch_id)
+        generator = generate_invoices_csv(
+            db, auth_ctx, start_dt, end_dt, branch_id,
+            folder_id=folder_id, unfiled_only=unfiled_only,
+        )
     else:
         raise HTTPException(status_code=400, detail="Unsupported export type.")
 

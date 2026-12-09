@@ -29,7 +29,9 @@ from app.context import AuthContext
 from app.models import (
     AIProcessingLog,
     Branch,
+    CompanyDocumentType,
     Document,
+    Folder,
     Invoice,
     ProcessingJob,
 )
@@ -76,6 +78,8 @@ def generate_documents_csv(
     start_dt: Optional[datetime] = None,
     end_dt: Optional[datetime] = None,
     branch_id: Optional[int] = None,
+    folder_id: Optional[int] = None,
+    unfiled_only: bool = False,
 ) -> Generator[str, None, None]:
     """Stream documents report as CSV."""
     buf = io.StringIO()
@@ -88,6 +92,10 @@ def generate_documents_csv(
     headers = [
         "Document ID",
         "Original Filename",
+        "Document Type",
+        "Invoice Subtype",
+        "Folder ID",
+        "Folder Name",
         "Branch ID",
         "Branch Name",
         "Status",
@@ -103,10 +111,22 @@ def generate_documents_csv(
     yield _format_csv_row(writer, buf, headers)
 
     # 3. Data Query
-    query = scope_filter(auth_ctx, db.query(Document, Branch), Document, include_deleted=False)
+    query = scope_filter(auth_ctx, db.query(Document, Branch, CompanyDocumentType, Folder), Document, include_deleted=False)
     query = query.outerjoin(Branch, Document.branch_id == Branch.id)
+    query = query.outerjoin(
+        CompanyDocumentType,
+        (Document.company_id == CompanyDocumentType.company_id) & (Document.document_type_id == CompanyDocumentType.id),
+    )
+    query = query.outerjoin(
+        Folder,
+        (Document.company_id == Folder.company_id) & (Document.folder_id == Folder.id) & Folder.deleted_at.is_(None),
+    )
     if branch_id is not None:
         query = query.filter(Document.branch_id == branch_id)
+    if unfiled_only:
+        query = query.filter(Document.folder_id.is_(None))
+    elif folder_id is not None:
+        query = query.filter(Document.folder_id == folder_id)
     if start_dt:
         query = query.filter(Document.created_at >= start_dt)
     if end_dt:
@@ -115,12 +135,16 @@ def generate_documents_csv(
     query = query.order_by(Document.created_at.desc())
 
     # Stream rows
-    for doc, br in query.yield_per(500):
+    for doc, br, cdt, fld in query.yield_per(500):
         mb = round(float(doc.file_size or 0) / (1024 * 1024), 2)
         status_val = doc.ocr_status.value if hasattr(doc.ocr_status, "value") else str(doc.ocr_status)
         row = [
             doc.id,
             doc.original_filename,
+            cdt.name if cdt else "",
+            doc.invoice_type or "",
+            doc.folder_id if doc.folder_id is not None else "",
+            fld.name if fld else ("Unfiled" if doc.folder_id is None else ""),
             doc.branch_id,
             br.name if br else f"Branch #{doc.branch_id}",
             status_val,
@@ -239,6 +263,8 @@ def generate_failed_jobs_csv(
     start_dt: Optional[datetime] = None,
     end_dt: Optional[datetime] = None,
     branch_id: Optional[int] = None,
+    folder_id: Optional[int] = None,
+    unfiled_only: bool = False,
 ) -> Generator[str, None, None]:
     """Stream background processing jobs as CSV."""
     buf = io.StringIO()
@@ -266,9 +292,15 @@ def generate_failed_jobs_csv(
 
     query = (
         db.query(ProcessingJob, Document, Branch)
-        .outerjoin(Document, ProcessingJob.document_id == Document.id)
+        .outerjoin(
+            Document,
+            (ProcessingJob.document_id == Document.id) & (ProcessingJob.company_id == Document.company_id),
+        )
         .outerjoin(Branch, ProcessingJob.branch_id == Branch.id)
-        .filter(ProcessingJob.company_id == auth_ctx.company_id)
+        .filter(
+            ProcessingJob.company_id == auth_ctx.company_id,
+            ProcessingJob.status == "failed",
+        )
     )
 
     if not auth_ctx.is_global_admin and DOCUMENT_VIEW_COMPANY not in auth_ctx.permissions:
@@ -279,6 +311,21 @@ def generate_failed_jobs_csv(
     else:
         if branch_id is not None:
             query = query.filter(ProcessingJob.branch_id == branch_id)
+
+    if unfiled_only:
+        query = query.filter(
+            Document.id.isnot(None),
+            Document.folder_id.is_(None),
+            Document.deleted_at.is_(None),
+            Document.purged_at.is_(None),
+        )
+    elif folder_id is not None:
+        query = query.filter(
+            Document.id.isnot(None),
+            Document.folder_id == folder_id,
+            Document.deleted_at.is_(None),
+            Document.purged_at.is_(None),
+        )
 
     if start_dt:
         query = query.filter(ProcessingJob.created_at >= start_dt)
@@ -316,6 +363,8 @@ def generate_invoices_csv(
     start_dt: Optional[datetime] = None,
     end_dt: Optional[datetime] = None,
     branch_id: Optional[int] = None,
+    folder_id: Optional[int] = None,
+    unfiled_only: bool = False,
 ) -> Generator[str, None, None]:
     """Stream invoices report as CSV."""
     buf = io.StringIO()
@@ -350,6 +399,18 @@ def generate_invoices_csv(
 
     query = scope_filter(auth_ctx, db.query(Invoice, Branch), Invoice, include_deleted=False)
     query = query.outerjoin(Branch, Invoice.branch_id == Branch.id)
+    if unfiled_only or folder_id is not None:
+        query = query.join(
+            Document,
+            (Invoice.company_id == Document.company_id) & (Invoice.document_id == Document.id),
+        ).filter(
+            Document.deleted_at.is_(None),
+            Document.purged_at.is_(None),
+        )
+        if unfiled_only:
+            query = query.filter(Document.folder_id.is_(None))
+        else:
+            query = query.filter(Document.folder_id == folder_id)
 
     if branch_id is not None:
         query = query.filter(Invoice.branch_id == branch_id)

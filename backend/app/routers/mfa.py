@@ -35,6 +35,7 @@ from app.context import (
     resolve_user_permissions_and_assignments,
 )
 from app.database import get_db
+from app.middleware import get_request_id
 from app.models import (
     AccountStatus,
     Branch,
@@ -60,6 +61,16 @@ from app.schemas import (
     MfaRecoveryVerifyRequest,
     MfaRegenerateRecoveryRequest,
     MfaRegenerateRecoveryResponse,
+    MfaResetApproveRequest,
+    MfaResetDenyRequest,
+    MfaResetEmailVerifyRequest,
+    MfaResetEmailVerifyResponse,
+    MfaResetRequestDetailOut,
+    MfaResetRequestListItem,
+    MfaResetRequestSubmit,
+    MfaResetRequestSubmitResponse,
+    MfaResetResendEmailRequest,
+    MfaResetStatusResponse,
     MfaStatusResponse,
     MfaVerifyRequest,
     PlatformMfaPolicyRequest,
@@ -69,8 +80,11 @@ from app.schemas import (
     UserRoleAssignmentOut,
 )
 from app.services.mfa_service import MfaService
+from app.services.mfa_reset_service import MfaResetService
+from app.services.notification_outbox_service import NotificationOutboxService
 from app.services.rate_limit_service import rate_limit_service
 from app.services.session_service import session_service
+from app.audit.service import extract_client_ip, extract_user_agent
 from app.audit import (
     audit,
     ActorType,
@@ -140,17 +154,18 @@ def _resolve_caller_identity(
     except HTTPException:
         raise
     except Exception as e:
+        logger.warning("MFA caller token validation failed [rid=%s]: %s", get_request_id(), e)
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
-            detail=f"Invalid or expired token: {e}",
+            detail="Invalid or expired token.",
             headers={"WWW-Authenticate": "Bearer"},
         )
 
     t_type = payload.get("token_type")
-    if t_type == "mfa_pending":
+    if t_type in ("mfa_pending", "mfa_reset_session"):
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="MFA pending token cannot perform enrollment.",
+            detail="Intermediate authentication token cannot perform MFA enrollment.",
         )
     if t_type == "mfa_enrollment_required" and not allow_enrollment_token:
         raise HTTPException(
@@ -166,6 +181,14 @@ def _resolve_caller_identity(
         admin = db.query(MasterAdmin).filter_by(id=admin_id).first() if admin_id else None
         if not admin or admin.status != AccountStatus.ACTIVE:
             raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid administrator identity.")
+        claim_tv = payload.get("token_version")
+        if claim_tv is not None and claim_tv != admin.token_version:
+            raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Session revoked: please log in again.")
+        if getattr(admin, "mfa_reset_required", False) and not (allow_enrollment_token and t_type == "mfa_enrollment_required"):
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail="MFA reset in progress: registered email verification is required.",
+            )
 
         return {
             "identity_type": "master_admin",
@@ -175,6 +198,7 @@ def _resolve_caller_identity(
             "admin": admin,
             "user": None,
             "is_enrollment_token": (t_type == "mfa_enrollment_required"),
+            "reset_request_id": payload.get("reset_request_id"),
             "portal": "platform",
             "token": token,
         }
@@ -183,6 +207,16 @@ def _resolve_caller_identity(
         user = db.query(User).filter_by(id=user_id).first() if user_id else None
         if not user or user.status != AccountStatus.ACTIVE:
             raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid user identity.")
+        if user.company and user.company.status == CompanyStatus.SUSPENDED:
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Company account is suspended.")
+        claim_tv = payload.get("token_version")
+        if claim_tv is not None and claim_tv != user.token_version:
+            raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Session revoked: please log in again.")
+        if getattr(user, "mfa_reset_required", False) and not (allow_enrollment_token and t_type == "mfa_enrollment_required"):
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail="MFA reset in progress: registered email verification is required.",
+            )
 
         portal = "company" if user.role == UserRole.GLOBAL_ADMIN else "app"
         return {
@@ -193,6 +227,7 @@ def _resolve_caller_identity(
             "admin": None,
             "user": user,
             "is_enrollment_token": (t_type == "mfa_enrollment_required"),
+            "reset_request_id": payload.get("reset_request_id"),
             "portal": portal,
             "token": token,
         }
@@ -241,6 +276,14 @@ def enroll_start(
                 status_code=status.HTTP_403_FORBIDDEN,
                 detail="Individual self-enrollment is disabled for your role. Contact your administrator.",
             )
+
+    target_identity_obj = ident["admin"] if ident["identity_type"] == "master_admin" else ident["user"]
+    MfaResetService.validate_enrollment_allowed(
+        db=db,
+        identity_type=ident["identity_type"],
+        identity=target_identity_obj,
+        reset_request_id=ident.get("reset_request_id"),
+    )
 
     result = MfaService.start_enrollment(
         db=db,
@@ -295,12 +338,31 @@ def enroll_verify(
     client_ip = request.client.host if request.client else "unknown"
     user_agent = request.headers.get("user-agent", "")
 
+    target_identity_obj = ident["admin"] if ident["identity_type"] == "master_admin" else ident["user"]
+    active_reset_req = MfaResetService.validate_enrollment_allowed(
+        db=db,
+        identity_type=ident["identity_type"],
+        identity=target_identity_obj,
+        reset_request_id=ident.get("reset_request_id"),
+    )
+
     recovery_codes = MfaService.verify_and_enable(
         db=db,
         identity_type=ident["identity_type"],
         identity_id=ident["identity_id"],
         code=payload.code,
     )
+
+    alert_outbox_ids = []
+    if active_reset_req is not None:
+        alert_outbox_ids = MfaResetService.complete_reset_enrollment(
+            db=db,
+            identity_type=ident["identity_type"],
+            identity=target_identity_obj,
+            req=active_reset_req,
+            client_ip=client_ip,
+            user_agent=user_agent,
+        )
 
     actor_type = ActorType.MASTER_ADMIN if ident["identity_type"] == "master_admin" else ActorType.COMPANY_USER
     company_id = getattr(ident["user"], "company_id", None) if ident["user"] else None
@@ -424,6 +486,12 @@ def enroll_verify(
 
     db.commit()
 
+    if alert_outbox_ids:
+        try:
+            NotificationOutboxService.dispatch_due_notifications(db, outbox_ids=alert_outbox_ids)
+        except Exception:
+            logger.warning("Post-commit Master Admin reset completion alert deferred to worker")
+
     return MfaEnrollVerifyResponse(
         message="MFA enabled successfully. Please store your recovery codes in a safe place.",
         recovery_codes=recovery_codes,
@@ -435,8 +503,13 @@ def enroll_verify(
 
 # ── 2. LOGIN VERIFICATION (TOTP & RECOVERY) ──────────────────────────────────
 
-def _decode_mfa_pending_token(token: str) -> Dict[str, Any]:
-    """Decodes and validates a restricted mfa_pending token."""
+def _validate_pre_mfa_token(
+    token: str,
+    db: Optional[Session] = None,
+    allowed_types: tuple[str, ...] = ("mfa_pending",),
+    reject_if_reset_required: bool = False,
+) -> Dict[str, Any]:
+    """Decodes and validates a restricted pre-MFA token (mfa_pending / mfa_reset_session)."""
     audiences = [
         settings.JWT_AUDIENCE_PLATFORM,
         settings.JWT_AUDIENCE_COMPANY,
@@ -446,18 +519,60 @@ def _decode_mfa_pending_token(token: str) -> Dict[str, Any]:
     try:
         payload = decode_token(token, audience=audiences)
     except Exception as e:
+        logger.warning("Pre-MFA token validation failed [rid=%s]: %s", get_request_id(), e)
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
-            detail=f"Invalid or expired MFA token: {e}",
+            detail="Invalid or expired MFA token.",
         )
 
-    if payload.get("token_type") != "mfa_pending":
+    t_type = payload.get("token_type")
+    if t_type not in allowed_types:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Token is not an MFA challenge token.",
+            detail="Token is not valid for this pre-authentication step.",
         )
+
+    if db is not None:
+        identity_type = payload.get("identity_type", "user")
+        claim_tv = payload.get("token_version")
+        if identity_type == "master_admin":
+            admin = db.query(MasterAdmin).filter_by(id=payload.get("master_admin_id")).first()
+            if not admin or admin.status != AccountStatus.ACTIVE:
+                raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Administrator account not found or inactive.")
+            if claim_tv is not None and claim_tv != admin.token_version:
+                raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Session revoked: please log in again.")
+            if reject_if_reset_required and getattr(admin, "mfa_reset_required", False):
+                raise HTTPException(
+                    status_code=status.HTTP_401_UNAUTHORIZED,
+                    detail="MFA reset is in progress for this account.",
+                )
+            payload["_identity_obj"] = admin
+        else:
+            user = db.query(User).filter_by(id=(payload.get("user_id") or payload.get("uid"))).first()
+            if not user or user.status != AccountStatus.ACTIVE:
+                raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="User account not found or inactive.")
+            if user.company and user.company.status == CompanyStatus.SUSPENDED:
+                raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Company account is suspended.")
+            if claim_tv is not None and claim_tv != user.token_version:
+                raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Session revoked: please log in again.")
+            if reject_if_reset_required and getattr(user, "mfa_reset_required", False):
+                raise HTTPException(
+                    status_code=status.HTTP_401_UNAUTHORIZED,
+                    detail="MFA reset is in progress for this account.",
+                )
+            payload["_identity_obj"] = user
 
     return payload
+
+
+def _decode_mfa_pending_token(token: str, db: Optional[Session] = None) -> Dict[str, Any]:
+    """Decodes and validates a restricted mfa_pending token."""
+    return _validate_pre_mfa_token(
+        token=token,
+        db=db,
+        allowed_types=("mfa_pending",),
+        reject_if_reset_required=True,
+    )
 
 
 @router.post("/api/auth/mfa/verify", response_model=TokenResponse)
@@ -471,7 +586,7 @@ def verify_totp(
     Step 2 of login: verify 6-digit TOTP code against restricted mfa_pending_token.
     Enforces replay protection and account lockout on failure.
     """
-    token_claims = _decode_mfa_pending_token(payload.code if not payload.mfa_pending_token else payload.mfa_pending_token)
+    token_claims = _decode_mfa_pending_token(payload.code if not payload.mfa_pending_token else payload.mfa_pending_token, db=db)
     client_ip = request.client.host if request.client else "unknown"
     user_agent = request.headers.get("user-agent", "")
 
@@ -696,7 +811,7 @@ def verify_recovery(
     Step 2 fallback: redeem a single-use recovery code against restricted mfa_pending_token.
     Code is checked, row-locked, and atomically marked as used.
     """
-    token_claims = _decode_mfa_pending_token(payload.mfa_pending_token)
+    token_claims = _decode_mfa_pending_token(payload.mfa_pending_token, db=db)
     client_ip = request.client.host if request.client else "unknown"
     user_agent = request.headers.get("user-agent", "")
 
@@ -1366,241 +1481,370 @@ def update_platform_mfa_policy(
     )
 
 
-# ── 5. ADMIN-ASSISTED MFA RESETS ─────────────────────────────────────────────
+# ── 5. ADMIN-APPROVED MFA RESET REQUESTS & EMAIL-VERIFIED RECOVERY ───────────
 
-@router.post(
-    "/api/branch/users/{user_id}/reset-mfa",
-    response_model=GenericMessageResponse,
+def _extract_pre_mfa_identity(
+    request: Request,
+    db: Session,
+    token: Optional[str],
+    allowed_types: tuple[str, ...] = ("mfa_pending", "mfa_reset_session"),
+) -> tuple[str, Union[User, MasterAdmin]]:
+    raw_tok = token or _extract_token_from_request(request)
+    if not raw_tok:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Pre-authentication token is required.",
+        )
+    claims = _validate_pre_mfa_token(
+        token=raw_tok,
+        db=db,
+        allowed_types=allowed_types,
+        reject_if_reset_required=False,
+    )
+    identity_type = claims.get("identity_type", "user")
+    identity_obj = claims.get("_identity_obj")
+    return identity_type, identity_obj
+
+
+@router.post("/api/auth/mfa/reset-request", response_model=MfaResetRequestSubmitResponse)
+def submit_mfa_reset_request(
+    payload: MfaResetRequestSubmit,
+    request: Request,
+    db: Session = Depends(get_db),
+):
+    """
+    Submit an administrator-approved MFA reset request from a password-verified pre-MFA session.
+    """
+    rate_limit_service.check_ip_rate_limit(request, action="mfa_reset_request", max_requests=10, window_seconds=300)
+    identity_type, identity_obj = _extract_pre_mfa_identity(
+        request, db, payload.pre_mfa_token, allowed_types=("mfa_pending", "mfa_reset_session")
+    )
+    client_ip = extract_client_ip(request) or (request.client.host if request.client else "unknown")
+    user_agent = extract_user_agent(request) or ""
+
+    res = MfaResetService.create_request(
+        db=db,
+        identity_type=identity_type,
+        identity=identity_obj,
+        reason=payload.reason,
+        client_ip=client_ip,
+        user_agent=user_agent,
+    )
+    return MfaResetRequestSubmitResponse(**res)
+
+
+@router.get("/api/auth/mfa/reset-status", response_model=MfaResetStatusResponse)
+def get_mfa_reset_status(
+    request: Request,
+    authorization: Optional[str] = Header(None),
+    db: Session = Depends(get_db),
+):
+    """
+    Return the caller's own MFA reset workflow state using a restricted pre-MFA token.
+    """
+    raw_tok = _extract_token_from_request(request, authorization)
+    identity_type, identity_obj = _extract_pre_mfa_identity(
+        request, db, raw_tok, allowed_types=("mfa_pending", "mfa_reset_session")
+    )
+    res = MfaResetService.get_status_for_identity(db, identity_type, identity_obj)
+    return MfaResetStatusResponse(**res)
+
+
+@router.post("/api/auth/mfa/reset-verify-email", response_model=MfaResetEmailVerifyResponse)
+def verify_mfa_reset_email(
+    payload: MfaResetEmailVerifyRequest,
+    request: Request,
+    db: Session = Depends(get_db),
+):
+    """
+    Redeem a one-time registered-email verification link paired with password authentication
+    to enter the restricted MFA re-enrollment flow. Never grants a normal application session.
+    """
+    rate_limit_service.check_ip_rate_limit(request, action="mfa_reset_verify_email", max_requests=15, window_seconds=300)
+    pre_auth_identity = None
+    if payload.mfa_reset_session_token:
+        pre_auth_identity = _extract_pre_mfa_identity(
+            request, db, payload.mfa_reset_session_token, allowed_types=("mfa_reset_session",)
+        )
+
+    client_ip = extract_client_ip(request) or (request.client.host if request.client else "unknown")
+    user_agent = extract_user_agent(request) or ""
+
+    res = MfaResetService.verify_email_and_issue_enrollment_token(
+        db=db,
+        raw_verification_token=payload.token,
+        password=payload.password,
+        pre_auth_identity=pre_auth_identity,
+        client_ip=client_ip,
+        user_agent=user_agent,
+    )
+    return MfaResetEmailVerifyResponse(**res)
+
+
+@router.post("/api/auth/mfa/reset-verify-email/resend")
+def resend_mfa_reset_verification_email(
+    payload: MfaResetResendEmailRequest,
+    request: Request,
+    db: Session = Depends(get_db),
+):
+    """
+    Resend verification link within the approved 24-hour window without extending expiry.
+    """
+    rate_limit_service.check_ip_rate_limit(request, action="mfa_reset_resend", max_requests=10, window_seconds=300)
+    identity_type, identity_obj = _extract_pre_mfa_identity(
+        request, db, payload.mfa_reset_session_token, allowed_types=("mfa_reset_session",)
+    )
+    client_ip = extract_client_ip(request) or (request.client.host if request.client else "unknown")
+    user_agent = extract_user_agent(request) or ""
+
+    return MfaResetService.resend_verification_email(
+        db=db,
+        identity_type=identity_type,
+        identity=identity_obj,
+        client_ip=client_ip,
+        user_agent=user_agent,
+    )
+
+
+def _resolve_actor_for_admin_reset(
+    ctx: Union[AuthContext, MasterAdminContext],
+    db: Session,
+) -> tuple[str, Union[User, MasterAdmin]]:
+    if isinstance(ctx, MasterAdminContext):
+        admin = db.query(MasterAdmin).filter_by(id=ctx.admin_id).first()
+        if not admin:
+            raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Administrator not found.")
+        return "master_admin", admin
+    user = db.query(User).filter_by(id=ctx.user_id).first()
+    if not user:
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Administrator not found.")
+    return "user", user
+
+
+def _admin_list_requests(
+    ctx: Union[AuthContext, MasterAdminContext],
+    db: Session,
+    status_filter: Optional[str],
+) -> Dict[str, Any]:
+    actor_type, actor = _resolve_actor_for_admin_reset(ctx, db)
+    return MfaResetService.list_requests_for_admin(db, actor_type, actor, status_filter=status_filter)
+
+
+def _admin_get_request_detail(
+    request_id: int,
+    ctx: Union[AuthContext, MasterAdminContext],
+    db: Session,
+) -> MfaResetRequestDetailOut:
+    actor_type, actor = _resolve_actor_for_admin_reset(ctx, db)
+    detail = MfaResetService.get_request_detail_for_admin(db, actor_type, actor, request_id)
+    return MfaResetRequestDetailOut(**detail)
+
+
+def _admin_approve_request(
+    request_id: int,
+    payload: MfaResetApproveRequest,
+    request: Request,
+    ctx: Union[AuthContext, MasterAdminContext],
+    db: Session,
+) -> Dict[str, Any]:
+    actor_type, actor = _resolve_actor_for_admin_reset(ctx, db)
+    client_ip = extract_client_ip(request) or (request.client.host if request and request.client else "unknown")
+    user_agent = extract_user_agent(request) or ""
+    return MfaResetService.approve_request(
+        db=db,
+        actor_type=actor_type,
+        actor=actor,
+        request_id=request_id,
+        totp_code=payload.totp_code,
+        identity_verified_confirmed=payload.identity_verified_confirmed,
+        admin_note=payload.admin_note,
+        client_ip=client_ip,
+        user_agent=user_agent,
+    )
+
+
+def _admin_deny_request(
+    request_id: int,
+    payload: Optional[MfaResetDenyRequest],
+    request: Request,
+    ctx: Union[AuthContext, MasterAdminContext],
+    db: Session,
+) -> Dict[str, Any]:
+    actor_type, actor = _resolve_actor_for_admin_reset(ctx, db)
+    client_ip = extract_client_ip(request) or (request.client.host if request and request.client else "unknown")
+    user_agent = extract_user_agent(request) or ""
+    return MfaResetService.deny_request(
+        db=db,
+        actor_type=actor_type,
+        actor=actor,
+        request_id=request_id,
+        denial_note=payload.denial_note if payload else None,
+        client_ip=client_ip,
+        user_agent=user_agent,
+    )
+
+
+# ── Branch Admin MFA Reset Request Endpoints ──────────────────────────────────
+
+@router.get(
+    "/api/branch/mfa-reset-requests",
     dependencies=[Depends(require_permission(MFA_MANAGE_BRANCH))],
 )
-def branch_admin_reset_user_mfa(
-    user_id: int,
-    payload: Optional[AdminMfaResetRequest] = None,
-    request: Request = None,
+def branch_list_mfa_reset_requests(
+    status_filter: Optional[str] = Query(None, alias="status"),
     auth_ctx: AuthContext = Depends(get_auth_context),
     db: Session = Depends(get_db),
 ):
-    """
-    Branch Admin resets MFA for Staff or Uploader within their authorized branch scope.
-    Validates tenant isolation, prevents peer/admin resets, and requires re-authentication.
-    """
-    client_ip = request.client.host if request and request.client else "unknown"
-    user_agent = request.headers.get("user-agent", "") if request else ""
+    return _admin_list_requests(auth_ctx, db, status_filter)
 
-    # 1. Administrator Re-Authentication if confirm_password provided
-    if payload and payload.confirm_password:
-        caller_user = db.query(User).filter_by(id=auth_ctx.user_id).first()
-        if not caller_user or not verify_password(payload.confirm_password, caller_user.password_hash):
-            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Administrator re-authentication failed: Incorrect password.")
 
-    # 2. Tenant boundary validation (returns 404 for cross-company to block ID probing)
-    target_user = db.query(User).filter_by(id=user_id, company_id=auth_ctx.company_id).first()
-    if not target_user:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="User not found.")
-
-    # 3. Cannot reset self
-    if target_user.id == auth_ctx.user_id:
-        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Permission denied: You cannot reset your own MFA.")
-
-    # 4. Resolve target user's active effective roles (reusing authorization architecture)
-    target_roles = _resolve_user_effective_roles(target_user, db)
-    if "GLOBAL_ADMIN" in target_roles or "ADMIN" in target_roles:
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail="Permission denied: Branch Administrators cannot reset administrator accounts.",
-        )
-
-    # 5. Resolve target user's active branch affiliations
-    target_branches = {target_user.branch_id}
-    from app.models import UserRoleAssignment
-    for a in db.query(UserRoleAssignment).filter_by(user_id=target_user.id).all():
-        if a.scope_type == "branch" and a.scope_id:
-            target_branches.add(int(a.scope_id))
-
-    # 6. Derive caller's active Branch Admin scopes (strictly from active ADMIN assignments)
-    caller_admin_branches = set()
-    if auth_ctx.role == UserRole.ADMIN and auth_ctx.branch_id:
-        caller_admin_branches.add(auth_ctx.branch_id)
-    for a in auth_ctx.assignments:
-        if a.get("scope_type") == "branch" and a.get("role") == "ADMIN" and a.get("scope_id"):
-            caller_admin_branches.add(int(a["scope_id"]))
-
-    if not auth_ctx.is_global_admin and not (target_branches & caller_admin_branches):
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail="Permission denied: Target user does not belong to any branch within your active administrative scope.",
-        )
-
-    # 7. Execute atomic reset and session revocation
-    MfaService.reset_mfa_by_admin(db, "user", target_user.id)
-
-    audit.record(
-        db=db,
-        action=AUTH_MFA_RESET_BY_ADMIN,
-        actor_type=ActorType.COMPANY_USER,
-        actor_id=auth_ctx.user_id,
-        company_id=auth_ctx.company_id,
-        branch_id=auth_ctx.branch_id,
-        object_type="user",
-        object_id=str(target_user.id),
-        ip=client_ip,
-        user_agent=user_agent,
-        metadata={
-            "target_user_id": target_user.id,
-            "email": target_user.email,
-            "reason": payload.reason if payload else "Branch Admin Reset",
-        },
-    )
-    db.commit()
-
-    return GenericMessageResponse(message=f"MFA configuration reset successfully for {target_user.email}.")
+@router.get(
+    "/api/branch/mfa-reset-requests/{request_id}",
+    response_model=MfaResetRequestDetailOut,
+    dependencies=[Depends(require_permission(MFA_MANAGE_BRANCH))],
+)
+def branch_get_mfa_reset_request(
+    request_id: int,
+    auth_ctx: AuthContext = Depends(get_auth_context),
+    db: Session = Depends(get_db),
+):
+    return _admin_get_request_detail(request_id, auth_ctx, db)
 
 
 @router.post(
-    "/api/company/users/{user_id}/mfa-reset-request",
-    response_model=GenericMessageResponse,
-    dependencies=[Depends(require_permission(MFA_MANAGE_COMPANY))],
+    "/api/branch/mfa-reset-requests/{request_id}/approve",
+    dependencies=[Depends(require_permission(MFA_MANAGE_BRANCH))],
 )
+def branch_approve_mfa_reset_request(
+    request_id: int,
+    payload: MfaResetApproveRequest,
+    request: Request,
+    auth_ctx: AuthContext = Depends(get_auth_context),
+    db: Session = Depends(get_db),
+):
+    return _admin_approve_request(request_id, payload, request, auth_ctx, db)
+
+
 @router.post(
-    "/api/company/users/{user_id}/reset-mfa",
-    response_model=GenericMessageResponse,
+    "/api/branch/mfa-reset-requests/{request_id}/deny",
+    dependencies=[Depends(require_permission(MFA_MANAGE_BRANCH))],
+)
+def branch_deny_mfa_reset_request(
+    request_id: int,
+    request: Request,
+    payload: Optional[MfaResetDenyRequest] = None,
+    auth_ctx: AuthContext = Depends(get_auth_context),
+    db: Session = Depends(get_db),
+):
+    return _admin_deny_request(request_id, payload, request, auth_ctx, db)
+
+
+# ── Company Admin MFA Reset Request Endpoints ─────────────────────────────────
+
+@router.get(
+    "/api/company/mfa-reset-requests",
     dependencies=[Depends(require_permission(MFA_MANAGE_COMPANY))],
 )
-def company_admin_reset_user_mfa(
-    user_id: int,
-    payload: Optional[AdminMfaResetRequest] = None,
-    request: Request = None,
+def company_list_mfa_reset_requests(
+    status_filter: Optional[str] = Query(None, alias="status"),
     auth_ctx: AuthContext = Depends(require_company),
     db: Session = Depends(get_db),
 ):
-    """
-    Company Admin resets MFA for Branch Admins, Staff, or Uploaders within their company.
-    Cannot reset peer Company Admins or self.
-    """
-    client_ip = request.client.host if request and request.client else "unknown"
-    user_agent = request.headers.get("user-agent", "") if request else ""
+    return _admin_list_requests(auth_ctx, db, status_filter)
 
-    # Re-authentication if confirm_password provided
-    if payload and payload.confirm_password:
-        caller_user = db.query(User).filter_by(id=auth_ctx.user_id).first()
-        if not caller_user or not verify_password(payload.confirm_password, caller_user.password_hash):
-            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Administrator re-authentication failed: Incorrect password.")
 
-    # 1. Tenant boundary check
-    target_user = db.query(User).filter_by(id=user_id, company_id=auth_ctx.company_id).first()
-    if not target_user:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail="User not found within your company.",
-        )
-
-    # 2. Cannot reset self
-    if target_user.id == auth_ctx.user_id:
-        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Permission denied: You cannot reset your own MFA.")
-
-    # 3. Cannot reset peer Company Admin
-    target_roles = _resolve_user_effective_roles(target_user, db)
-    if "GLOBAL_ADMIN" in target_roles:
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail="Permission denied: Company Administrators cannot reset peer Company Administrators. Contact Master Admin.",
-        )
-
-    MfaService.reset_mfa_by_admin(db, "user", target_user.id)
-
-    audit.record(
-        db=db,
-        action=AUTH_MFA_RESET_BY_ADMIN,
-        actor_type=ActorType.COMPANY_USER,
-        actor_id=auth_ctx.user_id,
-        company_id=auth_ctx.company_id,
-        branch_id=auth_ctx.branch_id,
-        object_type="user",
-        object_id=str(target_user.id),
-        ip=client_ip,
-        user_agent=user_agent,
-        metadata={
-            "target_user_id": target_user.id,
-            "email": target_user.email,
-            "reason": payload.reason if payload else "Company Admin Reset",
-        },
-    )
-    db.commit()
-
-    return GenericMessageResponse(message=f"MFA configuration reset successfully for {target_user.email}.")
+@router.get(
+    "/api/company/mfa-reset-requests/{request_id}",
+    response_model=MfaResetRequestDetailOut,
+    dependencies=[Depends(require_permission(MFA_MANAGE_COMPANY))],
+)
+def company_get_mfa_reset_request(
+    request_id: int,
+    auth_ctx: AuthContext = Depends(require_company),
+    db: Session = Depends(get_db),
+):
+    return _admin_get_request_detail(request_id, auth_ctx, db)
 
 
 @router.post(
-    "/api/admin/users/{user_id}/reset-mfa",
-    response_model=GenericMessageResponse,
+    "/api/company/mfa-reset-requests/{request_id}/approve",
+    dependencies=[Depends(require_permission(MFA_MANAGE_COMPANY))],
+)
+def company_approve_mfa_reset_request(
+    request_id: int,
+    payload: MfaResetApproveRequest,
+    request: Request,
+    auth_ctx: AuthContext = Depends(require_company),
+    db: Session = Depends(get_db),
+):
+    return _admin_approve_request(request_id, payload, request, auth_ctx, db)
+
+
+@router.post(
+    "/api/company/mfa-reset-requests/{request_id}/deny",
+    dependencies=[Depends(require_permission(MFA_MANAGE_COMPANY))],
+)
+def company_deny_mfa_reset_request(
+    request_id: int,
+    request: Request,
+    payload: Optional[MfaResetDenyRequest] = None,
+    auth_ctx: AuthContext = Depends(require_company),
+    db: Session = Depends(get_db),
+):
+    return _admin_deny_request(request_id, payload, request, auth_ctx, db)
+
+
+# ── Master Admin MFA Reset Request Endpoints ──────────────────────────────────
+
+@router.get(
+    "/api/admin/mfa-reset-requests",
     dependencies=[Depends(require_permission(MFA_MANAGE_PLATFORM))],
 )
-def platform_admin_reset_user_mfa(
-    user_id: int,
+def platform_list_mfa_reset_requests(
+    status_filter: Optional[str] = Query(None, alias="status"),
+    admin_ctx: MasterAdminContext = Depends(require_platform),
+    db: Session = Depends(get_db),
+):
+    return _admin_list_requests(admin_ctx, db, status_filter)
+
+
+@router.get(
+    "/api/admin/mfa-reset-requests/{request_id}",
+    response_model=MfaResetRequestDetailOut,
+    dependencies=[Depends(require_permission(MFA_MANAGE_PLATFORM))],
+)
+def platform_get_mfa_reset_request(
+    request_id: int,
+    admin_ctx: MasterAdminContext = Depends(require_platform),
+    db: Session = Depends(get_db),
+):
+    return _admin_get_request_detail(request_id, admin_ctx, db)
+
+
+@router.post(
+    "/api/admin/mfa-reset-requests/{request_id}/approve",
+    dependencies=[Depends(require_permission(MFA_MANAGE_PLATFORM))],
+)
+def platform_approve_mfa_reset_request(
+    request_id: int,
+    payload: MfaResetApproveRequest,
     request: Request,
     admin_ctx: MasterAdminContext = Depends(require_platform),
     db: Session = Depends(get_db),
 ):
-    """Master Admin resets MFA for any company user or company administrator."""
-    client_ip = request.client.host if request and request.client else "unknown"
-    user_agent = request.headers.get("user-agent", "") if request else ""
-
-    target_user = db.query(User).filter_by(id=user_id).first()
-    if not target_user:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="User not found.")
-
-    MfaService.reset_mfa_by_admin(db, "user", target_user.id)
-
-    audit.record(
-        db=db,
-        action=AUTH_MFA_RESET_BY_ADMIN,
-        actor_type=ActorType.MASTER_ADMIN,
-        actor_id=admin_ctx.admin_id,
-        company_id=target_user.company_id,
-        branch_id=target_user.branch_id,
-        object_type="user",
-        object_id=str(target_user.id),
-        ip=client_ip,
-        user_agent=user_agent,
-        metadata={"target_user_id": target_user.id, "email": target_user.email},
-    )
-    db.commit()
-
-    return GenericMessageResponse(message=f"MFA configuration reset successfully for {target_user.email}.")
+    return _admin_approve_request(request_id, payload, request, admin_ctx, db)
 
 
 @router.post(
-    "/api/admin/master-admins/{admin_id}/reset-mfa",
-    response_model=GenericMessageResponse,
+    "/api/admin/mfa-reset-requests/{request_id}/deny",
     dependencies=[Depends(require_permission(MFA_MANAGE_PLATFORM))],
 )
-def platform_admin_reset_master_admin_mfa(
-    admin_id: int,
+def platform_deny_mfa_reset_request(
+    request_id: int,
     request: Request,
+    payload: Optional[MfaResetDenyRequest] = None,
     admin_ctx: MasterAdminContext = Depends(require_platform),
     db: Session = Depends(get_db),
 ):
-    """Master Admin resets MFA for another master administrator (peer reset)."""
-    client_ip = request.client.host if request and request.client else "unknown"
-    user_agent = request.headers.get("user-agent", "") if request else ""
+    return _admin_deny_request(request_id, payload, request, admin_ctx, db)
 
-    target_admin = db.query(MasterAdmin).filter_by(id=admin_id).first()
-    if not target_admin:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Master Admin not found.")
-
-    MfaService.reset_mfa_by_admin(db, "master_admin", target_admin.id)
-
-    audit.record(
-        db=db,
-        action=AUTH_MFA_RESET_BY_ADMIN,
-        actor_type=ActorType.MASTER_ADMIN,
-        actor_id=admin_ctx.admin_id,
-        object_type="master_admin",
-        object_id=str(target_admin.id),
-        ip=client_ip,
-        user_agent=user_agent,
-        metadata={"target_admin_id": target_admin.id, "email": target_admin.email},
-    )
-    db.commit()
-
-    return GenericMessageResponse(message=f"MFA configuration reset successfully for {target_admin.email}.")

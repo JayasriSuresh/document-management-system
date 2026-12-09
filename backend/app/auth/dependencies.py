@@ -77,13 +77,24 @@ class PermissionChecker:
             allow_unenrolled = self.permission in (
                 "platform.manage",
                 "mfa.manage_platform",
-                "security.manage",
             )
             ctx = _build_master_admin_context(token, db, allow_unenrolled_mfa=allow_unenrolled)
         else:
             ctx = _build_auth_context(token, db)
 
-        if not can(ctx, self.permission):
+        legacy_allowed = can(ctx, self.permission)
+
+        if isinstance(ctx, AuthContext) and getattr(ctx, "rbac_mode", "legacy") == "shadow":
+            from app.auth.dynamic_rbac import run_shadow_comparison
+            run_shadow_comparison(
+                db,
+                company_id=ctx.company_id,
+                user_id=ctx.user_id,
+                permission_code=self.permission,
+                legacy_allowed=legacy_allowed,
+            )
+
+        if not legacy_allowed:
             role_hint = "Staff cannot delete documents. " if (getattr(ctx, "is_staff", False) and self.permission == "document.delete") else ""
             raise HTTPException(
                 status_code=status.HTTP_403_FORBIDDEN,

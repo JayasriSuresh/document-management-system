@@ -19,9 +19,51 @@ from app.context import AuthContext, get_auth_context, get_auth_context_from_que
 from app.database import get_db
 from app.models import Invoice, Document, UserRole
 from app.repositories import InvoiceRepository
-from app.schemas import InvoiceOut
+from app.schemas import InvoiceFolderSummaryOut, InvoiceMoveRequest, InvoiceOut
 
 router = APIRouter(prefix="/api/invoices", tags=["invoices"])
+
+
+def _serialize_invoice_out(inv: Invoice) -> InvoiceOut:
+    folder_id, folder_name = InvoiceRepository.resolve_effective_folder(inv)
+    return InvoiceOut(
+        id=inv.id,
+        document_id=inv.document_id,
+        original_filename=(
+            inv.document.original_filename
+            if inv.document
+            else (f"Sales Invoice {inv.invoice_number or inv.id}" if inv.kind == "generated" else f"document_{inv.document_id}")
+        ),
+        invoice_number=inv.invoice_number or (f"DRAFT-{inv.id}" if inv.status == "draft" else f"INV-{inv.id:04d}"),
+        invoice_date=str(inv.invoice_date) if inv.invoice_date else "",
+        seller_name=inv.seller_name or "",
+        seller_gstin=inv.seller_gstin or "",
+        buyer_name=inv.buyer_name or "",
+        buyer_gstin=inv.buyer_gstin or "",
+        grand_total=str(inv.grand_total) if inv.grand_total is not None else "",
+        currency=inv.currency or "INR",
+        pdf_filename=inv.pdf_filename,
+        file_size=inv.file_size or 0,
+        created_at=inv.created_at,
+        uploaded_by=inv.uploaded_by or inv.created_by,
+        uploader_name=(inv.uploader.name if inv.uploader else (inv.creator.name if inv.creator else "Unknown")),
+        company_id=inv.company_id,
+        company_name=inv.company.name if inv.company else "",
+        branch_id=inv.branch_id,
+        branch_name=inv.branch.name if inv.branch else "Unknown",
+        folder_id=folder_id,
+        folder_name=folder_name,
+        tenant_id=inv.branch_id,
+        tenant_name=inv.branch.name if inv.branch else "Unknown",
+        kind=inv.kind or "copy",
+        status=inv.status or "available",
+        taxable_amount=str(inv.taxable_amount) if inv.taxable_amount is not None else None,
+        cgst_amount=str(inv.cgst_amount) if inv.cgst_amount is not None else None,
+        sgst_amount=str(inv.sgst_amount) if inv.sgst_amount is not None else None,
+        igst_amount=str(inv.igst_amount) if inv.igst_amount is not None else None,
+        round_off=str(inv.round_off) if inv.round_off is not None else None,
+        invoice_type=inv.invoice_type or "Tax Invoice",
+    )
 
 
 def sync_stored_invoices(db: Session, auth_context: Optional[AuthContext] = None):
@@ -144,6 +186,35 @@ def get_invoice_stats(
     }
 
 
+@router.get("/folder-summary", response_model=InvoiceFolderSummaryOut)
+@requires(INVOICE_VIEW)
+def get_invoice_folder_summary(
+    search: str = Query(default="", description="Search in invoice number, seller, buyer, or filename"),
+    kind: str = Query(default="all", description="Filter by kind: all, copy, generated"),
+    status: str = Query(default="all", description="Filter by status"),
+    invoice_type: str = Query(default="all", description="Filter by invoice type"),
+    db: Session = Depends(get_db),
+    auth_context: AuthContext = Depends(require_permission(INVOICE_VIEW)),
+):
+    """Return invoice counts per folder_id and unfiled count for the explorer UI."""
+    repo = InvoiceRepository(db, auth_context)
+    repo.sync_stored_invoices()
+    return repo.get_folder_summary(search=search, kind=kind, status_val=status, invoice_type=invoice_type)
+
+
+@router.post("/move", response_model=list[InvoiceOut])
+@requires(INVOICE_VIEW)
+def move_invoices(
+    payload: InvoiceMoveRequest,
+    db: Session = Depends(get_db),
+    auth_context: AuthContext = Depends(require_permission(INVOICE_VIEW)),
+):
+    """Move selected invoices (and linked source docs for standardised copies) into a folder or Unfiled."""
+    repo = InvoiceRepository(db, auth_context)
+    moved = repo.move_invoices(payload.invoice_ids, payload.target_folder_id)
+    return [_serialize_invoice_out(inv) for inv in moved]
+
+
 @router.get("", response_model=list[InvoiceOut])
 @requires(INVOICE_VIEW)
 def list_invoices(
@@ -151,48 +222,22 @@ def list_invoices(
     kind: str = Query(default="all", description="Filter by kind: all, copy, generated"),
     status: str = Query(default="all", description="Filter by status: all, draft, pending_approval, approved, cancelled, available"),
     invoice_type: str = Query(default="all", description="Filter by invoice type: all, Tax Invoice, Bill of Supply, etc."),
+    folder_id: Optional[int] = Query(default=None, description="Filter by destination folder ID"),
+    unfiled: bool = Query(default=False, description="Only invoices not assigned to any folder"),
     db: Session = Depends(get_db),
     auth_context: AuthContext = Depends(require_permission(INVOICE_VIEW)),
 ):
     repo = InvoiceRepository(db, auth_context)
     repo.sync_stored_invoices()
-    invoices = repo.list_invoices(search=search, kind=kind, status=status, invoice_type=invoice_type)
-
-    return [
-        InvoiceOut(
-            id=inv.id,
-            document_id=inv.document_id,
-            original_filename=inv.document.original_filename if inv.document else (f"Sales Invoice {inv.invoice_number or inv.id}" if inv.kind == 'generated' else f"document_{inv.document_id}"),
-            invoice_number=inv.invoice_number or (f"DRAFT-{inv.id}" if inv.status == "draft" else f"INV-{inv.id:04d}"),
-            invoice_date=str(inv.invoice_date) if inv.invoice_date else "",
-            seller_name=inv.seller_name or "",
-            seller_gstin=inv.seller_gstin or "",
-            buyer_name=inv.buyer_name or "",
-            buyer_gstin=inv.buyer_gstin or "",
-            grand_total=str(inv.grand_total) if inv.grand_total is not None else "",
-            currency=inv.currency or "INR",
-            pdf_filename=inv.pdf_filename,
-            file_size=inv.file_size or 0,
-            created_at=inv.created_at,
-            uploaded_by=inv.uploaded_by or inv.created_by,
-            uploader_name=(inv.uploader.name if inv.uploader else (inv.creator.name if inv.creator else "Unknown")),
-            company_id=inv.company_id,
-            company_name=inv.company.name if inv.company else "",
-            branch_id=inv.branch_id,
-            branch_name=inv.branch.name if inv.branch else "Unknown",
-            tenant_id=inv.branch_id,
-            tenant_name=inv.branch.name if inv.branch else "Unknown",
-            kind=inv.kind or "copy",
-            status=inv.status or "available",
-            taxable_amount=str(inv.taxable_amount) if inv.taxable_amount is not None else None,
-            cgst_amount=str(inv.cgst_amount) if inv.cgst_amount is not None else None,
-            sgst_amount=str(inv.sgst_amount) if inv.sgst_amount is not None else None,
-            igst_amount=str(inv.igst_amount) if inv.igst_amount is not None else None,
-            round_off=str(inv.round_off) if inv.round_off is not None else None,
-            invoice_type=inv.invoice_type or "Tax Invoice",
-        )
-        for inv in invoices
-    ]
+    invoices = repo.list_invoices(
+        search=search,
+        kind=kind,
+        status=status,
+        invoice_type=invoice_type,
+        folder_id=folder_id,
+        unfiled=unfiled,
+    )
+    return [_serialize_invoice_out(inv) for inv in invoices]
 
 
 @router.get("/{invoice_id}", response_model=InvoiceOut)
@@ -217,38 +262,7 @@ def get_invoice(
     )
     db.commit()
 
-    return InvoiceOut(
-        id=inv.id,
-        document_id=inv.document_id,
-        original_filename=inv.document.original_filename if inv.document else (f"Sales Invoice {inv.invoice_number or inv.id}" if inv.kind == 'generated' else f"document_{inv.document_id}"),
-        invoice_number=inv.invoice_number or (f"DRAFT-{inv.id}" if inv.status == "draft" else f"INV-{inv.id:04d}"),
-        invoice_date=str(inv.invoice_date) if inv.invoice_date else "",
-        seller_name=inv.seller_name or "",
-        seller_gstin=inv.seller_gstin or "",
-        buyer_name=inv.buyer_name or "",
-        buyer_gstin=inv.buyer_gstin or "",
-        grand_total=str(inv.grand_total) if inv.grand_total is not None else "",
-        currency=inv.currency or "INR",
-        pdf_filename=inv.pdf_filename,
-        file_size=inv.file_size or 0,
-        created_at=inv.created_at,
-        uploaded_by=inv.uploaded_by or inv.created_by,
-        uploader_name=(inv.uploader.name if inv.uploader else (inv.creator.name if inv.creator else "Unknown")),
-        company_id=inv.company_id,
-        company_name=inv.company.name if inv.company else "",
-        branch_id=inv.branch_id,
-        branch_name=inv.branch.name if inv.branch else "Unknown",
-        tenant_id=inv.branch_id,
-        tenant_name=inv.branch.name if inv.branch else "Unknown",
-        kind=inv.kind or "copy",
-        status=inv.status or "available",
-        taxable_amount=str(inv.taxable_amount) if inv.taxable_amount is not None else None,
-        cgst_amount=str(inv.cgst_amount) if inv.cgst_amount is not None else None,
-        sgst_amount=str(inv.sgst_amount) if inv.sgst_amount is not None else None,
-        igst_amount=str(inv.igst_amount) if inv.igst_amount is not None else None,
-        round_off=str(inv.round_off) if inv.round_off is not None else None,
-        invoice_type=inv.invoice_type or "Tax Invoice",
-    )
+    return _serialize_invoice_out(inv)
 
 
 @router.get("/{invoice_id}/pdf")

@@ -63,15 +63,16 @@ class GeminiProvider(AIProvider):
             except Exception as e:
                 raise AIProviderError("AI_INVALID_INPUT", f"Failed to parse image data: {e}", is_retryable=False, raw_error=e)
 
-        extract_prompt = prompt or (
-            "Extract all text and structured invoice fields from this document. "
-            "Return valid JSON matching this structure: "
-            "{\"seller\": {\"name\": \"\", \"gstin\": \"\", \"address\": \"\"}, "
-            "\"buyer\": {\"name\": \"\", \"gstin\": \"\", \"address\": \"\"}, "
-            "\"invoice\": {\"number\": \"\", \"date\": \"\"}, "
-            "\"totals\": {\"grand_total\": null, \"taxable_value\": null}, "
-            "\"items\": [{\"description\": \"\", \"amount\": null}]}"
+        default_prompt = (
+            "Extract all readable text and general key-value metadata from this document as valid JSON: "
+            "{\"document_title\": \"\", \"date\": \"\", \"reference_number\": \"\", \"parties\": [], \"summary\": \"\", \"raw_text\": \"\"}."
+            if schema is None
+            else (
+                "Extract all text and structured fields matching the provided schema from this document. "
+                "Return valid JSON only."
+            )
         )
+        extract_prompt = prompt or default_prompt
 
         try:
             from google.genai import types as genai_types

@@ -11,6 +11,7 @@ import ForgotPasswordPage from './pages/ForgotPasswordPage';
 import ResetPasswordPage from './pages/ResetPasswordPage';
 import AcceptInvitePage from './pages/AcceptInvitePage';
 import ChangePasswordPage from './pages/ChangePasswordPage';
+import MfaResetVerifyPage from './pages/MfaResetVerifyPage';
 import DocumentsPage from './pages/DocumentsPage';
 import BranchDashboardPage from './pages/BranchDashboardPage';
 import UploadPage from './pages/UploadPage';
@@ -24,6 +25,7 @@ import CompanyAdminPortalPage from './pages/CompanyAdminPortalPage';
 import AuditLogsPage from './pages/AuditLogsPage';
 import SecuritySettingsPage from './pages/SecuritySettingsPage';
 import BranchUserManagementPage from './pages/BranchUserManagementPage';
+import BranchRbacPage from './pages/BranchRbacPage';
 
 export default function App() {
   return (
@@ -56,6 +58,10 @@ export default function App() {
             path="/admin/security"
             element={<Navigate to="/admin?tab=security" replace />}
           />
+          <Route
+            path="/admin/rbac"
+            element={<Navigate to="/admin?tab=rbac" replace />}
+          />
 
           {/* Public Company Onboarding Registration */}
           <Route path="/company/onboard" element={<CompanyOnboardingPage />} />
@@ -66,6 +72,7 @@ export default function App() {
           <Route path="/reset-password" element={<ResetPasswordPage />} />
           <Route path="/accept-invite" element={<AcceptInvitePage />} />
           <Route path="/change-password" element={<ChangePasswordPage />} />
+          <Route path="/mfa-reset-verify" element={<MfaResetVerifyPage />} />
 
           {/* Unified Application Shell (Role-Based Navigation) */}
           <Route
@@ -95,6 +102,22 @@ export default function App() {
               element={
                 <BranchProtectedRoute>
                   <BranchUserManagementPage />
+                </BranchProtectedRoute>
+              }
+            />
+            <Route
+              path="branch/uploaders"
+              element={
+                <BranchProtectedRoute>
+                  <BranchRbacPage defaultTab="uploaders" />
+                </BranchProtectedRoute>
+              }
+            />
+            <Route
+              path="branch/role-requests"
+              element={
+                <BranchProtectedRoute>
+                  <BranchRbacPage defaultTab="requests" />
                 </BranchProtectedRoute>
               }
             />
@@ -157,6 +180,14 @@ export default function App() {
               }
             />
             <Route
+              path="company/document-types"
+              element={
+                <CompanyProtectedRoute>
+                  <CompanyAdminPortalPage defaultTab="document-types" />
+                </CompanyProtectedRoute>
+              }
+            />
+            <Route
               path="company/ai"
               element={
                 <CompanyProtectedRoute>
@@ -193,6 +224,30 @@ export default function App() {
               element={
                 <CompanyProtectedRoute>
                   <CompanyAdminPortalPage defaultTab="audit" />
+                </CompanyProtectedRoute>
+              }
+            />
+            <Route
+              path="company/roles"
+              element={
+                <CompanyProtectedRoute>
+                  <CompanyAdminPortalPage defaultTab="roles" />
+                </CompanyProtectedRoute>
+              }
+            />
+            <Route
+              path="company/role-assignments"
+              element={
+                <CompanyProtectedRoute>
+                  <CompanyAdminPortalPage defaultTab="role-assignments" />
+                </CompanyProtectedRoute>
+              }
+            />
+            <Route
+              path="company/role-requests"
+              element={
+                <CompanyProtectedRoute>
+                  <CompanyAdminPortalPage defaultTab="role-requests" />
                 </CompanyProtectedRoute>
               }
             />

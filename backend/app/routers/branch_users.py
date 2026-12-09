@@ -118,6 +118,7 @@ def is_target_admin(user: User, db: Session) -> bool:
         db.query(UserRoleAssignment.id)
         .filter(
             UserRoleAssignment.user_id == user.id,
+            UserRoleAssignment.status == "active",
             UserRoleAssignment.role.in_(("GLOBAL_ADMIN", "ADMIN")),
         )
         .first()
@@ -448,27 +449,37 @@ def invite_branch_user(
         existing_user.status = AccountStatus.INACTIVE
         new_user = existing_user
 
-    # 5. Provision UserRoleAssignment records
+    # 5. Provision single Dynamic RBAC UserRoleAssignment + UserBranchAssignment (no dual STAFF+UPLOADER)
+    from app.models import UserBranchAssignment
+    from app.services.rbac_service import RbacService
+
+    sys_roles = RbacService.ensure_company_system_roles(db, company.id)
     db.query(UserRoleAssignment).filter(UserRoleAssignment.user_id == new_user.id).delete(synchronize_session=False)
+    db.query(UserBranchAssignment).filter(UserBranchAssignment.user_id == new_user.id).delete(synchronize_session=False)
     db.add(
-        UserRoleAssignment(
+        UserBranchAssignment(
+            company_id=company.id,
             user_id=new_user.id,
-            role=raw_role,
-            scope_type="branch",
-            scope_id=branch.id,
+            branch_id=branch.id,
+            is_primary=True,
             created_by=auth_ctx.user_id,
         )
     )
-    if raw_role == "STAFF":
-        db.add(
-            UserRoleAssignment(
-                user_id=new_user.id,
-                role="UPLOADER",
-                scope_type="branch",
-                scope_id=branch.id,
-                created_by=auth_ctx.user_id,
-            )
+    db.add(
+        UserRoleAssignment(
+            company_id=company.id,
+            user_id=new_user.id,
+            role_id=sys_roles[raw_role].id,
+            role=raw_role,
+            scope_type="branch",
+            scope_id=branch.id,
+            status="revoked",
+            revoked_at=datetime.utcnow(),
+            revoked_by=auth_ctx.user_id,
+            revoke_reason="pending_invitation",
+            created_by=auth_ctx.user_id,
         )
+    )
 
     # 6. Revoke prior invitations & generate token
     db.query(Invitation).filter(
@@ -671,6 +682,19 @@ def deactivate_branch_user(
         )
 
     target_user.status = AccountStatus.INACTIVE
+    db.query(UserRoleAssignment).filter(
+        UserRoleAssignment.user_id == target_user.id,
+        UserRoleAssignment.status == "active",
+    ).update(
+        {
+            "status": "revoked",
+            "revoked_at": datetime.utcnow(),
+            "revoked_by": auth_ctx.user_id,
+            "revoke_reason": "deactivated_by_branch_admin",
+        },
+        synchronize_session=False,
+    )
+    target_user.authz_version = int(getattr(target_user, "authz_version", 1) or 1) + 1
 
     # Immediately invalidate sessions and increment token_version
     session_service.revoke_all_sessions(
@@ -701,6 +725,7 @@ def deactivate_branch_user(
 def activate_branch_user(
     user_id: int,
     request: Request,
+    role_id: Optional[int] = Query(None, description="Explicit Dynamic RBAC role_id to assign upon reactivation"),
     auth_ctx: AuthContext = Depends(require_permission(USER_ACTIVATE_BRANCH)),
     db: Session = Depends(get_db),
 ):
@@ -760,6 +785,65 @@ def activate_branch_user(
         )
 
     target_user.status = AccountStatus.ACTIVE
+    from app.models import CompanyRole
+    from app.services.rbac_service import RbacService
+
+    sys_roles = RbacService.ensure_company_system_roles(db, company.id)
+    prior = (
+        db.query(UserRoleAssignment)
+        .join(CompanyRole, CompanyRole.id == UserRoleAssignment.role_id)
+        .filter(
+            UserRoleAssignment.user_id == target_user.id,
+            UserRoleAssignment.role_id.isnot(None),
+            CompanyRole.is_active.is_(True),
+            CompanyRole.code.in_(("STAFF", "UPLOADER")),
+        )
+        .order_by(UserRoleAssignment.id.desc())
+        .first()
+    )
+    chosen_role_id = role_id
+    if chosen_role_id is None:
+        if not prior:
+            raise HTTPException(
+                status_code=http_status.HTTP_400_BAD_REQUEST,
+                detail="Cannot reactivate user without a valid role assignment; specify role_id.",
+            )
+        chosen_role_id = prior.role_id
+    else:
+        explicit_role = (
+            db.query(CompanyRole)
+            .filter(
+                CompanyRole.id == chosen_role_id,
+                CompanyRole.company_id == company.id,
+                CompanyRole.is_active.is_(True),
+            )
+            .first()
+        )
+        if not explicit_role:
+            raise HTTPException(
+                status_code=http_status.HTTP_404_NOT_FOUND,
+                detail="Specified role not found or inactive in this company.",
+            )
+        if not auth_ctx.is_global_admin:
+            is_prior_non_admin = prior is not None and prior.role_id == explicit_role.id
+            if explicit_role.code != "UPLOADER" and not is_prior_non_admin:
+                raise HTTPException(
+                    status_code=http_status.HTTP_403_FORBIDDEN,
+                    detail="Branch Admins may only assign UPLOADER or reactivate a user's prior STAFF/UPLOADER role.",
+                )
+
+    RbacService.assign_or_replace_user_role(
+        db,
+        company_id=company.id,
+        actor_user_id=auth_ctx.user_id,
+        target_user_id=target_user.id,
+        role_id=chosen_role_id,
+        branch_ids=[target_user.branch_id],
+        primary_branch_id=target_user.branch_id,
+        reason="reactivated_by_branch_admin",
+        revoke_sessions=False,
+        auto_commit=False,
+    )
 
     audit.record_event(
         db=db,

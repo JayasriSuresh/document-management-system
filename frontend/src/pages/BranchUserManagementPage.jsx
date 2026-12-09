@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useCallback } from 'react';
 import { api } from '../api';
 import { useAuth } from '../context/AuthContext';
+import MfaResetRequestsView from '../components/MfaResetRequestsView';
 
 export default function BranchUserManagementPage() {
   const { user } = useAuth();
@@ -9,8 +10,11 @@ export default function BranchUserManagementPage() {
   const [authorizedBranches, setAuthorizedBranches] = useState([]);
   const [loadingBranches, setLoadingBranches] = useState(true);
 
-  // State: Active tab ('users' | 'invitations')
-  const [activeTab, setActiveTab] = useState('users');
+  // State: Active tab ('users' | 'invitations' | 'mfa_resets')
+  const [activeTab, setActiveTab] = useState(() => {
+    const params = new URLSearchParams(window.location.search);
+    return params.get('tab') === 'mfa_resets' ? 'mfa_resets' : 'users';
+  });
 
   // State: Filters
   const [search, setSearch] = useState('');
@@ -31,6 +35,9 @@ export default function BranchUserManagementPage() {
   const [invitations, setInvitations] = useState([]);
   const [loadingInvitations, setLoadingInvitations] = useState(false);
   const [invitationError, setInvitationError] = useState('');
+
+  // State: Pending MFA reset requests count
+  const [pendingMfaResetsCount, setPendingMfaResetsCount] = useState(0);
 
   // State: Invite Modal
   const [isInviteModalOpen, setIsInviteModalOpen] = useState(false);
@@ -147,6 +154,23 @@ export default function BranchUserManagementPage() {
       loadInvitations();
     }
   }, [loadInvitations, activeTab]);
+
+  // 3b. Fetch Pending MFA Reset Requests count for tab badge
+  const loadPendingMfaResetsCount = useCallback(async () => {
+    try {
+      const res = await api.listMfaResetRequests('branch', 'PENDING');
+      const count = (res?.items || []).filter(item => item.can_decide !== false).length;
+      setPendingMfaResetsCount(count);
+    } catch {
+      // Ignore silent badge load failure
+    }
+  }, []);
+
+  useEffect(() => {
+    loadPendingMfaResetsCount();
+    const intervalId = setInterval(loadPendingMfaResetsCount, 30000);
+    return () => clearInterval(intervalId);
+  }, [loadPendingMfaResetsCount]);
 
   // 4. Handle Invite Modal Open
   const handleOpenInviteModal = () => {
@@ -409,9 +433,25 @@ export default function BranchUserManagementPage() {
         >
           Pending Invitations ({invitations.filter(i => i.status === 'pending').length})
         </button>
+        <button
+          onClick={() => { setActiveTab('mfa_resets'); }}
+          style={{
+            padding: '8px 18px',
+            borderRadius: '8px',
+            fontSize: '13px',
+            fontWeight: 600,
+            border: activeTab === 'mfa_resets' ? '1px solid #2563eb' : '1px solid #cbd5e1',
+            backgroundColor: activeTab === 'mfa_resets' ? '#eff6ff' : '#ffffff',
+            color: activeTab === 'mfa_resets' ? '#1d4ed8' : '#64748b',
+            cursor: 'pointer',
+          }}
+        >
+          MFA Reset Requests ({pendingMfaResetsCount})
+        </button>
       </div>
 
       {/* ── Search & Filter Controls ────────────────────────────────────── */}
+      {activeTab !== 'mfa_resets' && (
       <div style={{
         display: 'flex',
         flexWrap: 'wrap',
@@ -505,6 +545,7 @@ export default function BranchUserManagementPage() {
           </select>
         )}
       </div>
+      )}
 
       {/* ── Active Personnel Tab Content ────────────────────────────────── */}
       {activeTab === 'users' && (
@@ -840,6 +881,22 @@ export default function BranchUserManagementPage() {
             </div>
           )}
         </div>
+      )}
+
+      {/* ── MFA Reset Requests Tab Content ────────────────────────────── */}
+      {activeTab === 'mfa_resets' && (
+        <MfaResetRequestsView
+          portalType="branch"
+          securityPath="/security"
+          onPendingCountChange={setPendingMfaResetsCount}
+          onToast={(msg, type) => {
+            if (type === 'error') {
+              setInvitationError(msg);
+            } else {
+              setInviteSuccessMsg(msg);
+            }
+          }}
+        />
       )}
 
       {/* ── Invite User Modal ───────────────────────────────────────────── */}

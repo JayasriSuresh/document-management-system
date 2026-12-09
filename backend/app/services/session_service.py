@@ -170,6 +170,14 @@ class SessionService:
                     status_code=status.HTTP_403_FORBIDDEN,
                     detail="Administrator account is inactive or locked",
                 )
+            if getattr(identity, "mfa_reset_required", False):
+                session.revoked_at = datetime.utcnow()
+                session.revoke_reason = "mfa_reset_required"
+                db.commit()
+                raise HTTPException(
+                    status_code=status.HTTP_401_UNAUTHORIZED,
+                    detail="MFA reset in progress: please sign in again.",
+                )
         elif session.identity_type == "user":
             identity = db.query(User).filter(User.id == session.user_id).first()
             if not identity or identity.status != AccountStatus.ACTIVE:
@@ -179,6 +187,14 @@ class SessionService:
                 raise HTTPException(
                     status_code=status.HTTP_403_FORBIDDEN,
                     detail="User account is inactive or locked",
+                )
+            if getattr(identity, "mfa_reset_required", False):
+                session.revoked_at = datetime.utcnow()
+                session.revoke_reason = "mfa_reset_required"
+                db.commit()
+                raise HTTPException(
+                    status_code=status.HTTP_401_UNAUTHORIZED,
+                    detail="MFA reset in progress: please sign in again.",
                 )
             # Enforce company suspension check on refresh
             company = db.query(Company).filter(Company.id == identity.company_id).first()
@@ -236,7 +252,7 @@ class SessionService:
 
     @staticmethod
     def revoke_all_sessions(
-        db: Session, identity_type: str, identity_id: int, reason: str = "logout_all"
+        db: Session, identity_type: str, identity_id: int, reason: str = "logout_all", auto_commit: bool = True
     ) -> int:
         """
         Revoke all active sessions belonging to an identity and increment token_version.
@@ -260,7 +276,10 @@ class SessionService:
             {"revoked_at": datetime.utcnow(), "revoke_reason": reason},
             synchronize_session=False,
         )
-        db.commit()
+        if auto_commit:
+            db.commit()
+        else:
+            db.flush()
         return count
 
 

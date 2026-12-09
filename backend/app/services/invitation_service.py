@@ -265,34 +265,53 @@ class InvitationService:
             db.add(user)
             db.flush()
 
-        # ── Module 4: Assign UserRoleAssignment ───────────────────────────────
-        from app.models import UserRoleAssignment
+        # ── Module 4 / Dynamic RBAC: Activate single role + branch membership ─
+        from app.models import UserBranchAssignment, UserRoleAssignment
+        from app.services.rbac_service import RbacService
+
+        sys_roles = RbacService.ensure_company_system_roles(db, invitation.company_id)
         scope_type = "company" if invitation.invited_role == UserRole.GLOBAL_ADMIN else "branch"
         scope_id = invitation.company_id if scope_type == "company" else invitation.branch_id
         role_str = invitation.invited_role.value
+        target_role_obj = sys_roles[role_str]
 
-        existing_assign = db.query(UserRoleAssignment).filter(
-            UserRoleAssignment.user_id == user.id,
-            UserRoleAssignment.role == role_str,
-            UserRoleAssignment.scope_type == scope_type,
-            UserRoleAssignment.scope_id == scope_id,
+        # Ensure primary branch membership
+        existing_uba = db.query(UserBranchAssignment).filter(
+            UserBranchAssignment.user_id == user.id,
+            UserBranchAssignment.branch_id == invitation.branch_id,
         ).first()
-        if not existing_assign:
-            db.add(UserRoleAssignment(
+        if not existing_uba:
+            has_primary = db.query(UserBranchAssignment.id).filter(
+                UserBranchAssignment.user_id == user.id,
+                UserBranchAssignment.is_primary.is_(True),
+            ).first()
+            db.add(UserBranchAssignment(
+                company_id=invitation.company_id,
                 user_id=user.id,
-                role=role_str,
-                scope_type=scope_type,
-                scope_id=scope_id,
+                branch_id=invitation.branch_id,
+                is_primary=(has_primary is None),
                 created_by=invitation.invited_by,
             ))
-            if role_str == "STAFF":
-                db.add(UserRoleAssignment(
-                    user_id=user.id,
-                    role="UPLOADER",
-                    scope_type=scope_type,
-                    scope_id=scope_id,
-                    created_by=invitation.invited_by,
-                ))
+
+        # Revoke any prior active/legacy rows and ensure exactly 1 active assignment with role_id
+        db.query(UserRoleAssignment).filter(
+            UserRoleAssignment.user_id == user.id,
+            UserRoleAssignment.status == "active",
+        ).update(
+            {"status": "revoked", "revoked_at": datetime.utcnow(), "revoke_reason": "invitation_accepted"},
+            synchronize_session=False,
+        )
+        db.add(UserRoleAssignment(
+            company_id=invitation.company_id,
+            user_id=user.id,
+            role_id=target_role_obj.id,
+            role=role_str,
+            scope_type=scope_type,
+            scope_id=scope_id,
+            status="active",
+            created_by=invitation.invited_by,
+        ))
+        user.authz_version = int(getattr(user, "authz_version", 1) or 1) + 1
 
         # Mark invitation accepted
         invitation.accepted_at = datetime.utcnow()

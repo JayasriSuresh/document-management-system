@@ -57,16 +57,14 @@ class OpenAIProvider(AIProvider):
 
         # Build vision content blocks
         user_content: List[Dict[str, Any]] = []
-        extract_prompt = prompt or (
-            "Extract all text and structured invoice fields from the document image(s). "
-            "You MUST respond with strictly valid JSON only. "
-            "Expected structure: "
-            "{\"seller\": {\"name\": \"\", \"gstin\": \"\", \"address\": \"\"}, "
-            "\"buyer\": {\"name\": \"\", \"gstin\": \"\", \"address\": \"\"}, "
-            "\"invoice\": {\"number\": \"\", \"date\": \"\"}, "
-            "\"totals\": {\"grand_total\": null, \"taxable_value\": null}, "
-            "\"items\": [{\"description\": \"\", \"amount\": null}]}"
+        default_prompt = (
+            "Extract all readable text and general key-value metadata from the document image(s). "
+            "You MUST respond with strictly valid JSON only: "
+            "{\"document_title\": \"\", \"date\": \"\", \"reference_number\": \"\", \"parties\": [], \"summary\": \"\", \"raw_text\": \"\"}."
+            if schema is None
+            else "Extract all text and structured fields matching the schema as valid JSON only."
         )
+        extract_prompt = prompt or default_prompt
         user_content.append({"type": "text", "text": extract_prompt})
 
         for img_bytes in images:
@@ -77,10 +75,15 @@ class OpenAIProvider(AIProvider):
                 "image_url": {"url": data_url}
             })
 
+        system_prompt = (
+            "You are an automated document OCR and metadata extraction engine. Return valid JSON only."
+            if schema is None
+            else "You are an automated document and invoice extraction engine. Return valid JSON only."
+        )
         payload: Dict[str, Any] = {
             "model": model,
             "messages": [
-                {"role": "system", "content": "You are an automated document and invoice extraction engine. Return valid JSON only."},
+                {"role": "system", "content": system_prompt},
                 {"role": "user", "content": user_content},
             ],
             "response_format": {"type": "json_object"},

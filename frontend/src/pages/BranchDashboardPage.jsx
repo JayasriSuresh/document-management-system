@@ -101,6 +101,7 @@ export default function BranchDashboardPage() {
         branchesList={branches}
         showToast={showToast}
         onNavigateToDocs={() => navigate('/documents')}
+        onNavigateToUpload={hasPermission('document.upload') ? () => navigate('/upload') : null}
       />
     </div>
   );

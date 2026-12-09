@@ -15,11 +15,13 @@ import logging
 import time
 import uuid
 from contextvars import ContextVar
+from typing import Optional
 
 from fastapi import Request, Response
 from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.types import ASGIApp
 
+from app.config import settings
 from app.logging_redactor import RedactingFormatter, apply_redaction_filters
 
 # ── Context variable so log records can include the request-id ───────────────
@@ -53,6 +55,7 @@ class RequestIdMiddleware(BaseHTTPMiddleware):
     async def dispatch(self, request: Request, call_next) -> Response:
         # Honour client-supplied id or generate a fresh one
         request_id = request.headers.get("X-Request-ID") or str(uuid.uuid4())
+        request.state.request_id = request_id
         token = _request_id_var.set(request_id)
 
         start = time.perf_counter()
@@ -83,6 +86,56 @@ class RequestIdMiddleware(BaseHTTPMiddleware):
             pass
 
         return response
+
+
+DEFAULT_CONTENT_SECURITY_POLICY = (
+    "default-src 'self'; "
+    "script-src 'self'; "
+    "style-src 'self' 'unsafe-inline'; "
+    "img-src 'self' data: blob:; "
+    "font-src 'self' data:; "
+    "connect-src 'self'; "
+    "frame-src 'self' blob:; "
+    "object-src 'none'; "
+    "frame-ancestors 'self'; "
+    "base-uri 'self'; "
+    "form-action 'self'"
+)
+
+
+TRUSTED_PROXIES = {"127.0.0.1", "::1", "localhost"}
+
+
+def _is_https_request(request: Optional[Request]) -> bool:
+    if request is None:
+        return False
+    if (request.url.scheme or "").lower() == "https":
+        return True
+    client_host = request.client.host if request.client else None
+    if client_host in TRUSTED_PROXIES:
+        forwarded_proto = (request.headers.get("x-forwarded-proto", "") or "").split(",")[0].strip().lower()
+        return forwarded_proto == "https"
+    return False
+
+
+def apply_security_headers(response: Response, request: Optional[Request] = None) -> Response:
+    """Apply baseline HTTP security headers without overwriting stricter route-level policies."""
+    response.headers.setdefault("X-Content-Type-Options", "nosniff")
+    response.headers.setdefault("X-Frame-Options", "SAMEORIGIN")
+    response.headers.setdefault("Referrer-Policy", "strict-origin-when-cross-origin")
+    response.headers.setdefault("Permissions-Policy", "camera=(), microphone=(), geolocation=()")
+    response.headers.setdefault("Content-Security-Policy", DEFAULT_CONTENT_SECURITY_POLICY)
+    if settings.is_production and _is_https_request(request):
+        response.headers.setdefault("Strict-Transport-Security", "max-age=31536000")
+    return response
+
+
+class SecurityHeadersMiddleware(BaseHTTPMiddleware):
+    """Attach baseline HTTP security headers across API and static responses."""
+
+    async def dispatch(self, request: Request, call_next) -> Response:
+        response: Response = await call_next(request)
+        return apply_security_headers(response, request)
 
 
 # ── Logging configuration ─────────────────────────────────────────────────────

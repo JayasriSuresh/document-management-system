@@ -1,0 +1,450 @@
+import { useState, useEffect, useCallback } from 'react';
+import { api } from '../api';
+
+export default function CompanyDocumentTypesView({ showToast }) {
+  const [types, setTypes] = useState([]);
+  const [templateOptions, setTemplateOptions] = useState([]);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState('');
+
+  // Create / Edit modal state
+  const [modalOpen, setModalOpen] = useState(false);
+  const [editingType, setEditingType] = useState(null);
+  const [form, setForm] = useState({
+    name: '',
+    description: '',
+    supports_invoice_subtype: false,
+    extraction_template_type: '',
+    sort_order: 100,
+  });
+  const [saving, setSaving] = useState(false);
+  const [formError, setFormError] = useState('');
+
+  const loadData = useCallback(async () => {
+    setLoading(true);
+    setError('');
+    try {
+      const [typesRes, templatesRes] = await Promise.all([
+        api.getCompanyDocumentTypes('all'),
+        api.getTemplates().catch(() => []),
+      ]);
+      setTypes(Array.isArray(typesRes) ? typesRes : []);
+      const distinctTplTypes = Array.from(
+        new Set(
+          ['gst_invoice', ...(Array.isArray(templatesRes) ? templatesRes.map((t) => t.document_type) : [])].filter(Boolean)
+        )
+      );
+      setTemplateOptions(distinctTplTypes);
+    } catch (err) {
+      setError(err.message || 'Failed to load company document types.');
+    } finally {
+      setLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    loadData();
+  }, [loadData]);
+
+  const openCreateModal = () => {
+    setEditingType(null);
+    setForm({
+      name: '',
+      description: '',
+      supports_invoice_subtype: false,
+      extraction_template_type: '',
+      sort_order: 100,
+    });
+    setFormError('');
+    setModalOpen(true);
+  };
+
+  const openEditModal = (t) => {
+    setEditingType(t);
+    setForm({
+      name: t.name || '',
+      description: t.description || '',
+      supports_invoice_subtype: Boolean(t.supports_invoice_subtype),
+      extraction_template_type: t.extraction_template_type || '',
+      sort_order: t.sort_order ?? 100,
+    });
+    setFormError('');
+    setModalOpen(true);
+  };
+
+  const handleSave = async (e) => {
+    e.preventDefault();
+    if (!form.name.trim()) {
+      setFormError('Document type name is required.');
+      return;
+    }
+    setSaving(true);
+    setFormError('');
+    try {
+      const payload = {
+        name: form.name.trim(),
+        description: form.description.trim() || null,
+        supports_invoice_subtype: Boolean(form.supports_invoice_subtype),
+        extraction_template_type: form.extraction_template_type || null,
+        sort_order: Number(form.sort_order) || 100,
+      };
+      if (editingType) {
+        await api.updateCompanyDocumentType(editingType.id, payload);
+        showToast?.(`Updated document type '${payload.name}'.`, 'success');
+      } else {
+        await api.createCompanyDocumentType(payload);
+        showToast?.(`Created document type '${payload.name}'.`, 'success');
+      }
+      setModalOpen(false);
+      await loadData();
+    } catch (err) {
+      setFormError(err.message || 'Failed to save document type.');
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleToggle = async (t) => {
+    try {
+      await api.toggleCompanyDocumentType(t.id, !t.is_active);
+      showToast?.(
+        `${t.name} is now ${!t.is_active ? 'active' : 'inactive'}.`,
+        'success'
+      );
+      await loadData();
+    } catch (err) {
+      showToast?.(err.message || 'Failed to toggle document type.', 'error');
+    }
+  };
+
+  const handleDelete = async (t) => {
+    try {
+      await api.deleteCompanyDocumentType(t.id);
+      showToast?.(`Deleted '${t.name}'.`, 'success');
+      await loadData();
+    } catch (err) {
+      showToast?.(err.message || 'Cannot delete document type.', 'error');
+    }
+  };
+
+  const primaryTypes = types.filter((t) => !t.is_system_fallback);
+  const fallbackTypes = types.filter((t) => t.is_system_fallback);
+
+  return (
+    <div style={{ display: 'flex', flexDirection: 'column', gap: '20px' }}>
+      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: '12px' }}>
+        <div>
+          <h2 style={{ fontSize: '20px', fontWeight: 700, margin: '0 0 4px 0', color: '#0f172a' }}>
+            Document Types Configuration
+          </h2>
+          <p style={{ margin: 0, fontSize: '13px', color: '#64748b' }}>
+            Configure business document classifications available when users upload and filter documents in your company.
+          </p>
+        </div>
+
+        <button
+          type="button"
+          onClick={openCreateModal}
+          style={{
+            display: 'inline-flex',
+            alignItems: 'center',
+            gap: '8px',
+            backgroundColor: '#ef233c',
+            color: '#ffffff',
+            padding: '9px 18px',
+            borderRadius: '8px',
+            border: 'none',
+            fontWeight: 600,
+            fontSize: '13px',
+            cursor: 'pointer',
+            boxShadow: '0 2px 8px rgba(239, 35, 60, 0.25)',
+          }}
+        >
+          + Add Document Type
+        </button>
+      </div>
+
+      {error && (
+        <div style={{ padding: '12px 16px', backgroundColor: '#fef2f2', border: '1px solid #fecaca', borderRadius: '8px', color: '#991b1b', fontSize: '13px' }}>
+          {error}
+        </div>
+      )}
+
+      <div style={{ backgroundColor: '#ffffff', borderRadius: '12px', border: '1px solid #e2e8f0', overflowX: 'auto', boxShadow: '0 1px 3px rgba(0,0,0,0.02)' }}>
+        {loading ? (
+          <div style={{ padding: '40px', textAlign: 'center', color: '#64748b', fontSize: '13px' }}>
+            Loading document types...
+          </div>
+        ) : (
+          <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '13px', textAlign: 'left' }}>
+            <thead>
+              <tr style={{ backgroundColor: '#f8fafc', borderBottom: '1px solid #e2e8f0', color: '#475569', fontSize: '11.5px', textTransform: 'uppercase', letterSpacing: '0.4px' }}>
+                <th style={{ padding: '12px 16px' }}>Document Type</th>
+                <th style={{ padding: '12px 16px' }}>Code (Immutable)</th>
+                <th style={{ padding: '12px 16px' }}>GST / Invoice Subtype</th>
+                <th style={{ padding: '12px 16px' }}>OCR / Extraction Mode</th>
+                <th style={{ padding: '12px 16px', textAlign: 'right' }}>Documents</th>
+                <th style={{ padding: '12px 16px' }}>Status</th>
+                <th style={{ padding: '12px 16px', textAlign: 'right' }}>Actions</th>
+              </tr>
+            </thead>
+            <tbody>
+              {primaryTypes.map((t) => (
+                <tr key={t.id} style={{ borderBottom: '1px solid #f1f5f9' }}>
+                  <td style={{ padding: '12px 16px' }}>
+                    <div style={{ fontWeight: 600, color: '#0f172a' }}>{t.name}</div>
+                    {t.description && (
+                      <div style={{ fontSize: '12px', color: '#64748b', marginTop: '2px', maxWidth: '320px' }}>{t.description}</div>
+                    )}
+                  </td>
+                  <td style={{ padding: '12px 16px', fontFamily: 'monospace', fontSize: '12px', color: '#475569' }}>
+                    {t.code}
+                  </td>
+                  <td style={{ padding: '12px 16px' }}>
+                    {t.supports_invoice_subtype ? (
+                      <span style={{ padding: '2px 8px', borderRadius: '10px', fontSize: '11px', fontWeight: 600, backgroundColor: '#ffedef', color: '#d90429', border: '1px solid #fcc9d0' }}>
+                        Applicable
+                      </span>
+                    ) : (
+                      <span style={{ padding: '2px 8px', borderRadius: '10px', fontSize: '11px', fontWeight: 600, backgroundColor: '#f1f5f9', color: '#64748b' }}>
+                        Not Applicable
+                      </span>
+                    )}
+                  </td>
+                  <td style={{ padding: '12px 16px', fontSize: '12px', color: '#334155' }}>
+                    {t.extraction_template_type ? (
+                      <code>{t.extraction_template_type}</code>
+                    ) : (
+                      <span style={{ color: '#64748b' }}>Neutral OCR (no forced schema)</span>
+                    )}
+                  </td>
+                  <td style={{ padding: '12px 16px', textAlign: 'right', fontWeight: 600, color: '#0f172a' }}>
+                    {t.document_count ?? 0}
+                  </td>
+                  <td style={{ padding: '12px 16px' }}>
+                    <span style={{
+                      padding: '2px 8px',
+                      borderRadius: '10px',
+                      fontSize: '11px',
+                      fontWeight: 700,
+                      backgroundColor: t.is_active ? '#dcfce7' : '#f1f5f9',
+                      color: t.is_active ? '#166534' : '#64748b',
+                    }}>
+                      {t.is_active ? 'Active' : 'Inactive'}
+                    </span>
+                  </td>
+                  <td style={{ padding: '12px 16px', textAlign: 'right' }}>
+                    <div style={{ display: 'inline-flex', gap: '6px' }}>
+                      <button
+                        type="button"
+                        onClick={() => openEditModal(t)}
+                        style={{ padding: '5px 10px', borderRadius: '6px', border: '1px solid #cbd5e1', backgroundColor: '#ffffff', color: '#334155', fontSize: '12px', fontWeight: 600, cursor: 'pointer' }}
+                      >
+                        Edit
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleToggle(t)}
+                        style={{
+                          padding: '5px 10px',
+                          borderRadius: '6px',
+                          border: t.is_active ? '1px solid #fecaca' : '1px solid #bbf7d0',
+                          backgroundColor: t.is_active ? '#fef2f2' : '#f0fdf4',
+                          color: t.is_active ? '#b91c1c' : '#166534',
+                          fontSize: '12px',
+                          fontWeight: 600,
+                          cursor: 'pointer',
+                        }}
+                      >
+                        {t.is_active ? 'Deactivate' : 'Activate'}
+                      </button>
+                      {(t.document_count ?? 0) === 0 && (
+                        <button
+                          type="button"
+                          onClick={() => handleDelete(t)}
+                          style={{ padding: '5px 10px', borderRadius: '6px', border: '1px solid #e2e8f0', backgroundColor: '#ffffff', color: '#991b1b', fontSize: '12px', fontWeight: 600, cursor: 'pointer' }}
+                        >
+                          Delete
+                        </button>
+                      )}
+                    </div>
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        )}
+      </div>
+
+      {/* Legacy Compatibility Fallback Section */}
+      {fallbackTypes.length > 0 && (
+        <div style={{ backgroundColor: '#f8fafc', borderRadius: '12px', border: '1px solid #e2e8f0', padding: '16px 20px' }}>
+          <div style={{ fontSize: '13px', fontWeight: 700, color: '#0f172a', marginBottom: '4px' }}>
+            Legacy API &amp; Historical Compatibility Type
+          </div>
+          <p style={{ fontSize: '12px', color: '#64748b', margin: '0 0 12px 0' }}>
+            Hidden from normal user upload dropdowns so staff select an explicit business category. Historical documents and legacy API uploads omitting <code>document_type_id</code> resolve here safely without forcing GST validation.
+          </p>
+          {fallbackTypes.map((t) => (
+            <div key={t.id} style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: '12px', backgroundColor: '#ffffff', padding: '12px 16px', borderRadius: '8px', border: '1px solid #e2e8f0' }}>
+              <div>
+                <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+                  <span style={{ fontWeight: 700, color: '#0f172a', fontSize: '13.5px' }}>{t.name}</span>
+                  <span style={{ fontSize: '11px', fontWeight: 600, padding: '2px 7px', borderRadius: '8px', backgroundColor: '#f1f5f9', color: '#475569' }}>
+                    System Fallback · Hidden in Upload Dropdown
+                  </span>
+                </div>
+                <div style={{ fontSize: '12px', color: '#64748b', marginTop: '3px' }}>
+                  Code: <code>{t.code}</code> &middot; Documents mapped: <strong>{t.document_count ?? 0}</strong> &middot; Extraction: Neutral OCR (existing pinned templates preserved)
+                </div>
+              </div>
+              <div style={{ display: 'flex', gap: '8px' }}>
+                <button
+                  type="button"
+                  onClick={() => openEditModal(t)}
+                  style={{ padding: '5px 12px', borderRadius: '6px', border: '1px solid #cbd5e1', backgroundColor: '#ffffff', color: '#334155', fontSize: '12px', fontWeight: 600, cursor: 'pointer' }}
+                >
+                  Rename
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleToggle(t)}
+                  style={{
+                    padding: '5px 12px',
+                    borderRadius: '6px',
+                    border: '1px solid #cbd5e1',
+                    backgroundColor: '#ffffff',
+                    color: '#475569',
+                    fontSize: '12px',
+                    fontWeight: 600,
+                    cursor: 'pointer',
+                  }}
+                >
+                  {t.is_active ? 'Hide in Filters' : 'Show in Filters'}
+                </button>
+              </div>
+            </div>
+          ))}
+        </div>
+      )}
+
+      {/* Create / Edit Modal */}
+      {modalOpen && (
+        <div style={{ position: 'fixed', inset: 0, backgroundColor: 'rgba(15, 23, 42, 0.6)', backdropFilter: 'blur(3px)', display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 1000, padding: '16px' }}>
+          <div style={{ backgroundColor: '#ffffff', borderRadius: '12px', maxWidth: '500px', width: '100%', padding: '24px', boxShadow: '0 20px 25px -5px rgba(0,0,0,0.2)' }}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', borderBottom: '1px solid #e2e8f0', paddingBottom: '12px', marginBottom: '16px' }}>
+              <h3 style={{ margin: 0, fontSize: '17px', fontWeight: 700, color: '#0f172a' }}>
+                {editingType ? `Edit Document Type (${editingType.code})` : 'Create Document Type'}
+              </h3>
+              <button type="button" onClick={() => setModalOpen(false)} style={{ background: 'none', border: 'none', fontSize: '20px', cursor: 'pointer', color: '#94a3b8' }}>&times;</button>
+            </div>
+
+            {formError && (
+              <div style={{ backgroundColor: '#fef2f2', border: '1px solid #fecaca', padding: '10px 12px', borderRadius: '6px', color: '#991b1b', fontSize: '12.5px', marginBottom: '14px' }}>
+                {formError}
+              </div>
+            )}
+
+            <form onSubmit={handleSave} style={{ display: 'flex', flexDirection: 'column', gap: '14px' }}>
+              <div>
+                <label style={{ display: 'block', fontSize: '12px', fontWeight: 600, color: '#334155', marginBottom: '4px' }}>
+                  Display Name *
+                </label>
+                <input
+                  type="text"
+                  required
+                  maxLength={100}
+                  value={form.name}
+                  onChange={(e) => setForm({ ...form, name: e.target.value })}
+                  placeholder="e.g. Purchase Invoice"
+                  style={{ width: '100%', padding: '8px 12px', borderRadius: '6px', border: '1px solid #cbd5e1', fontSize: '13px', boxSizing: 'border-box' }}
+                />
+              </div>
+
+              <div>
+                <label style={{ display: 'block', fontSize: '12px', fontWeight: 600, color: '#334155', marginBottom: '4px' }}>
+                  Description
+                </label>
+                <textarea
+                  rows={2}
+                  maxLength={1000}
+                  value={form.description}
+                  onChange={(e) => setForm({ ...form, description: e.target.value })}
+                  placeholder="Describe when staff should select this document type..."
+                  style={{ width: '100%', padding: '8px 12px', borderRadius: '6px', border: '1px solid #cbd5e1', fontSize: '13px', boxSizing: 'border-box', resize: 'vertical' }}
+                />
+              </div>
+
+              {!editingType?.is_system_fallback && (
+                <>
+                  <label style={{ display: 'flex', alignItems: 'flex-start', gap: '8px', cursor: 'pointer', padding: '10px 12px', backgroundColor: '#f8fafc', borderRadius: '8px', border: '1px solid #e2e8f0' }}>
+                    <input
+                      type="checkbox"
+                      checked={form.supports_invoice_subtype}
+                      onChange={(e) => setForm({ ...form, supports_invoice_subtype: e.target.checked })}
+                      style={{ marginTop: '3px' }}
+                    />
+                    <div>
+                      <div style={{ fontSize: '13px', fontWeight: 600, color: '#0f172a' }}>Supports GST / Invoice Subtype</div>
+                      <div style={{ fontSize: '11.5px', color: '#64748b' }}>
+                        Enable for invoice classifications (e.g. Purchase Invoice, Sales Invoice) so uploaders can choose Tax Invoice, Credit Note, etc. Leave unchecked for non-invoice docs like Expenses or Leave Letters.
+                      </div>
+                    </div>
+                  </label>
+
+                  <div style={{ display: 'grid', gridTemplateColumns: '1fr 120px', gap: '12px' }}>
+                    <div>
+                      <label style={{ display: 'block', fontSize: '12px', fontWeight: 600, color: '#334155', marginBottom: '4px' }}>
+                        OCR / Extraction Template
+                      </label>
+                      <select
+                        value={form.extraction_template_type}
+                        onChange={(e) => setForm({ ...form, extraction_template_type: e.target.value })}
+                        style={{ width: '100%', padding: '8px 10px', borderRadius: '6px', border: '1px solid #cbd5e1', fontSize: '13px', backgroundColor: '#ffffff' }}
+                      >
+                        <option value="">Neutral OCR (No Forced Schema)</option>
+                        {templateOptions.map((tpl) => (
+                          <option key={tpl} value={tpl}>{tpl}</option>
+                        ))}
+                      </select>
+                    </div>
+                    <div>
+                      <label style={{ display: 'block', fontSize: '12px', fontWeight: 600, color: '#334155', marginBottom: '4px' }}>
+                        Sort Order
+                      </label>
+                      <input
+                        type="number"
+                        min={0}
+                        max={10000}
+                        value={form.sort_order}
+                        onChange={(e) => setForm({ ...form, sort_order: e.target.value })}
+                        style={{ width: '100%', padding: '8px 10px', borderRadius: '6px', border: '1px solid #cbd5e1', fontSize: '13px', boxSizing: 'border-box' }}
+                      />
+                    </div>
+                  </div>
+                </>
+              )}
+
+              <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '10px', marginTop: '6px' }}>
+                <button
+                  type="button"
+                  onClick={() => setModalOpen(false)}
+                  style={{ padding: '8px 16px', borderRadius: '6px', border: '1px solid #cbd5e1', backgroundColor: '#ffffff', color: '#475569', fontSize: '13px', fontWeight: 600, cursor: 'pointer' }}
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={saving}
+                  style={{ padding: '8px 18px', borderRadius: '6px', border: 'none', backgroundColor: '#ef233c', color: '#ffffff', fontSize: '13px', fontWeight: 600, cursor: saving ? 'not-allowed' : 'pointer' }}
+                >
+                  {saving ? 'Saving...' : 'Save Document Type'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
