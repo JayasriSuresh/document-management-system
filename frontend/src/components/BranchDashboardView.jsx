@@ -2,6 +2,7 @@ import { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import { api } from '../api';
 import { useAuth } from '../context/AuthContext';
 import StorageQuotaBar, { formatStorageBytes } from './StorageQuotaBar';
+import CsvExportMfaModal, { useCsvExportWithMfa } from './CsvExportMfaModal';
 
 function formatNumber(num) {
   if (num === null || num === undefined) return '0';
@@ -237,20 +238,24 @@ export default function BranchDashboardView({
     }
   }, [selectedBranchId, loadDashboard]);
 
+  const { triggerCsvExport, csvMfaModalProps } = useCsvExportWithMfa(showToast);
+
   // CSV Export Action
   const handleExportCsv = async (reportType) => {
     if (!selectedBranchId) return;
     setExportingReport(reportType);
     try {
       const { from, to } = calculateDateRange();
-      await api.downloadDashboardCsv(reportType, {
-        date_from: from,
-        date_to: to,
-        branch_id: selectedBranchId,
+      await triggerCsvExport({
+        exportType: reportType,
+        params: {
+          date_from: from,
+          date_to: to,
+          branch_id: selectedBranchId,
+        },
+        label: `Branch ${reportType} CSV`,
+        successMsg: `Branch ${reportType} report exported successfully.`,
       });
-      showToast?.(`Branch ${reportType} report exported successfully.`, 'success');
-    } catch (err) {
-      showToast?.(err.message || `Failed to export ${reportType} CSV.`, 'error');
     } finally {
       setExportingReport(null);
     }
@@ -1374,6 +1379,7 @@ export default function BranchDashboardView({
           </div>
         </>
       )}
+      <CsvExportMfaModal {...csvMfaModalProps} />
     </div>
   );
 }

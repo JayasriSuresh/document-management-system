@@ -46,6 +46,7 @@ class Settings(BaseSettings):
     LEGACY_STORAGE_PATHS: str = ""
     LEGACY_ONBOARDING_STORAGE_PATHS: str = ""
     STORAGE_RESERVATION_TTL_SECONDS: int = 900
+    TEMP_UPLOAD_EXPIRY_HOURS: int = 168
     DEFAULT_TRASH_RETENTION_DAYS: int = 30
     GEMINI_API_KEY: Optional[str] = None
 
@@ -70,6 +71,10 @@ class Settings(BaseSettings):
     # ── Multi-Factor Authentication (MFA) ────────────────────────────────────
     MFA_ENCRYPTION_KEY: Optional[str] = None
     MFA_ISSUER_NAME: str = "DMS"
+
+    # ── Platform Storage Credential Encryption (Dedicated Key + Rotation) ─────
+    STORAGE_ENCRYPTION_KEY: Optional[str] = None
+    STORAGE_ENCRYPTION_PREVIOUS_KEYS: str = ""
     MFA_PENDING_TOKEN_EXPIRE_MINUTES: int = 5
     MFA_MAX_FAILED_ATTEMPTS: int = 5
     MFA_LOCKOUT_MINUTES: int = 15
@@ -238,6 +243,12 @@ def validate_production_config(cfg: "Settings") -> None:
     if cfg.is_production and not (cfg.FRONTEND_URL or "").strip().lower().startswith("https://"):
         errors.append(
             "FRONTEND_URL must use https:// in production so verification links are always transmitted securely."
+        )
+
+    # 6. Dedicated encryption key for S3 storage credentials
+    if cfg.is_production and not (cfg.STORAGE_ENCRYPTION_KEY or "").strip():
+        warnings.append(
+            "STORAGE_ENCRYPTION_KEY is not set. Saving AWS S3 access keys will be blocked until a dedicated key is configured."
         )
 
     # ── Report ────────────────────────────────────────────────────────────────

@@ -27,6 +27,7 @@ from sqlalchemy.orm import Session, Query
 from app.auth.document_access_policy import DocumentAccessPolicy
 from app.context import AuthContext, MasterAdminContext
 from app.models import Document, UserRole
+from app.services.retention_service import RetentionService
 
 
 # ── 1. Normalization Helpers ─────────────────────────────────────────────────
@@ -424,10 +425,17 @@ class DocumentSearchService:
         )
 
         # 14. Snippet Generation & Formatting
+        retention_days = RetentionService.get_company_retention_days(self.db, self.auth_context.company_id)
         items = []
         for doc in docs:
             snippet = self._generate_snippet(doc, clean_q)
             cdt = getattr(doc, "company_document_type", None)
+            doc_storage_status = getattr(doc, "storage_status", "active")
+            retention_exp, retention_rem = RetentionService.compute_retention_countdown(
+                getattr(doc, "uploaded_at", None),
+                retention_days,
+                doc_storage_status,
+            )
             items.append({
                 "id": doc.id,
                 "original_filename": doc.original_filename,
@@ -436,6 +444,12 @@ class DocumentSearchService:
                 "ocr_status": doc.ocr_status.value if hasattr(doc.ocr_status, 'value') else str(doc.ocr_status),
                 "page_count": doc.page_count,
                 "created_at": doc.created_at.isoformat() if doc.created_at else None,
+                "uploaded_at": doc.uploaded_at.isoformat() if getattr(doc, "uploaded_at", None) else None,
+                "storage_status": doc_storage_status,
+                "storage_deleted_at": doc.storage_deleted_at.isoformat() if getattr(doc, "storage_deleted_at", None) else None,
+                "storage_deletion_reason": getattr(doc, "storage_deletion_reason", None),
+                "retention_expires_at": retention_exp.isoformat() if retention_exp else None,
+                "retention_days_remaining": retention_rem,
                 "uploaded_by": doc.uploaded_by,
                 "uploader_name": doc.uploader.name if doc.uploader else "Unknown",
                 "company_id": doc.company_id,

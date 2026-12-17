@@ -93,6 +93,7 @@ class PermissionChecker:
                 user_id=ctx.user_id,
                 permission_code=self.permission,
                 legacy_allowed=allowed,
+                requested_branch_id=getattr(ctx, "branch_id", None),
             )
 
         if not allowed:

@@ -17,6 +17,7 @@ from datetime import datetime
 from typing import Any, Dict, Optional, Union
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request, Response, status
+from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
 from app.auth import create_access_token, decode_token, verify_password
@@ -436,6 +437,7 @@ def enroll_verify(
                 role="MASTER_ADMIN",
                 portal="platform",
                 status=admin.status.value,
+                avatar_url=admin.avatar_url,
             )
             audit.record(
                 db=db,
@@ -476,6 +478,9 @@ def enroll_verify(
                 role=user.role,
                 company_id=user.company_id,
                 company_name=user.company.name if user.company else "",
+                company_display_name=user.company.display_name if user.company else None,
+                company_logo_url=user.company.logo_url if user.company else None,
+                avatar_url=user.avatar_url,
                 branch_id=user.branch_id,
                 branch_name=user.branch.name if user.branch else "",
                 branch_code=user.branch.code if user.branch else "",
@@ -660,6 +665,7 @@ def verify_totp(
             role="MASTER_ADMIN",
             portal="platform",
             status=admin.status.value,
+            avatar_url=admin.avatar_url,
         )
 
         audit.record(
@@ -766,6 +772,9 @@ def verify_totp(
             role=user.role,
             company_id=user.company_id,
             company_name=user.company.name if user.company else "",
+            company_display_name=user.company.display_name if user.company else None,
+            company_logo_url=user.company.logo_url if user.company else None,
+            avatar_url=user.avatar_url,
             branch_id=user.branch_id,
             branch_name=user.branch.name if user.branch else "",
             branch_code=user.branch.code if user.branch else "",
@@ -884,6 +893,7 @@ def verify_recovery(
             role="MASTER_ADMIN",
             portal="platform",
             status=admin.status.value,
+            avatar_url=admin.avatar_url,
         )
 
         audit.record(
@@ -988,6 +998,9 @@ def verify_recovery(
             role=user.role,
             company_id=user.company_id,
             company_name=user.company.name if user.company else "",
+            company_display_name=user.company.display_name if user.company else None,
+            company_logo_url=user.company.logo_url if user.company else None,
+            avatar_url=user.avatar_url,
             branch_id=user.branch_id,
             branch_name=user.branch.name if user.branch else "",
             branch_code=user.branch.code if user.branch else "",
@@ -1113,6 +1126,45 @@ def disable_mfa(
     db.commit()
 
     return GenericMessageResponse(message="MFA has been successfully disabled.")
+
+
+class MfaVerifyCredentialsRequest(BaseModel):
+    password: str = Field(..., min_length=1)
+    code: Optional[str] = None
+
+
+@router.post("/api/mfa/verify-credentials")
+def verify_security_credentials(
+    payload: MfaVerifyCredentialsRequest,
+    request: Request,
+    authorization: Optional[str] = Header(None),
+    db: Session = Depends(get_db),
+):
+    """Verify current password (and TOTP code if 2FA is active) before refreshing security policies."""
+    ident = _resolve_caller_identity(request, db, authorization, allow_enrollment_token=False)
+    pwd_hash = ident["admin"].password_hash if ident["identity_type"] == "master_admin" else ident["user"].password_hash
+    if not verify_password(payload.password, pwd_hash):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Incorrect password.",
+        )
+
+    mfa_active = MfaService.is_mfa_enabled(db, ident["identity_type"], ident["identity_id"])
+    if mfa_active:
+        clean_code = (payload.code or "").strip()
+        if not clean_code:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Authenticator 2FA code is required.",
+            )
+        success, err = MfaService.verify_totp_code(db, ident["identity_type"], ident["identity_id"], clean_code)
+        if not success:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=err or "Invalid authentication code.",
+            )
+
+    return {"verified": True, "mfa_active": mfa_active}
 
 
 @router.post("/api/auth/mfa/recovery/regenerate", response_model=MfaRegenerateRecoveryResponse)

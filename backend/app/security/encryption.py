@@ -139,3 +139,92 @@ def decrypt_api_key(encrypted_key: str) -> str:
     """Decrypt an AI API key with AES-256-GCM."""
     return default_encryption_helper.decrypt(encrypted_key)
 
+
+# ── Dedicated Platform Storage Credential Encryption (Isolated from JWT SECRET_KEY) ──
+
+_STORAGE_SALT = b"dms-storage-encryption-salt-v1"
+_STORAGE_INFO = b"dms-storage-aes-256-gcm-key"
+
+
+class StorageEncryptionKeyError(ValueError):
+    """Raised when STORAGE_ENCRYPTION_KEY is missing or invalid."""
+
+
+class StorageEncryptionError(ValueError):
+    """Raised when stored S3 credentials cannot be decrypted with configured keys."""
+
+
+def derive_storage_encryption_key(raw_key: str) -> bytes:
+    """
+    Derive a 32-byte AES-256-GCM key strictly from a dedicated storage encryption key.
+    Never falls back to JWT SECRET_KEY or MFA_ENCRYPTION_KEY.
+    """
+    cleaned = (raw_key or "").strip()
+    if not cleaned:
+        raise StorageEncryptionKeyError(
+            "STORAGE_ENCRYPTION_KEY is not configured. Set a dedicated 32-byte/64-hex "
+            "STORAGE_ENCRYPTION_KEY in deployment secrets before saving or reading AWS credentials."
+        )
+    if len(cleaned) < 16:
+        raise StorageEncryptionKeyError(
+            "STORAGE_ENCRYPTION_KEY is too short. Provide at least 16 characters (64 hex chars recommended)."
+        )
+    if len(cleaned) == 64:
+        try:
+            return bytes.fromhex(cleaned)
+        except ValueError:
+            pass
+    hkdf = HKDF(
+        algorithm=hashes.SHA256(),
+        length=32,
+        salt=_STORAGE_SALT,
+        info=_STORAGE_INFO,
+    )
+    return hkdf.derive(cleaned.encode("utf-8"))
+
+
+def _get_configured_storage_keys() -> tuple[str, list[str]]:
+    primary = (os.environ.get("STORAGE_ENCRYPTION_KEY") or getattr(settings, "STORAGE_ENCRYPTION_KEY", None) or "").strip()
+    prev_raw = (
+        os.environ.get("STORAGE_ENCRYPTION_PREVIOUS_KEYS")
+        or getattr(settings, "STORAGE_ENCRYPTION_PREVIOUS_KEYS", "")
+        or ""
+    )
+    previous = [k.strip() for k in prev_raw.split(",") if k.strip()]
+    return primary, previous
+
+
+def encrypt_storage_secret(secret: str) -> str:
+    """Encrypt an S3 credential using the dedicated STORAGE_ENCRYPTION_KEY."""
+    primary, _ = _get_configured_storage_keys()
+    key_bytes = derive_storage_encryption_key(primary)
+    return AESGCMEncryptionHelper(key=key_bytes).encrypt(secret)
+
+
+def decrypt_storage_secret(encrypted_secret: str) -> tuple[str, bool]:
+    """
+    Decrypt an S3 credential using STORAGE_ENCRYPTION_KEY (or STORAGE_ENCRYPTION_PREVIOUS_KEYS
+    during key rotation). Returns `(plaintext, used_previous_key)`.
+    """
+    primary, previous = _get_configured_storage_keys()
+    if not primary:
+        raise StorageEncryptionKeyError(
+            "STORAGE_ENCRYPTION_KEY is not configured. Cannot decrypt stored S3 credentials."
+        )
+
+    candidates = [(primary, False)] + [(k, True) for k in previous if k != primary]
+    last_err: Optional[Exception] = None
+    for raw_key, is_prev in candidates:
+        try:
+            key_bytes = derive_storage_encryption_key(raw_key)
+            plaintext = AESGCMEncryptionHelper(key=key_bytes).decrypt(encrypted_secret)
+            return plaintext, is_prev
+        except Exception as exc:
+            last_err = exc
+            continue
+
+    raise StorageEncryptionError(
+        "Failed to decrypt stored S3 credentials with the configured STORAGE_ENCRYPTION_KEY. "
+        "Verify STORAGE_ENCRYPTION_KEY or include the previous key in STORAGE_ENCRYPTION_PREVIOUS_KEYS."
+    ) from last_err
+

@@ -600,12 +600,12 @@ def test_company_admin_mfa_reset(db: Session, monkeypatch):
     assert req_res.status_code == 200, req_res.text
     req_id = req_res.json()["request_id"]
 
-    # Company Admin approves with fresh TOTP + checkbox
+    # Company Admin approves with fresh next-window TOTP + checkbox (preserves replay protection)
     approve_res = client.post(
         f"/api/company/mfa-reset-requests/{req_id}/approve",
         headers=ca_headers,
         json={
-            "totp_code": pyotp.TOTP(ca_secret).now(),
+            "totp_code": pyotp.TOTP(ca_secret).at(int(time.time()) + 30),
             "identity_verified_confirmed": True,
             "admin_note": "Verified on company call",
         },
@@ -670,11 +670,11 @@ def test_master_admin_mfa_reset(db: Session, monkeypatch):
     )
     req_id = req_res.json()["request_id"]
 
-    # Master Admin approves
+    # Master Admin approves with next-window TOTP (preserves replay protection)
     app_res = client.post(
         f"/api/admin/mfa-reset-requests/{req_id}/approve",
         headers=m_headers,
-        json={"totp_code": pyotp.TOTP(m_secret).now(), "identity_verified_confirmed": True},
+        json={"totp_code": pyotp.TOTP(m_secret).at(int(time.time()) + 30), "identity_verified_confirmed": True},
     )
     assert app_res.status_code == 200, app_res.text
     assert len(captured_tokens) == 1

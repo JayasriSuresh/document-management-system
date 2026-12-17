@@ -16,7 +16,7 @@ import logging
 import os
 import shutil
 import uuid
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Set, Tuple
 
@@ -46,6 +46,7 @@ from app.models import (
 )
 from app.storage import (
     LocalStorageAdapter,
+    S3StorageAdapter,
     StorageAdapter,
     StorageNotFoundError,
     compute_sha256_bytes,
@@ -249,6 +250,19 @@ class StorageManager:
     # ── Read Helpers (Canonical + Legacy Fallbacks) ───────────────────────────
 
     @staticmethod
+    def get_active_write_adapter(db: Optional[Session]) -> StorageAdapter:
+        """Return the configured active write adapter ('local' or 's3') for new objects."""
+        from app.services.platform_storage_service import PlatformStorageService
+
+        return PlatformStorageService.get_active_write_adapter(db)
+
+    @staticmethod
+    def _adapter_backend_name(adapter: StorageAdapter, ownership_scope: str = "company") -> str:
+        if isinstance(adapter, S3StorageAdapter):
+            return "s3"
+        return "local_onboarding" if ownership_scope == "onboarding" else "local"
+
+    @staticmethod
     def resolve_readable_adapter(
         storage_key: str,
         *,
@@ -257,7 +271,8 @@ class StorageManager:
     ) -> Tuple[StorageAdapter, str]:
         """
         Resolve which storage adapter currently has `storage_key`.
-        Checks canonical root first, then registered replicas/legacy directories.
+        Checks recorded StorageObject backend first (supporting mixed S3 + local),
+        then canonical root, registered replicas, and legacy directories.
         """
         if onboarding:
             primary = get_onboarding_storage_adapter()
@@ -267,6 +282,20 @@ class StorageManager:
                 if leg.exists(storage_key):
                     return leg, storage_key
             return primary, storage_key
+
+        if db is not None and storage_key:
+            obj = (
+                db.query(StorageObject)
+                .filter(StorageObject.storage_key == storage_key, StorageObject.status != "purged")
+                .order_by(StorageObject.id.desc())
+                .first()
+            )
+            if obj and obj.storage_backend == "s3":
+                from app.services.platform_storage_service import PlatformStorageService
+
+                s3_adp = PlatformStorageService.get_s3_adapter_if_configured(db)
+                if s3_adp is not None:
+                    return s3_adp, storage_key
 
         primary = get_storage_adapter()
         if primary.exists(storage_key):
@@ -287,7 +316,13 @@ class StorageManager:
                     )
                     .all()
                 ):
-                    if rep.canonical_path and os.path.isfile(rep.canonical_path):
+                    if rep.storage_backend == "s3":
+                        from app.services.platform_storage_service import PlatformStorageService
+
+                        s3_adp = PlatformStorageService.get_s3_adapter_if_configured(db)
+                        if s3_adp is not None:
+                            return s3_adp, rep.storage_key
+                    elif rep.canonical_path and os.path.isfile(rep.canonical_path):
                         return LocalStorageAdapter(rep.root_path), rep.storage_key
 
         for leg in get_legacy_storage_adapters():
@@ -298,11 +333,7 @@ class StorageManager:
 
     @staticmethod
     def resolve_document_adapter(db: Optional[Session], doc: Document) -> Tuple[StorageAdapter, str]:
-        """Resolve adapter & key for a Document (supports shared-object references and legacy roots)."""
-        primary = get_storage_adapter()
-        if doc.storage_key and primary.exists(doc.storage_key):
-            return primary, doc.storage_key
-
+        """Resolve adapter & key for a Document (supports S3, local, shared-object references, and legacy roots)."""
         if db is not None:
             ref = (
                 db.query(StorageObjectReference)
@@ -312,10 +343,15 @@ class StorageManager:
                     StorageObjectReference.entity_id == str(doc.id),
                     StorageObjectReference.lifecycle_state != "purged",
                 )
+                .order_by(StorageObjectReference.id.desc())
                 .first()
             )
             if ref and ref.storage_object and ref.storage_object.status != "purged":
                 return StorageManager.resolve_readable_adapter(ref.storage_object.storage_key, db=db)
+
+        primary = get_storage_adapter()
+        if doc.storage_key and primary.exists(doc.storage_key):
+            return primary, doc.storage_key
 
         return StorageManager.resolve_readable_adapter(doc.storage_key, db=db)
 
@@ -347,6 +383,13 @@ class StorageManager:
         backing file are intact and available for read/restore.
         Returns `(is_valid, reason, suggested_http_status)`.
         """
+        if getattr(doc, "storage_status", "active") == "automatically_deleted":
+            return (
+                False,
+                getattr(doc, "storage_deletion_reason", None)
+                or "This file was automatically deleted due to document retention policy.",
+                status.HTTP_410_GONE,
+            )
         if getattr(doc, "purged_at", None) is not None or getattr(doc, "permanent_delete_status", None) in ("deleting", "purged"):
             return False, "Document has been permanently deleted and cannot be restored", status.HTTP_404_NOT_FOUND
 
@@ -387,6 +430,8 @@ class StorageManager:
         or physically missing/deleting, or when permanent_delete_status indicates deletion/failure.
         Preserves compatibility for synthetic test documents created without storage registration.
         """
+        if getattr(doc, "storage_status", "active") == "automatically_deleted":
+            return False
         if getattr(doc, "purged_at", None) is not None:
             return True
         if getattr(doc, "permanent_delete_status", None) in ("pending_delete", "deleting", "delete_failed", "purged"):
@@ -608,7 +653,7 @@ class StorageManager:
         adapter: Optional[StorageAdapter] = None,
     ) -> Dict[str, Any]:
         """Write payload to the reservation's staging key and verify byte size + sha256."""
-        adp = adapter or get_storage_adapter()
+        adp = adapter or StorageManager.get_active_write_adapter(db)
         adp.save(reservation.staged_storage_key, data)
         return {
             "staged_storage_key": reservation.staged_storage_key,
@@ -643,7 +688,7 @@ class StorageManager:
         Promote staged file -> target_storage_key, then atomically lock Company -> Reservation,
         commit StorageObject + Replica + Reference + StorageLedger and release reserved_bytes.
         """
-        adp = adapter or get_storage_adapter()
+        adp = adapter or StorageManager.get_active_write_adapter(db)
 
         # Lock Company -> Reservation FIRST if possible? Wait: promote touches disk, so we promote
         # ONLY if reservation is still active; check quickly or lock before DB mutations:
@@ -677,10 +722,15 @@ class StorageManager:
         disk_info = adp.stat_and_hash(target_storage_key)
         actual_bytes = int(disk_info["size_bytes"])
         file_sha = disk_info["sha256"]
-        canonical_path = disk_info.get("canonical_path") or os.path.abspath(
-            os.path.join(getattr(adp, "root_path", settings.STORAGE_PATH), target_storage_key)
-        )
-        root_path = os.path.abspath(getattr(adp, "root_path", settings.STORAGE_PATH))
+        backend_name = StorageManager._adapter_backend_name(adp, ownership_scope)
+        if isinstance(adp, S3StorageAdapter):
+            canonical_path = adp.canonical_uri(target_storage_key)
+            root_path = adp.root_uri
+        else:
+            canonical_path = disk_info.get("canonical_path") or os.path.abspath(
+                os.path.join(getattr(adp, "root_path", settings.STORAGE_PATH), target_storage_key)
+            )
+            root_path = os.path.abspath(getattr(adp, "root_path", settings.STORAGE_PATH))
 
         cid = company_id if ownership_scope == "company" else res_pre.company_id
 
@@ -736,7 +786,7 @@ class StorageManager:
             company_id=cid if ownership_scope == "company" else None,
             owner_key=owner_key,
             branch_id=branch_id,
-            storage_backend="local",
+            storage_backend=backend_name,
             storage_key=target_storage_key,
             canonical_path=canonical_path,
             category=category,
@@ -756,7 +806,7 @@ class StorageManager:
 
         replica = StorageObjectReplica(
             storage_object_id=obj.id,
-            storage_backend="local",
+            storage_backend=backend_name,
             root_path=root_path,
             storage_key=target_storage_key,
             canonical_path=canonical_path,
@@ -820,7 +870,7 @@ class StorageManager:
         adapter: Optional[StorageAdapter] = None,
     ) -> bool:
         """Cleanly abort an active reservation and unlink any uncommitted staged payload."""
-        adp = adapter or get_storage_adapter()
+        adp = adapter or StorageManager.get_active_write_adapter(db)
         res_pre = db.query(StorageReservation).filter(StorageReservation.id == reservation_id).first()
         if not res_pre or res_pre.status != "reserved":
             return False
@@ -857,7 +907,7 @@ class StorageManager:
         Crash-recovery cleanup for expired reservations.
         NEVER deletes a file that has already been committed in storage_objects.
         """
-        adp = adapter or get_storage_adapter()
+        adp = adapter or StorageManager.get_active_write_adapter(db)
         now = datetime.utcnow()
         stale_ids = [
             r[0]
@@ -1091,16 +1141,19 @@ class StorageManager:
           updates byte delta safely via StorageLedger.
         """
         adp = adapter or (
-            get_onboarding_storage_adapter() if ownership_scope == "onboarding" else get_storage_adapter()
+            get_onboarding_storage_adapter()
+            if ownership_scope == "onboarding"
+            else StorageManager.get_active_write_adapter(db)
         )
         owner_id = company_id if ownership_scope == "company" else onboarding_id
         owner_key = build_owner_key(ownership_scope, owner_id)
+        backend_name = StorageManager._adapter_backend_name(adp, ownership_scope)
 
         # Handle updating an existing non-purged object at the exact same storage_key
         existing_obj = (
             db.query(StorageObject)
             .filter(
-                StorageObject.storage_backend == ("local_onboarding" if ownership_scope == "onboarding" else "local"),
+                StorageObject.storage_backend == backend_name,
                 StorageObject.storage_key == storage_key,
                 StorageObject.status != "purged",
             )
@@ -1140,9 +1193,14 @@ class StorageManager:
                     .first()
                 )
                 adp.save(storage_key, data)
-                canonical_path = os.path.realpath(
-                    os.path.join(getattr(adp, "root_path", settings.STORAGE_PATH), storage_key)
-                )
+                if isinstance(adp, S3StorageAdapter):
+                    canonical_path = adp.canonical_uri(storage_key)
+                    rep_root_path = adp.root_uri
+                else:
+                    canonical_path = os.path.realpath(
+                        os.path.join(getattr(adp, "root_path", settings.STORAGE_PATH), storage_key)
+                    )
+                    rep_root_path = os.path.abspath(getattr(adp, "root_path", settings.STORAGE_PATH))
                 company.storage_used_bytes = max(0, int(company.storage_used_bytes) + delta)
                 existing_obj.size_bytes = new_size
                 existing_obj.expected_size_bytes = new_size
@@ -1185,7 +1243,7 @@ class StorageManager:
                         StorageObjectReplica(
                             storage_object_id=existing_obj.id,
                             storage_backend=existing_obj.storage_backend,
-                            root_path=os.path.abspath(getattr(adp, "root_path", settings.STORAGE_PATH)),
+                            root_path=rep_root_path,
                             storage_key=storage_key,
                             canonical_path=canonical_path,
                             is_primary=True,
@@ -1249,10 +1307,14 @@ class StorageManager:
         # Non-quota (onboarding / temporary signature / platform) direct safe save
         adp.save(storage_key, data)
         info = adp.stat_and_hash(storage_key)
-        backend_name = "local_onboarding" if ownership_scope == "onboarding" else "local"
-        root_path = os.path.abspath(
-            getattr(adp, "root_path", str(settings.canonical_onboarding_storage_path if ownership_scope == "onboarding" else settings.canonical_storage_path))
-        )
+        if isinstance(adp, S3StorageAdapter):
+            root_path = adp.root_uri
+            canon_path = adp.canonical_uri(storage_key)
+        else:
+            root_path = os.path.abspath(
+                getattr(adp, "root_path", str(settings.canonical_onboarding_storage_path if ownership_scope == "onboarding" else settings.canonical_storage_path))
+            )
+            canon_path = info.get("canonical_path")
         obj = StorageObject(
             ownership_scope=ownership_scope,
             company_id=company_id if ownership_scope == "company" else None,
@@ -1260,7 +1322,7 @@ class StorageManager:
             branch_id=branch_id,
             storage_backend=backend_name,
             storage_key=storage_key,
-            canonical_path=info.get("canonical_path"),
+            canonical_path=canon_path,
             category=category,
             counts_toward_quota=False,
             is_retention_protected=is_retention_protected,
@@ -1282,7 +1344,7 @@ class StorageManager:
                 storage_backend=backend_name,
                 root_path=root_path,
                 storage_key=storage_key,
-                canonical_path=info.get("canonical_path") or os.path.join(root_path, storage_key),
+                canonical_path=canon_path or os.path.join(root_path, storage_key),
                 is_primary=True,
                 size_bytes=int(info["size_bytes"]),
                 sha256=info["sha256"],
@@ -1690,19 +1752,34 @@ class StorageManager:
         unlink_errors: List[str] = []
         for rep in replicas:
             try:
-                if rep.canonical_path and os.path.exists(rep.canonical_path):
-                    os.unlink(rep.canonical_path)
-                # Also attempt adapter delete cleanly for relative keys
-                adp = LocalStorageAdapter(rep.root_path)
-                if adp.exists(rep.storage_key):
-                    adp.delete(rep.storage_key)
-                still_exists = (rep.canonical_path and os.path.exists(rep.canonical_path)) or adp.exists(rep.storage_key)
-                if still_exists:
-                    unlink_errors.append(f"Replica #{rep.id} still exists at {rep.canonical_path}")
+                if rep.storage_backend == "s3":
+                    from app.services.platform_storage_service import PlatformStorageService
+
+                    s3_adp = PlatformStorageService.get_s3_adapter_if_configured(db)
+                    if s3_adp is None:
+                        unlink_errors.append(f"Replica #{rep.id} S3 adapter is not configured")
+                    else:
+                        s3_adp.delete(rep.storage_key)
+                        if s3_adp.exists(rep.storage_key):
+                            unlink_errors.append(f"Replica #{rep.id} still exists in S3 at {rep.canonical_path}")
+                        else:
+                            rep.status = "removed"
+                            rep.removed_at = datetime.utcnow()
+                            rep.last_error = None
                 else:
-                    rep.status = "removed"
-                    rep.removed_at = datetime.utcnow()
-                    rep.last_error = None
+                    if rep.canonical_path and os.path.exists(rep.canonical_path):
+                        os.unlink(rep.canonical_path)
+                    # Also attempt adapter delete cleanly for relative keys
+                    adp = LocalStorageAdapter(rep.root_path)
+                    if adp.exists(rep.storage_key):
+                        adp.delete(rep.storage_key)
+                    still_exists = (rep.canonical_path and os.path.exists(rep.canonical_path)) or adp.exists(rep.storage_key)
+                    if still_exists:
+                        unlink_errors.append(f"Replica #{rep.id} still exists at {rep.canonical_path}")
+                    else:
+                        rep.status = "removed"
+                        rep.removed_at = datetime.utcnow()
+                        rep.last_error = None
             except Exception as exc:
                 rep.last_error = str(exc)
                 unlink_errors.append(f"Replica #{rep.id} unlink failed: {exc}")
@@ -1719,12 +1796,21 @@ class StorageManager:
         if not replicas and obj.ownership_scope == "company":
             fallback_errors: List[str] = []
             try:
-                adp = get_storage_adapter()
-                if adp.exists(obj.storage_key):
-                    adp.delete(obj.storage_key)
-                for leg in get_legacy_storage_adapters():
-                    if leg.exists(obj.storage_key):
-                        leg.delete(obj.storage_key)
+                if obj.storage_backend == "s3":
+                    from app.services.platform_storage_service import PlatformStorageService
+
+                    s3_adp = PlatformStorageService.get_s3_adapter_if_configured(db)
+                    if s3_adp is None:
+                        fallback_errors.append("S3 adapter is not configured")
+                    elif s3_adp.exists(obj.storage_key):
+                        s3_adp.delete(obj.storage_key)
+                else:
+                    adp = get_storage_adapter()
+                    if adp.exists(obj.storage_key):
+                        adp.delete(obj.storage_key)
+                    for leg in get_legacy_storage_adapters():
+                        if leg.exists(obj.storage_key):
+                            leg.delete(obj.storage_key)
             except Exception as exc:
                 fallback_errors.append(f"Fallback unlink failed: {exc}")
             if fallback_errors:
@@ -1990,6 +2076,162 @@ class StorageManager:
             return {"document_id": doc.id, "status": "delete_failed", "released_bytes": released_bytes}
 
     @staticmethod
+    def automatically_delete_document_storage(
+        db: Session,
+        company_id: int,
+        document_id: int,
+        *,
+        retention_days: int,
+        actor_type: str = "system",
+        actor_id: Optional[int] = None,
+    ) -> Dict[str, Any]:
+        """
+        Permanently delete physical storage for a retention-expired document while
+        retaining the Document DB row as a metadata tombstone (`storage_status='automatically_deleted'`).
+        Reuses StorageObjectReference counting and execute_storage_object_purge().
+        """
+        doc = (
+            db.query(Document)
+            .filter(Document.company_id == company_id, Document.id == document_id)
+            .with_for_update()
+            .first()
+        )
+        if not doc:
+            return {"document_id": document_id, "status": "not_found", "released_bytes": 0, "missing_storage": False}
+        if getattr(doc, "storage_status", "active") == "automatically_deleted":
+            return {"document_id": document_id, "status": "already_processed", "released_bytes": 0, "missing_storage": False}
+        if doc.purged_at is not None or doc.permanent_delete_status == "purged":
+            return {"document_id": document_id, "status": "already_processed", "released_bytes": 0, "missing_storage": False}
+
+        StorageManager._ensure_document_registered_before_delete(db, doc, [], [])
+
+        # Detect whether main storage file is already missing prior to purge
+        missing_storage = False
+        main_refs = (
+            db.query(StorageObjectReference)
+            .filter(
+                StorageObjectReference.company_id == company_id,
+                StorageObjectReference.entity_type == "document",
+                StorageObjectReference.entity_id == str(doc.id),
+                StorageObjectReference.lifecycle_state != "purged",
+            )
+            .all()
+        )
+        for ref in main_refs:
+            obj = db.query(StorageObject).filter(StorageObject.id == ref.storage_object_id).first()
+            if obj:
+                if obj.status == "missing":
+                    missing_storage = True
+                else:
+                    try:
+                        adp, rkey = StorageManager.resolve_readable_adapter(obj.storage_key, db=db)
+                        if not adp.exists(rkey):
+                            missing_storage = True
+                    except Exception:
+                        missing_storage = True
+
+        # Step 1: Detach & purge secondary thumbnail assets
+        sec_object_ids = StorageManager.detach_and_mark_entity_for_purge(
+            db,
+            ownership_scope="company",
+            company_id=company_id,
+            entity_type="document_thumbnail",
+            entity_id=str(doc.id),
+        )
+        seen_sec = set()
+        unique_sec_ids = [oid for oid in sec_object_ids if not (oid in seen_sec or seen_sec.add(oid))]
+        sec_pre_sizes: Dict[int, int] = {}
+        for oid in unique_sec_ids:
+            o = db.query(StorageObject).filter(StorageObject.id == oid).first()
+            if o:
+                sec_pre_sizes[oid] = int(o.size_bytes or 0) if o.counts_toward_quota else 0
+
+        db.commit()
+
+        released_bytes = 0
+        all_secondary_purged = True
+        for oid in unique_sec_ids:
+            ok = StorageManager.execute_storage_object_purge(db, oid, actor_type=actor_type, actor_id=actor_id)
+            if ok:
+                released_bytes += sec_pre_sizes.get(oid, 0)
+            else:
+                all_secondary_purged = False
+
+        if not all_secondary_purged:
+            doc = db.query(Document).filter(Document.company_id == company_id, Document.id == document_id).with_for_update().first()
+            if doc:
+                doc.permanent_delete_error = "Thumbnail asset failed to delete during retention sweep; retry queued"
+                db.commit()
+            return {"document_id": document_id, "status": "delete_failed", "released_bytes": released_bytes, "missing_storage": missing_storage}
+
+        # Step 2: Detach & purge main document asset (shared StorageObjects remain intact if referenced elsewhere)
+        main_object_ids = StorageManager.detach_and_mark_entity_for_purge(
+            db,
+            ownership_scope="company",
+            company_id=company_id,
+            entity_type="document",
+            entity_id=str(doc.id),
+        )
+        # Also include any previously detached StorageObjects stuck in pending_delete/delete_failed (retry path)
+        retry_refs = (
+            db.query(StorageObjectReference.storage_object_id)
+            .join(StorageObject, StorageObject.id == StorageObjectReference.storage_object_id)
+            .filter(
+                StorageObjectReference.company_id == company_id,
+                StorageObjectReference.entity_type == "document",
+                StorageObjectReference.entity_id == str(doc.id),
+                StorageObject.status.in_(("pending_delete", "delete_failed")),
+            )
+            .all()
+        )
+        main_object_ids.extend([r[0] for r in retry_refs])
+        seen_main = set()
+        unique_main_ids = [oid for oid in main_object_ids if not (oid in seen_main or seen_main.add(oid))]
+        main_pre_sizes: Dict[int, int] = {}
+        for oid in unique_main_ids:
+            o = db.query(StorageObject).filter(StorageObject.id == oid).first()
+            if o:
+                main_pre_sizes[oid] = int(o.size_bytes or 0) if o.counts_toward_quota else 0
+
+        db.commit()
+
+        all_main_purged = True
+        for oid in unique_main_ids:
+            ok = StorageManager.execute_storage_object_purge(db, oid, actor_type=actor_type, actor_id=actor_id)
+            if ok:
+                released_bytes += main_pre_sizes.get(oid, 0)
+            else:
+                all_main_purged = False
+
+        doc = db.query(Document).filter(Document.company_id == company_id, Document.id == document_id).with_for_update().first()
+        if not doc:
+            return {"document_id": document_id, "status": "not_found", "released_bytes": released_bytes, "missing_storage": missing_storage}
+
+        if all_main_purged:
+            doc.storage_status = "automatically_deleted"
+            doc.storage_deleted_at = datetime.now(timezone.utc)
+            doc.storage_deletion_reason = (
+                f"This file was automatically deleted because the company's document retention period of {retention_days} days had expired."
+            )
+            doc.permanent_delete_error = None
+            db.commit()
+            return {
+                "document_id": doc.id,
+                "status": "automatically_deleted",
+                "released_bytes": released_bytes,
+                "missing_storage": missing_storage,
+            }
+        else:
+            doc.permanent_delete_error = "Physical file failed to delete during retention sweep; retry queued"
+            db.commit()
+            return {
+                "document_id": doc.id,
+                "status": "delete_failed",
+                "released_bytes": released_bytes,
+                "missing_storage": missing_storage,
+            }
+
+    @staticmethod
     def _ensure_document_registered_before_delete(
         db: Session,
         doc: Document,
@@ -2037,7 +2279,7 @@ class StorageManager:
                 .first()
             )
             if not existing_thumb:
-                adp, rk = StorageManager.resolve_readable_adapter(thumb_key)
+                adp, rk = StorageManager.resolve_readable_adapter(thumb_key, db=db)
                 if adp.exists(rk):
                     StorageManager._register_existing_file_non_charging(
                         db,
@@ -3210,9 +3452,22 @@ class StorageManager:
                     obj.counts_toward_quota = True
                     db.flush()
 
-            copies = StorageManager._find_all_disk_copies(
-                obj.storage_key, onboarding=(obj.ownership_scope == "onboarding")
-            )
+            if obj.storage_backend == "s3":
+                from app.services.platform_storage_service import PlatformStorageService
+
+                s3_adp = PlatformStorageService.get_s3_adapter_if_configured(db)
+                copies = []
+                if s3_adp is not None:
+                    try:
+                        if s3_adp.exists(obj.storage_key):
+                            s3_info = s3_adp.stat_and_hash(obj.storage_key)
+                            copies = [(s3_adp, s3_info, True)]
+                    except Exception:
+                        copies = []
+            else:
+                copies = StorageManager._find_all_disk_copies(
+                    obj.storage_key, onboarding=(obj.ownership_scope == "onboarding")
+                )
 
             if obj.status in ("active", "soft_deleted") and not copies:
                 # Newly disappeared physical file

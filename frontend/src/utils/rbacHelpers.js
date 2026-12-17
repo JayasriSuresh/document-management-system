@@ -104,6 +104,88 @@ export const ASSIGNMENT_STATUS_BADGE = {
 export const REQUEST_STATUS_BADGE = {
   pending_review: { label: 'Pending Review', bg: '#fef3c7', color: '#92400e' },
   approved: { label: 'Approved', bg: '#dcfce7', color: '#166534' },
+  applied: { label: 'Approved', bg: '#dcfce7', color: '#166534' },
   rejected: { label: 'Rejected', bg: '#fee2e2', color: '#991b1b' },
   withdrawn: { label: 'Withdrawn', bg: '#f1f5f9', color: '#475569' },
+  expired: { label: 'Expired', bg: '#f1f5f9', color: '#475569' },
 };
+
+export const REQUEST_TYPE_LABELS = {
+  create_branch_role: 'Create Branch Role',
+  update_branch_role: 'Update Branch Role',
+  assign_user_role: 'Assign User Role',
+  grant_global_admin: 'Grant Company Administrator',
+};
+
+export function formatRequestType(type = '') {
+  return REQUEST_TYPE_LABELS[type] || String(type).replace(/_/g, ' ').replace(/\b\w/g, (c) => c.toUpperCase());
+}
+
+export function formatRequestStatus(status = '') {
+  return REQUEST_STATUS_BADGE[status]?.label || String(status).replace(/_/g, ' ').replace(/\b\w/g, (c) => c.toUpperCase());
+}
+
+const ACRONYMS = { ai: 'AI', mfa: 'MFA', gst: 'GST', ocr: 'OCR', rbac: 'RBAC' };
+
+function titleWords(str = '') {
+  return String(str)
+    .split(/[_\s]+/)
+    .filter(Boolean)
+    .map((w) => ACRONYMS[w.toLowerCase()] || (w.charAt(0).toUpperCase() + w.slice(1).toLowerCase()))
+    .join(' ');
+}
+
+export function humanizePermissionCode(code = '') {
+  const parts = String(code).split('.').filter(Boolean);
+  if (parts.length === 0) return '';
+  if (parts.length === 1) return titleWords(parts[0]);
+  const action = titleWords(parts[parts.length - 1]);
+  const subject = parts.slice(0, -1).map(titleWords).join(' — ');
+  return `${action} (${subject})`;
+}
+
+function inferCategoryFromCode(code = '') {
+  const prefix = String(code).split('.')[0] || 'general';
+  const map = {
+    document: 'Documents',
+    document_type: 'Document Types',
+    folder: 'Folders',
+    extraction: 'Extraction & Review',
+    template: 'Templates',
+    invoice: 'Invoices',
+    customer: 'Customers',
+    gst_registration: 'GST Registrations',
+    user: 'Users',
+    branch: 'Branches',
+    company: 'Company',
+    role: 'Roles & Permissions',
+    audit: 'Audit Logs',
+    mfa: 'Security & MFA',
+    ai: 'AI & Usage',
+  };
+  return map[prefix] || titleWords(prefix);
+}
+
+export function getReadablePermission(code, catalogMap = {}) {
+  const entry = catalogMap?.[code];
+  return {
+    code,
+    category: entry?.category || inferCategoryFromCode(code),
+    label: entry?.description || humanizePermissionCode(code),
+  };
+}
+
+export function groupPermissionCodesByCategory(codes = [], catalogMap = {}) {
+  const grouped = new Map();
+  for (const code of codes || []) {
+    const info = getReadablePermission(code, catalogMap);
+    if (!grouped.has(info.category)) grouped.set(info.category, []);
+    grouped.get(info.category).push(info);
+  }
+  return Array.from(grouped.entries())
+    .sort(([a], [b]) => a.localeCompare(b))
+    .map(([category, items]) => ({
+      category,
+      items: items.sort((x, y) => x.label.localeCompare(y.label)),
+    }));
+}

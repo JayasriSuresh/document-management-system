@@ -23,7 +23,8 @@ from fastapi import (
 )
 from fastapi.responses import FileResponse, StreamingResponse
 from sqlalchemy import func
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, object_session
+from app.services.retention_service import RetentionService
 
 from app.auth import get_current_user, get_current_user_from_query
 from app.auth.dependencies import require_permission, requires
@@ -331,13 +332,14 @@ async def _process_single_upload(
         resolved_invoice_type = None
 
     # 3b. Centralized Storage Quota check + Crash-Recoverable Reservation
+    # Resolve active write backend ONCE for the entire upload lifecycle.
     doc_uuid = uuid.uuid4().hex
     storage_key = LocalStorageAdapter.build_original_key(
         auth_context.company_id,
         auth_context.branch_id,
         doc_uuid,
     )
-    storage = get_storage_adapter()
+    storage = StorageManager.get_active_write_adapter(db)
 
     # Check if intra-company identical StorageObject can be shared cleanly (only when allow_duplicate=True)
     shared_obj = None
@@ -825,6 +827,12 @@ def list_documents(
                 ocr_status=item["ocr_status"],
                 page_count=item["page_count"],
                 created_at=datetime.fromisoformat(item["created_at"]) if item.get("created_at") else datetime.utcnow(),
+                uploaded_at=datetime.fromisoformat(item["uploaded_at"]) if item.get("uploaded_at") else None,
+                storage_status=item.get("storage_status", "active"),
+                storage_deleted_at=datetime.fromisoformat(item["storage_deleted_at"]) if item.get("storage_deleted_at") else None,
+                storage_deletion_reason=item.get("storage_deletion_reason"),
+                retention_expires_at=datetime.fromisoformat(item["retention_expires_at"]) if item.get("retention_expires_at") else None,
+                retention_days_remaining=item.get("retention_days_remaining"),
                 uploaded_by=item["uploaded_by"],
                 uploader_name=item["uploader_name"],
                 company_id=item["company_id"],
@@ -891,10 +899,17 @@ def list_documents(
     response.headers["X-Page-Size"] = str(ps)
     response.headers["X-Total-Pages"] = str(total_pages)
 
+    retention_days = RetentionService.get_company_retention_days(db, auth_context.company_id)
     item_schemas = []
     for doc in items:
         cdt = getattr(doc, "company_document_type", None)
         fld = getattr(doc, "folder", None)
+        doc_storage_status = getattr(doc, "storage_status", "active")
+        retention_exp, retention_rem = RetentionService.compute_retention_countdown(
+            getattr(doc, "uploaded_at", None),
+            retention_days,
+            doc_storage_status,
+        )
         item_schemas.append(
             DocumentListItem(
                 id=doc.id,
@@ -906,6 +921,12 @@ def list_documents(
                 page_count=doc.page_count,
                 error_code=doc.error_code,
                 created_at=doc.created_at,
+                uploaded_at=getattr(doc, "uploaded_at", None),
+                storage_status=doc_storage_status,
+                storage_deleted_at=getattr(doc, "storage_deleted_at", None),
+                storage_deletion_reason=getattr(doc, "storage_deletion_reason", None),
+                retention_expires_at=retention_exp,
+                retention_days_remaining=retention_rem,
                 uploaded_by=doc.uploaded_by,
                 uploader_name=doc.uploader.name if doc.uploader else "Unknown",
                 company_id=doc.company_id,
@@ -1111,8 +1132,13 @@ def get_document_file(
     if doc.deleted_at is not None:
         raise HTTPException(status_code=404, detail="Document not found")
 
-    storage_ok, _, _ = StorageManager.has_valid_main_storage(db, doc)
+    storage_ok, storage_reason, storage_status_code = StorageManager.has_valid_main_storage(db, doc)
     if not storage_ok:
+        if storage_status_code == 410:
+            raise HTTPException(
+                status_code=410,
+                detail=storage_reason or "This file was automatically deleted due to document retention policy.",
+            )
         raise HTTPException(status_code=404, detail="File not found in storage")
     storage, resolved_key = StorageManager.resolve_document_adapter(db, doc)
     if not storage.exists(resolved_key):
@@ -1165,8 +1191,13 @@ def get_document_thumbnail(
     if doc.deleted_at is not None:
         raise HTTPException(status_code=404, detail="Document not found")
 
-    storage_ok, _, _ = StorageManager.has_valid_main_storage(db, doc)
+    storage_ok, storage_reason, storage_status_code = StorageManager.has_valid_main_storage(db, doc)
     if not storage_ok:
+        if storage_status_code == 410:
+            raise HTTPException(
+                status_code=410,
+                detail=storage_reason or "This file was automatically deleted due to document retention policy.",
+            )
         raise HTTPException(status_code=404, detail="File not found in storage")
     storage, resolved_key = StorageManager.resolve_document_adapter(db, doc)
     if not storage.exists(resolved_key):
@@ -1405,8 +1436,13 @@ def reprocess_document(
                 detail=f"Monthly AI budget exceeded for this company (${company.monthly_ai_budget_cents / 100:.2f}).",
             )
 
-    storage_ok, _, _ = StorageManager.has_valid_main_storage(db, doc)
+    storage_ok, storage_reason, storage_status_code = StorageManager.has_valid_main_storage(db, doc)
     if not storage_ok:
+        if storage_status_code == 410:
+            raise HTTPException(
+                status_code=410,
+                detail=storage_reason or "This file was automatically deleted due to document retention policy.",
+            )
         raise HTTPException(status_code=404, detail="File not found in storage")
     storage, resolved_key = StorageManager.resolve_document_adapter(db, doc)
     if not storage.exists(resolved_key):
@@ -1772,6 +1808,14 @@ def update_document_classification(
 def _doc_to_out(doc: Document, uploader_name: str) -> DocumentOut:
     cdt = getattr(doc, "company_document_type", None)
     fld = getattr(doc, "folder", None)
+    doc_storage_status = getattr(doc, "storage_status", "active")
+    session = object_session(doc)
+    retention_days = RetentionService.get_company_retention_days(session, doc.company_id) if session else 365
+    retention_exp, retention_rem = RetentionService.compute_retention_countdown(
+        getattr(doc, "uploaded_at", None),
+        retention_days,
+        doc_storage_status,
+    )
     return DocumentOut(
         id=doc.id,
         original_filename=doc.original_filename,
@@ -1783,6 +1827,12 @@ def _doc_to_out(doc: Document, uploader_name: str) -> DocumentOut:
         page_count=doc.page_count,
         error_code=doc.error_code,
         created_at=doc.created_at,
+        uploaded_at=getattr(doc, "uploaded_at", None),
+        storage_status=doc_storage_status,
+        storage_deleted_at=getattr(doc, "storage_deleted_at", None),
+        storage_deletion_reason=getattr(doc, "storage_deletion_reason", None),
+        retention_expires_at=retention_exp,
+        retention_days_remaining=retention_rem,
         uploaded_by=doc.uploaded_by,
         uploader_name=uploader_name,
         company_id=doc.company_id,

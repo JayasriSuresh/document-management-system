@@ -6,6 +6,8 @@ export default function CompanyDocumentTypesView({ showToast }) {
   const [templateOptions, setTemplateOptions] = useState([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
+  const [searchQuery, setSearchQuery] = useState('');
+  const [statusFilter, setStatusFilter] = useState('all');
 
   // Create / Edit modal state
   const [modalOpen, setModalOpen] = useState(false);
@@ -134,12 +136,9 @@ export default function CompanyDocumentTypesView({ showToast }) {
     <div style={{ display: 'flex', flexDirection: 'column', gap: '20px' }}>
       <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: '12px' }}>
         <div>
-          <h2 style={{ fontSize: '20px', fontWeight: 700, margin: '0 0 4px 0', color: '#0f172a' }}>
+          <h2 style={{ fontSize: '20px', fontWeight: 700, margin: 0, color: '#0f172a' }}>
             Document Types Configuration
           </h2>
-          <p style={{ margin: 0, fontSize: '13px', color: '#64748b' }}>
-            Configure business document classifications available when users upload and filter documents in your company.
-          </p>
         </div>
 
         <button
@@ -170,109 +169,146 @@ export default function CompanyDocumentTypesView({ showToast }) {
         </div>
       )}
 
-      <div style={{ backgroundColor: '#ffffff', borderRadius: '12px', border: '1px solid #e2e8f0', overflowX: 'auto', boxShadow: '0 1px 3px rgba(0,0,0,0.02)' }}>
+      <div style={{ backgroundColor: '#ffffff', borderRadius: '12px', border: '1px solid #e2e8f0', overflow: 'hidden', boxShadow: '0 1px 3px rgba(15, 23, 42, 0.05)' }}>
+        <div style={{ padding: '0.9rem 1.25rem', backgroundColor: '#f8fafc', borderBottom: '1px solid #e2e8f0', display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '0.75rem' }}>
+          <div style={{ display: 'flex', gap: '0.65rem', flexWrap: 'wrap', alignItems: 'center', flex: '1 1 280px' }}>
+            <input
+              type="search"
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value)}
+              placeholder="Search document types..."
+              style={{ padding: '0.5rem 0.85rem', border: '1px solid #cbd5e1', borderRadius: '8px', backgroundColor: '#ffffff', fontSize: '13px', flex: '1 1 220px', maxWidth: '320px' }}
+            />
+            <select
+              value={statusFilter}
+              onChange={(e) => setStatusFilter(e.target.value)}
+              style={{ padding: '0.5rem 0.75rem', border: '1px solid #cbd5e1', borderRadius: '8px', backgroundColor: '#ffffff', fontSize: '13px' }}
+            >
+              <option value="all">All Statuses</option>
+              <option value="active">Active Only</option>
+              <option value="inactive">Inactive Only</option>
+            </select>
+          </div>
+          <span style={{ fontSize: '12px', fontWeight: 600, color: '#64748b' }}>
+            {primaryTypes.length} {primaryTypes.length === 1 ? 'type' : 'types'}
+          </span>
+        </div>
+
         {loading ? (
           <div style={{ padding: '40px', textAlign: 'center', color: '#64748b', fontSize: '13px' }}>
             Loading document types...
           </div>
         ) : (
-          <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '13px', textAlign: 'left' }}>
-            <thead>
-              <tr style={{ backgroundColor: '#f8fafc', borderBottom: '1px solid #e2e8f0', color: '#475569', fontSize: '11.5px', textTransform: 'uppercase', letterSpacing: '0.4px' }}>
-                <th style={{ padding: '12px 16px' }}>Document Type</th>
-                <th style={{ padding: '12px 16px' }}>Code (Immutable)</th>
-                <th style={{ padding: '12px 16px' }}>GST / Invoice Subtype</th>
-                <th style={{ padding: '12px 16px' }}>OCR / Extraction Mode</th>
-                <th style={{ padding: '12px 16px', textAlign: 'right' }}>Documents</th>
-                <th style={{ padding: '12px 16px' }}>Status</th>
-                <th style={{ padding: '12px 16px', textAlign: 'right' }}>Actions</th>
-              </tr>
-            </thead>
-            <tbody>
-              {primaryTypes.map((t) => (
-                <tr key={t.id} style={{ borderBottom: '1px solid #f1f5f9' }}>
-                  <td style={{ padding: '12px 16px' }}>
-                    <div style={{ fontWeight: 600, color: '#0f172a' }}>{t.name}</div>
-                    {t.description && (
-                      <div style={{ fontSize: '12px', color: '#64748b', marginTop: '2px', maxWidth: '320px' }}>{t.description}</div>
-                    )}
-                  </td>
-                  <td style={{ padding: '12px 16px', fontFamily: 'monospace', fontSize: '12px', color: '#475569' }}>
-                    {t.code}
-                  </td>
-                  <td style={{ padding: '12px 16px' }}>
-                    {t.supports_invoice_subtype ? (
-                      <span style={{ padding: '2px 8px', borderRadius: '10px', fontSize: '11px', fontWeight: 600, backgroundColor: '#ffedef', color: '#d90429', border: '1px solid #fcc9d0' }}>
-                        Applicable
-                      </span>
-                    ) : (
-                      <span style={{ padding: '2px 8px', borderRadius: '10px', fontSize: '11px', fontWeight: 600, backgroundColor: '#f1f5f9', color: '#64748b' }}>
-                        Not Applicable
-                      </span>
-                    )}
-                  </td>
-                  <td style={{ padding: '12px 16px', fontSize: '12px', color: '#334155' }}>
-                    {t.extraction_template_type ? (
-                      <code>{t.extraction_template_type}</code>
-                    ) : (
-                      <span style={{ color: '#64748b' }}>Neutral OCR (no forced schema)</span>
-                    )}
-                  </td>
-                  <td style={{ padding: '12px 16px', textAlign: 'right', fontWeight: 600, color: '#0f172a' }}>
-                    {t.document_count ?? 0}
-                  </td>
-                  <td style={{ padding: '12px 16px' }}>
-                    <span style={{
-                      padding: '2px 8px',
-                      borderRadius: '10px',
-                      fontSize: '11px',
-                      fontWeight: 700,
-                      backgroundColor: t.is_active ? '#dcfce7' : '#f1f5f9',
-                      color: t.is_active ? '#166534' : '#64748b',
-                    }}>
-                      {t.is_active ? 'Active' : 'Inactive'}
-                    </span>
-                  </td>
-                  <td style={{ padding: '12px 16px', textAlign: 'right' }}>
-                    <div style={{ display: 'inline-flex', gap: '6px' }}>
-                      <button
-                        type="button"
-                        onClick={() => openEditModal(t)}
-                        style={{ padding: '5px 10px', borderRadius: '6px', border: '1px solid #cbd5e1', backgroundColor: '#ffffff', color: '#334155', fontSize: '12px', fontWeight: 600, cursor: 'pointer' }}
-                      >
-                        Edit
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => handleToggle(t)}
-                        style={{
-                          padding: '5px 10px',
-                          borderRadius: '6px',
-                          border: t.is_active ? '1px solid #fecaca' : '1px solid #bbf7d0',
-                          backgroundColor: t.is_active ? '#fef2f2' : '#f0fdf4',
-                          color: t.is_active ? '#b91c1c' : '#166534',
-                          fontSize: '12px',
-                          fontWeight: 600,
-                          cursor: 'pointer',
-                        }}
-                      >
-                        {t.is_active ? 'Deactivate' : 'Activate'}
-                      </button>
-                      {(t.document_count ?? 0) === 0 && (
-                        <button
-                          type="button"
-                          onClick={() => handleDelete(t)}
-                          style={{ padding: '5px 10px', borderRadius: '6px', border: '1px solid #e2e8f0', backgroundColor: '#ffffff', color: '#991b1b', fontSize: '12px', fontWeight: 600, cursor: 'pointer' }}
-                        >
-                          Delete
-                        </button>
-                      )}
-                    </div>
-                  </td>
+          <div style={{ overflowX: 'auto' }}>
+            <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '13px', textAlign: 'left' }}>
+              <thead>
+                <tr style={{ backgroundColor: '#f8fafc', borderBottom: '1px solid #e2e8f0', color: '#64748b', fontSize: '11px', textTransform: 'uppercase', letterSpacing: '0.4px' }}>
+                  <th style={{ padding: '11px 20px' }}>Document Type</th>
+                  <th style={{ padding: '11px 16px' }}>Processing &amp; Rules</th>
+                  <th style={{ padding: '11px 16px', textAlign: 'right' }}>Documents</th>
+                  <th style={{ padding: '11px 16px' }}>Status</th>
+                  <th style={{ padding: '11px 20px', textAlign: 'right' }}>Actions</th>
                 </tr>
-              ))}
-            </tbody>
-          </table>
+              </thead>
+              <tbody>
+                {primaryTypes
+                  .filter((t) => {
+                    if (statusFilter === 'active' && !t.is_active) return false;
+                    if (statusFilter === 'inactive' && t.is_active) return false;
+                    if (searchQuery.trim()) {
+                      const q = searchQuery.trim().toLowerCase();
+                      return (
+                        (t.name || '').toLowerCase().includes(q) ||
+                        (t.description || '').toLowerCase().includes(q) ||
+                        (t.code || '').toLowerCase().includes(q)
+                      );
+                    }
+                    return true;
+                  })
+                  .map((t) => (
+                    <tr key={t.id} style={{ borderBottom: '1px solid #f1f5f9' }}>
+                      <td style={{ padding: '14px 20px' }}>
+                        <div style={{ fontWeight: 700, color: '#0f172a', fontSize: '13.5px' }}>{t.name}</div>
+                        {t.description && (
+                          <div style={{ fontSize: '12px', color: '#64748b', marginTop: '3px', maxWidth: '400px', lineHeight: 1.4 }}>{t.description}</div>
+                        )}
+                      </td>
+                      <td style={{ padding: '14px 16px' }}>
+                        <div style={{ display: 'flex', flexWrap: 'wrap', gap: '6px', alignItems: 'center' }}>
+                          {t.supports_invoice_subtype && (
+                            <span style={{ padding: '2px 8px', borderRadius: '999px', fontSize: '11px', fontWeight: 600, backgroundColor: '#fef2f2', color: '#b91c1c', border: '1px solid #fecaca' }}>
+                              GST Invoice Rules
+                            </span>
+                          )}
+                          <span style={{
+                            padding: '2px 8px',
+                            borderRadius: '999px',
+                            fontSize: '11px',
+                            fontWeight: 600,
+                            backgroundColor: t.extraction_template_type ? '#eff6ff' : '#f1f5f9',
+                            color: t.extraction_template_type ? '#1d4ed8' : '#475569',
+                            border: `1px solid ${t.extraction_template_type ? '#bfdbfe' : '#e2e8f0'}`,
+                          }}>
+                            {t.extraction_template_type ? `Template: ${t.extraction_template_type}` : 'Standard OCR'}
+                          </span>
+                        </div>
+                      </td>
+                      <td style={{ padding: '14px 16px', textAlign: 'right', fontWeight: 700, color: '#0f172a' }}>
+                        {t.document_count ?? 0}
+                      </td>
+                      <td style={{ padding: '14px 16px' }}>
+                        <span style={{
+                          padding: '3px 9px',
+                          borderRadius: '999px',
+                          fontSize: '11.5px',
+                          fontWeight: 700,
+                          backgroundColor: t.is_active ? '#dcfce7' : '#f1f5f9',
+                          color: t.is_active ? '#166534' : '#64748b',
+                        }}>
+                          {t.is_active ? 'Active' : 'Inactive'}
+                        </span>
+                      </td>
+                      <td style={{ padding: '14px 20px', textAlign: 'right' }}>
+                        <div style={{ display: 'inline-flex', gap: '6px' }}>
+                          <button
+                            type="button"
+                            onClick={() => openEditModal(t)}
+                            style={{ padding: '5px 11px', borderRadius: '6px', border: '1px solid #cbd5e1', backgroundColor: '#ffffff', color: '#334155', fontSize: '12px', fontWeight: 600, cursor: 'pointer' }}
+                          >
+                            Edit
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => handleToggle(t)}
+                            style={{
+                              padding: '5px 11px',
+                              borderRadius: '6px',
+                              border: t.is_active ? '1px solid #fecaca' : '1px solid #bbf7d0',
+                              backgroundColor: t.is_active ? '#fef2f2' : '#f0fdf4',
+                              color: t.is_active ? '#b91c1c' : '#166534',
+                              fontSize: '12px',
+                              fontWeight: 600,
+                              cursor: 'pointer',
+                            }}
+                          >
+                            {t.is_active ? 'Deactivate' : 'Activate'}
+                          </button>
+                          {(t.document_count ?? 0) === 0 && (
+                            <button
+                              type="button"
+                              onClick={() => handleDelete(t)}
+                              style={{ padding: '5px 11px', borderRadius: '6px', border: '1px solid #e2e8f0', backgroundColor: '#ffffff', color: '#991b1b', fontSize: '12px', fontWeight: 600, cursor: 'pointer' }}
+                            >
+                              Delete
+                            </button>
+                          )}
+                        </div>
+                      </td>
+                    </tr>
+                  ))}
+              </tbody>
+            </table>
+          </div>
         )}
       </div>
 

@@ -9,15 +9,19 @@ import MasterAdminAIManagementView from '../components/MasterAdminAIManagementVi
 import MasterAdminDocumentTypesView from '../components/MasterAdminDocumentTypesView';
 import MfaResetRequestsView from '../components/MfaResetRequestsView';
 import MasterAdminRbacView from '../components/MasterAdminRbacView';
+import SecurityRefreshModal from '../components/SecurityRefreshModal';
+import MasterAdminStorageConfigCard from '../components/MasterAdminStorageConfigCard';
+import { ProfileAvatarModal, UserAvatarBadge } from '../components/ProfileAvatarControl';
 
 export default function AdminCompaniesPage() {
-  const { user, logout } = useAuth();
+  const { user, logout, refreshUser } = useAuth();
+  const [avatarModalOpen, setAvatarModalOpen] = useState(false);
   const navigate = useNavigate();
   const [searchParams, setSearchParams] = useSearchParams();
 
-  // Active view tab: 'dashboard' | 'companies' | 'onboarding' | 'audit' | 'ai' | 'mfa_resets' | 'rbac' | 'settings' | 'security' | 'company_detail'
+  // Active view tab: 'dashboard' | 'companies' | 'onboarding' | 'audit' | 'ai' | 'mfa_resets' | 'rbac' | 'storage' | 'settings' | 'security' | 'company_detail'
   const tabFromUrl = searchParams.get('tab');
-  const validTabs = ['dashboard', 'companies', 'onboarding', 'audit', 'ai', 'mfa_resets', 'rbac', 'settings', 'security', 'company_detail'];
+  const validTabs = ['dashboard', 'companies', 'onboarding', 'audit', 'ai', 'mfa_resets', 'rbac', 'storage', 'settings', 'security', 'company_detail'];
   const [activeTab, setActiveTab] = useState(
     validTabs.includes(tabFromUrl) ? (tabFromUrl === 'security' ? 'settings' : tabFromUrl) : 'dashboard'
   );
@@ -215,6 +219,7 @@ export default function AdminCompaniesPage() {
     default_storage_limit_gb: 5,
     default_monthly_ai_budget_dollars: 25,
     trash_retention_days: 30,
+    document_retention_days: 365,
   });
   const [storageOverview, setStorageOverview] = useState(null);
   const [reconItems, setReconItems] = useState([]);
@@ -242,6 +247,7 @@ export default function AdminCompaniesPage() {
           default_storage_limit_gb: Math.round((res.system_defaults.default_storage_limit_bytes || 5368709120) / (1024 * 1024 * 1024)),
           default_monthly_ai_budget_dollars: Math.round((res.system_defaults.default_monthly_ai_budget_cents || 2500) / 100),
           trash_retention_days: res.system_defaults.trash_retention_days || 30,
+          document_retention_days: res.system_defaults.document_retention_days || 365,
         });
       }
       if (res.mfa_policy) {
@@ -267,6 +273,7 @@ export default function AdminCompaniesPage() {
           default_storage_limit_bytes: parseInt(settingsDefaults.default_storage_limit_gb, 10) * 1024 * 1024 * 1024,
           default_monthly_ai_budget_cents: parseInt(settingsDefaults.default_monthly_ai_budget_dollars, 10) * 100,
           trash_retention_days: parseInt(settingsDefaults.trash_retention_days || 30, 10),
+          document_retention_days: parseInt(settingsDefaults.document_retention_days || 365, 10),
         },
         apply_to_existing_companies: applyToExisting,
       };
@@ -354,6 +361,10 @@ export default function AdminCompaniesPage() {
   const [securityError, setSecurityError] = useState('');
   const [securitySuccess, setSecuritySuccess] = useState('');
   const [showMfaEnrollModal, setShowMfaEnrollModal] = useState(false);
+  const [mfaEnrollRegenerate, setMfaEnrollRegenerate] = useState(false);
+  const [refreshModalOpen, setRefreshModalOpen] = useState(false);
+  const [refreshVerifying, setRefreshVerifying] = useState(false);
+  const [refreshError, setRefreshError] = useState('');
   const [showDisableForm, setShowDisableForm] = useState(false);
   const [disablePassword, setDisablePassword] = useState('');
   const [disableCode, setDisableCode] = useState('');
@@ -823,9 +834,13 @@ export default function AdminCompaniesPage() {
                 Platform Root Administrator
               </div>
             </div>
-            <div className="topnav-avatar" style={{ backgroundColor: '#fee2e2', color: '#b91c1c' }} title={user?.name}>
-              {user?.name?.[0]?.toUpperCase() || 'A'}
-            </div>
+            <UserAvatarBadge
+              user={user}
+              backgroundColor="#fee2e2"
+              color="#b91c1c"
+              fallbackInitial="A"
+              onClick={() => setAvatarModalOpen(true)}
+            />
           </div>
 
           <div className="topnav-divider" />
@@ -984,7 +999,7 @@ export default function AdminCompaniesPage() {
               </span>
               Company Onboarding
             </div>
-            {stats.total > 0 && (
+            {stats.underReview > 0 && (
               <span style={{
                 backgroundColor: activeTab === 'onboarding' ? '#dc2626' : '#e2e8f0',
                 color: activeTab === 'onboarding' ? '#ffffff' : '#475569',
@@ -993,7 +1008,7 @@ export default function AdminCompaniesPage() {
                 fontSize: '11px',
                 fontWeight: 700,
               }}>
-                {stats.total}
+                {stats.underReview}
               </span>
             )}
           </button>
@@ -1121,6 +1136,37 @@ export default function AdminCompaniesPage() {
               </svg>
             </span>
             RBAC &amp; Policies
+          </button>
+
+          <button
+            type="button"
+            onClick={() => switchTab('storage')}
+            className={`nav-link ${activeTab === 'storage' ? 'active' : ''}`}
+            style={{
+              width: '100%',
+              display: 'flex',
+              alignItems: 'center',
+              gap: '10px',
+              textAlign: 'left',
+              border: activeTab === 'storage' ? '1px solid #fca5a5' : '1px solid transparent',
+              backgroundColor: activeTab === 'storage' ? '#fee2e2' : 'transparent',
+              color: activeTab === 'storage' ? '#b91c1c' : '#475569',
+              fontWeight: activeTab === 'storage' ? 600 : 500,
+              cursor: 'pointer',
+              padding: '10px 12px',
+              borderRadius: '8px',
+              fontSize: '13.5px',
+              marginBottom: '4px',
+            }}
+          >
+            <span className="nav-icon">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" style={{ width: '18px', height: '18px' }}>
+                <ellipse cx="12" cy="5" rx="9" ry="3" />
+                <path d="M21 12c0 1.66-4 3-9 3s-9-1.34-9-3" />
+                <path d="M3 5v14c0 1.66 4 3 9 3s9-1.34 9-3V5" />
+              </svg>
+            </span>
+            Storage
           </button>
 
           <button
@@ -1455,6 +1501,15 @@ export default function AdminCompaniesPage() {
             <div style={{ marginBottom: '16px' }}>
               <h2 style={{ fontSize: '20px', fontWeight: 700, margin: 0, color: '#0f172a', letterSpacing: '-0.01em' }}>
                 MFA Reset Requests
+              </h2>
+            </div>
+          )}
+
+          {/* Section Header: Storage */}
+          {activeTab === 'storage' && (
+            <div style={{ marginBottom: '16px' }}>
+              <h2 style={{ fontSize: '20px', fontWeight: 700, margin: 0, color: '#0f172a', letterSpacing: '-0.01em' }}>
+                Storage
               </h2>
             </div>
           )}
@@ -1801,58 +1856,51 @@ export default function AdminCompaniesPage() {
                 No active companies found.
               </div>
             ) : (
-              <div style={{ overflowX: 'auto' }}>
-                <table style={{ width: '100%', borderCollapse: 'collapse', textAlign: 'left', fontSize: '12px', tableLayout: 'fixed' }}>
+              <div style={{ overflowX: 'hidden' }}>
+                <table style={{ width: '100%', borderCollapse: 'collapse', textAlign: 'left', fontSize: '12.5px' }}>
                   <thead>
                     <tr style={{ backgroundColor: '#f8fafc', borderBottom: '1px solid #e2e8f0', color: '#64748b', textTransform: 'uppercase', fontSize: '10.5px', letterSpacing: '0.4px' }}>
-                      <th style={{ padding: '8px 10px', width: '22%' }}>Company</th>
-                      <th style={{ padding: '8px 10px', width: '13%' }}>Code / Tax</th>
-                      <th style={{ padding: '8px 10px', width: '33%' }}>Quotas &amp; Live Capacity</th>
-                      <th style={{ padding: '8px 10px', width: '12%' }}>Status &amp; MFA</th>
-                      <th style={{ padding: '8px 10px', width: '20%', textAlign: 'right' }}>Actions</th>
+                      <th style={{ padding: '10px 14px' }}>Company</th>
+                      <th style={{ padding: '10px 14px' }}>Code / Tax</th>
+                      <th style={{ padding: '10px 14px' }}>Quotas &amp; Live Capacity</th>
+                      <th style={{ padding: '10px 14px' }}>Status &amp; MFA</th>
+                      <th style={{ padding: '10px 14px', textAlign: 'right' }}>Actions</th>
                     </tr>
                   </thead>
                   <tbody>
                     {companies.map((c) => (
                       <tr key={c.id} style={{ borderBottom: '1px solid #f1f5f9' }}>
-                        <td style={{ padding: '7px 10px', verticalAlign: 'middle' }}>
-                          <div style={{ fontWeight: 600, color: '#0f172a', fontSize: '12px' }}>{c.name}</div>
+                        <td style={{ padding: '14px', verticalAlign: 'middle', maxWidth: '220px' }}>
+                          <div style={{ fontWeight: 700, color: '#0f172a', fontSize: '13px' }}>{c.name}</div>
                           {c.address && (
-                            <div style={{ fontSize: '11px', color: '#64748b', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }} title={c.address}>
+                            <div style={{ fontSize: '11.5px', color: '#64748b', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', marginTop: '2px' }} title={c.address}>
                               {c.address}
                             </div>
                           )}
                         </td>
-                        <td style={{ padding: '7px 10px', verticalAlign: 'middle' }}>
-                          <div style={{ fontFamily: 'monospace', fontWeight: 700, color: '#1e293b', fontSize: '11.5px' }}>{c.code}</div>
-                          <div style={{ fontSize: '11px', color: '#64748b' }}>GSTIN: {c.gstin || '—'}</div>
+                        <td style={{ padding: '14px', verticalAlign: 'middle', whiteSpace: 'nowrap' }}>
+                          <div style={{ fontFamily: 'monospace', fontWeight: 700, color: '#1e293b', fontSize: '12px' }}>{c.code}</div>
+                          <div style={{ fontSize: '11px', color: '#64748b', marginTop: '2px' }}>GSTIN: {c.gstin || '—'}</div>
                         </td>
-                        <td style={{ padding: '7px 10px', verticalAlign: 'middle' }}>
-                          <div style={{ display: 'flex', flexDirection: 'column', gap: '3px', fontSize: '11px' }}>
-                            <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
-                              <span style={{ color: '#64748b' }}>Branches: <strong style={{ color: '#0f172a', fontWeight: 600 }}>{c.branch_count}/{c.max_branches ?? 5}</strong></span>
-                              <span style={{ color: '#cbd5e1' }}>•</span>
-                              <span style={{ color: '#64748b' }}>Users: <strong style={{ color: '#0f172a', fontWeight: 600 }}>{c.user_count}/{c.max_users ?? 20}</strong></span>
-                            </div>
-                            <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
-                              <span style={{ color: '#64748b' }}>
-                                Storage: <strong style={{ color: c.is_over_quota ? '#b91c1c' : '#0f172a', fontWeight: 600 }}>{formatBytes(c.storage_used_bytes || 0)} / {formatBytes(c.storage_limit_bytes || 5368709120)}</strong>
-                                {c.is_over_quota && (
-                                  <span style={{ marginLeft: 5, fontSize: '9.5px', fontWeight: 700, padding: '1px 5px', borderRadius: 4, backgroundColor: '#fee2e2', color: '#991b1b' }}>OVER</span>
-                                )}
-                              </span>
-                              <span style={{ color: '#cbd5e1' }}>•</span>
-                              <span style={{ color: '#64748b' }}>
-                                AI: <strong style={{ color: '#0f172a', fontWeight: 600 }}>₹{Number(c.ai_spent_inr !== undefined ? c.ai_spent_inr : (((c.ai_spent_cents || 0) / 100) * 85)).toFixed(2)} / ₹{Number(c.monthly_ai_budget_inr || (((c.monthly_ai_budget_cents || 2500) / 100) * 85)).toFixed(2)}</strong>
-                                <span style={{ color: '#94a3b8', fontSize: '10px', marginLeft: '3px' }}>(${((c.ai_spent_cents || 0) / 100).toFixed(2)})</span>
-                              </span>
-                            </div>
+                        <td style={{ padding: '14px', verticalAlign: 'middle' }}>
+                          <div style={{ display: 'grid', gridTemplateColumns: 'auto auto', gap: '4px 16px', fontSize: '11.5px', whiteSpace: 'nowrap' }}>
+                            <span style={{ color: '#64748b' }}>Branches: <strong style={{ color: '#0f172a', fontWeight: 600 }}>{c.branch_count}/{c.max_branches ?? 5}</strong></span>
+                            <span style={{ color: '#64748b' }}>Users: <strong style={{ color: '#0f172a', fontWeight: 600 }}>{c.user_count}/{c.max_users ?? 20}</strong></span>
+                            <span style={{ color: '#64748b' }}>
+                              Storage: <strong style={{ color: c.is_over_quota ? '#b91c1c' : '#0f172a', fontWeight: 600 }}>{formatBytes(c.storage_used_bytes || 0)} / {formatBytes(c.storage_limit_bytes || 5368709120)}</strong>
+                              {c.is_over_quota && (
+                                <span style={{ marginLeft: 5, fontSize: '9.5px', fontWeight: 700, padding: '1px 5px', borderRadius: 4, backgroundColor: '#fee2e2', color: '#991b1b' }}>OVER</span>
+                              )}
+                            </span>
+                            <span style={{ color: '#64748b' }}>
+                              AI: <strong style={{ color: '#0f172a', fontWeight: 600 }}>₹{Number(c.ai_spent_inr !== undefined ? c.ai_spent_inr : (((c.ai_spent_cents || 0) / 100) * 85)).toFixed(2)} / ₹{Number(c.monthly_ai_budget_inr || (((c.monthly_ai_budget_cents || 2500) / 100) * 85)).toFixed(2)}</strong>
+                            </span>
                           </div>
                         </td>
-                        <td style={{ padding: '7px 10px', verticalAlign: 'middle' }}>
-                          <div style={{ display: 'flex', flexDirection: 'column', gap: '3px', alignItems: 'flex-start' }}>
+                        <td style={{ padding: '14px', verticalAlign: 'middle', whiteSpace: 'nowrap' }}>
+                          <div style={{ display: 'flex', flexDirection: 'column', gap: '4px', alignItems: 'flex-start' }}>
                             <span style={{
-                              padding: '1.5px 7px',
+                              padding: '2px 8px',
                               borderRadius: '10px',
                               fontSize: '10.5px',
                               fontWeight: 700,
@@ -1863,18 +1911,18 @@ export default function AdminCompaniesPage() {
                               {c.status.toUpperCase()}
                             </span>
                             <span style={{
-                              fontSize: '10px',
+                              fontSize: '10.5px',
                               fontWeight: 600,
                               color: c.mfa_required_for_all ? '#166534' : '#64748b',
                               backgroundColor: c.mfa_required_for_all ? '#dcfce7' : '#f1f5f9',
-                              padding: '1px 5px',
-                              borderRadius: '3px',
+                              padding: '2px 7px',
+                              borderRadius: '4px',
                             }}>
                               {c.mfa_required_for_all ? 'MFA Mandated' : 'MFA Optional'}
                             </span>
                           </div>
                         </td>
-                        <td style={{ padding: '7px 10px', textAlign: 'right', verticalAlign: 'middle' }}>
+                        <td style={{ padding: '14px', textAlign: 'right', verticalAlign: 'middle' }}>
                           <div style={{ display: 'inline-flex', gap: '5px', alignItems: 'center', justifyContent: 'flex-end', flexWrap: 'nowrap' }}>
                             <button
                               onClick={() => handleOpenCompanyDossier(c.id)}
@@ -2075,6 +2123,9 @@ export default function AdminCompaniesPage() {
         ) : activeTab === 'rbac' ? (
           /* ── DYNAMIC RBAC & COMPANY ADMIN POLICIES TAB ───────────────────── */
           <MasterAdminRbacView companies={companies} onToast={showToast} />
+        ) : activeTab === 'storage' ? (
+          /* ── PLATFORM STORAGE PAGE ───────────────────────────────────────── */
+          <MasterAdminStorageConfigCard showToast={showToast} />
         ) : (
           /* ── SYSTEM SETTINGS & SECURITY TAB ────────────────────────────────── */
           <div style={{ display: 'flex', flexDirection: 'column', gap: '20px' }}>
@@ -2170,7 +2221,7 @@ export default function AdminCompaniesPage() {
               </div>
 
               <form onSubmit={handleSaveDefaults} style={{ padding: '20px 24px' }}>
-                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(200px, 1fr))', gap: '16px', marginBottom: '20px' }}>
+                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, minmax(0, 1fr))', gap: '16px 20px', marginBottom: '20px' }}>
                   <div>
                     <label style={{ display: 'block', fontSize: '12.5px', fontWeight: 600, color: '#334155', marginBottom: '6px' }}>
                       Default Max Branches
@@ -2215,7 +2266,7 @@ export default function AdminCompaniesPage() {
                   </div>
                   <div>
                     <label style={{ display: 'block', fontSize: '12.5px', fontWeight: 600, color: '#334155', marginBottom: '6px' }}>
-                      Default Monthly AI Budget ($ USD / ~₹ INR)
+                      Default Monthly AI Budget (USD)
                     </label>
                     <input
                       type="number"
@@ -2243,6 +2294,23 @@ export default function AdminCompaniesPage() {
                       onChange={(e) => setSettingsDefaults({ ...settingsDefaults, trash_retention_days: e.target.value })}
                       style={{ width: '100%', padding: '9px 12px', borderRadius: '6px', border: '1px solid #cbd5e1', fontSize: '13px', boxSizing: 'border-box' }}
                     />
+                  </div>
+                  <div>
+                    <label style={{ display: 'block', fontSize: '12.5px', fontWeight: 600, color: '#334155', marginBottom: '6px' }}>
+                      Default Document Retention (Days)
+                    </label>
+                    <input
+                      type="number"
+                      min="1"
+                      max="3650"
+                      required
+                      value={settingsDefaults.document_retention_days}
+                      onChange={(e) => setSettingsDefaults({ ...settingsDefaults, document_retention_days: e.target.value })}
+                      style={{ width: '100%', padding: '9px 12px', borderRadius: '6px', border: '1px solid #cbd5e1', fontSize: '13px', boxSizing: 'border-box' }}
+                    />
+                    <span style={{ display: 'block', fontSize: '11px', color: '#64748b', marginTop: '4px' }}>
+                      Applies to new companies only.
+                    </span>
                   </div>
                 </div>
 
@@ -2531,7 +2599,7 @@ export default function AdminCompaniesPage() {
               boxShadow: '0 1px 3px rgba(0,0,0,0.03)',
               overflow: 'hidden',
             }}>
-              <div style={{ padding: '20px 24px', borderBottom: '1px solid #f1f5f9' }}>
+              <div style={{ padding: '20px 24px', borderBottom: '1px solid #f1f5f9', display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '12px', flexWrap: 'wrap' }}>
                 <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
                   <div style={{
                     width: '36px',
@@ -2556,6 +2624,23 @@ export default function AdminCompaniesPage() {
                     </p>
                   </div>
                 </div>
+                <button
+                  type="button"
+                  onClick={loadPlatformSecurity}
+                  disabled={securityLoading}
+                  style={{
+                    padding: '6px 12px',
+                    borderRadius: '8px',
+                    border: '1px solid #cbd5e1',
+                    backgroundColor: '#ffffff',
+                    color: '#334155',
+                    fontSize: '12.5px',
+                    fontWeight: 600,
+                    cursor: securityLoading ? 'not-allowed' : 'pointer',
+                  }}
+                >
+                  {securityLoading ? 'Refreshing...' : 'Refresh'}
+                </button>
               </div>
 
               <div style={{ padding: '16px 24px', display: 'flex', flexDirection: 'column', gap: '16px' }}>
@@ -2580,8 +2665,8 @@ export default function AdminCompaniesPage() {
                         fontWeight: 700,
                         padding: '2px 8px',
                         borderRadius: '12px',
-                        backgroundColor: platformPolicy.enforce_master_admin ? '#dcfce7' : '#f1f5f9',
-                        color: platformPolicy.enforce_master_admin ? '#166534' : '#64748b',
+                        backgroundColor: platformPolicy.enforce_master_admin ? '#fee2e2' : '#f1f5f9',
+                        color: platformPolicy.enforce_master_admin ? '#b91c1c' : '#64748b',
                       }}>
                         {platformPolicy.enforce_master_admin ? 'MANDATORY' : 'OPTIONAL'}
                       </span>
@@ -2642,8 +2727,8 @@ export default function AdminCompaniesPage() {
                         fontWeight: 700,
                         padding: '2px 8px',
                         borderRadius: '12px',
-                        backgroundColor: platformPolicy.enforce_company_admin ? '#dcfce7' : '#f1f5f9',
-                        color: platformPolicy.enforce_company_admin ? '#166534' : '#64748b',
+                        backgroundColor: platformPolicy.enforce_company_admin ? '#fee2e2' : '#f1f5f9',
+                        color: platformPolicy.enforce_company_admin ? '#b91c1c' : '#64748b',
                       }}>
                         {platformPolicy.enforce_company_admin ? 'MANDATORY' : 'OPTIONAL'}
                       </span>
@@ -2704,8 +2789,8 @@ export default function AdminCompaniesPage() {
                         fontWeight: 700,
                         padding: '2px 8px',
                         borderRadius: '12px',
-                        backgroundColor: platformPolicy.enforce_all ? '#dcfce7' : '#f1f5f9',
-                        color: platformPolicy.enforce_all ? '#166534' : '#64748b',
+                        backgroundColor: platformPolicy.enforce_all ? '#fee2e2' : '#f1f5f9',
+                        color: platformPolicy.enforce_all ? '#b91c1c' : '#64748b',
                       }}>
                         {platformPolicy.enforce_all ? 'MANDATORY' : 'OPTIONAL'}
                       </span>
@@ -2842,24 +2927,42 @@ export default function AdminCompaniesPage() {
                           {mfaStatus.remaining_recovery_codes} <span style={{ fontSize: '13px', fontWeight: 500, color: '#64748b' }}>of 8 remaining</span>
                         </div>
                       </div>
-                      <button
-                        onClick={() => {
-                          setShowRegenModal(true);
-                          setNewRegenCodes([]);
-                        }}
-                        style={{
-                          padding: '8px 16px',
-                          fontSize: '12.5px',
-                          fontWeight: 600,
-                          backgroundColor: '#ffffff',
-                          border: '1px solid #cbd5e1',
-                          color: '#334155',
-                          borderRadius: '8px',
-                          cursor: 'pointer',
-                        }}
-                      >
-                        Regenerate Codes
-                      </button>
+                      <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
+                        <button
+                          type="button"
+                          onClick={() => { setRefreshError(''); setRefreshModalOpen(true); }}
+                          style={{
+                            padding: '8px 16px',
+                            fontSize: '12.5px',
+                            fontWeight: 600,
+                            backgroundColor: '#fef2f2',
+                            border: '1px solid #fecaca',
+                            color: '#b91c1c',
+                            borderRadius: '8px',
+                            cursor: 'pointer',
+                          }}
+                        >
+                          Refresh 2FA
+                        </button>
+                        <button
+                          onClick={() => {
+                            setShowRegenModal(true);
+                            setNewRegenCodes([]);
+                          }}
+                          style={{
+                            padding: '8px 16px',
+                            fontSize: '12.5px',
+                            fontWeight: 600,
+                            backgroundColor: '#ffffff',
+                            border: '1px solid #cbd5e1',
+                            color: '#334155',
+                            borderRadius: '8px',
+                            cursor: 'pointer',
+                          }}
+                        >
+                          Regenerate Codes
+                        </button>
+                      </div>
                     </div>
 
                     {/* Mandatory notice or Disable button */}
@@ -3826,12 +3929,14 @@ export default function AdminCompaniesPage() {
       {showMfaEnrollModal && (
         <MfaModal
           mode="self_enroll"
+          regenerate={mfaEnrollRegenerate}
           onSuccess={() => {
             setShowMfaEnrollModal(false);
-            setSecuritySuccess('Two-factor authentication successfully enabled!');
+            setMfaEnrollRegenerate(false);
+            setSecuritySuccess(mfaEnrollRegenerate ? '2FA refreshed! Your old authenticator code is no longer valid.' : 'Two-factor authentication successfully enabled!');
             loadPlatformSecurity();
           }}
-          onCancel={() => setShowMfaEnrollModal(false)}
+          onCancel={() => { setShowMfaEnrollModal(false); setMfaEnrollRegenerate(false); }}
         />
       )}
 
@@ -4236,6 +4341,35 @@ export default function AdminCompaniesPage() {
         onCancel={() => setConfirmDialog(null)}
       />
 
+      <SecurityRefreshModal
+        isOpen={refreshModalOpen}
+        mfaActive={Boolean(mfaStatus?.enabled || mfaStatus?.mfa_enabled)}
+        loading={refreshVerifying}
+        error={refreshError}
+        onCancel={() => { if (!refreshVerifying) setRefreshModalOpen(false); }}
+        onSubmit={async (password, code) => {
+          setRefreshVerifying(true);
+          setRefreshError('');
+          try {
+            await api.verifySecurityCredentials(password, code);
+            setRefreshModalOpen(false);
+            setMfaEnrollRegenerate(true);
+            setShowMfaEnrollModal(true);
+          } catch (err) {
+            setRefreshError(err?.message || 'Verification failed.');
+          } finally {
+            setRefreshVerifying(false);
+          }
+        }}
+      />
+
+      <ProfileAvatarModal
+        open={avatarModalOpen}
+        onClose={() => setAvatarModalOpen(false)}
+        user={user}
+        fallbackInitial="A"
+        refreshUser={refreshUser}
+      />
     </div>
   );
 }

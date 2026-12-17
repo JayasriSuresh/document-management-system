@@ -39,7 +39,12 @@ from app.audit.events import (
     MASTER_ADMIN_COMPANY_QUOTA_UPDATE,
     MASTER_ADMIN_SETTINGS_UPDATE,
     MASTER_ADMIN_ONBOARDING_REVIEW,
+    PLATFORM_RETENTION_DEFAULT_UPDATE,
     STORAGE_BACKFILL,
+    STORAGE_BACKEND_SWITCH,
+    STORAGE_CONFIG_REMOVE,
+    STORAGE_CONFIG_UPDATE,
+    STORAGE_CONNECTION_TEST,
     STORAGE_LEGACY_CLEANUP,
     STORAGE_MISSING_RESTORE,
     STORAGE_QUOTA_UPDATE,
@@ -47,6 +52,8 @@ from app.audit.events import (
     STORAGE_TRASH_PURGE,
     ObjectType,
 )
+from pydantic import BaseModel
+from app.services.platform_storage_service import PlatformStorageService
 from app.services.storage_manager import StorageManager
 from app.auth import get_password_hash
 from app.auth.dependencies import require_permission, requires
@@ -467,6 +474,8 @@ def approve_onboarding(
     contact_phone_clean = (onboarding.auth_contact_mobile or "").strip() or None
 
     # 1. Create Company with typed quota limits and enforced mandatory MFA
+    from app.services.retention_service import RetentionService
+    default_retention_days = RetentionService.get_platform_default_retention_days(db)
     company = Company(
         name=company_name,
         code=company_code,
@@ -486,6 +495,7 @@ def approve_onboarding(
         monthly_ai_budget_inr=monthly_ai_budget_inr,
         reporting_currency="INR",
         ai_budget_spent_cents=0,
+        document_retention_days=default_retention_days,
         ai_budget_spent_inr=0.0,
         mfa_required_for_all=True,
         limits={
@@ -1100,6 +1110,7 @@ DEFAULT_SYSTEM_DEFAULTS = {
     "default_storage_limit_bytes": 5368709120,  # 5 GB
     "default_monthly_ai_budget_cents": 2500,     # $25.00
     "trash_retention_days": 30,
+    "document_retention_days": 365,
 }
 
 DEFAULT_AI_PROVIDERS = {
@@ -1135,7 +1146,10 @@ def get_system_settings(
     Never exposes raw API keys.
     """
     s_defaults = db.query(PlatformSetting).filter(PlatformSetting.key == "system_defaults").first()
-    system_defaults = s_defaults.value if s_defaults and isinstance(s_defaults.value, dict) else DEFAULT_SYSTEM_DEFAULTS
+    system_defaults = {
+        **DEFAULT_SYSTEM_DEFAULTS,
+        **(s_defaults.value if s_defaults and isinstance(s_defaults.value, dict) else {}),
+    }
 
     s_providers = db.query(PlatformSetting).filter(PlatformSetting.key == "ai_providers").first()
     ai_providers = s_providers.value if s_providers and isinstance(s_providers.value, dict) else DEFAULT_AI_PROVIDERS
@@ -1166,6 +1180,14 @@ def update_system_settings(
     Update platform default quotas and AI provider controls while preserving existing policies.
     """
     if payload.system_defaults is not None:
+        from app.services.retention_service import RetentionService
+
+        prev_retention_default = RetentionService.get_platform_default_retention_days(db)
+        new_retention_raw = payload.system_defaults.get("document_retention_days")
+        if new_retention_raw is not None:
+            validated_ret = RetentionService.validate_retention_days(new_retention_raw)
+            payload.system_defaults["document_retention_days"] = validated_ret
+
         rec = db.query(PlatformSetting).filter(PlatformSetting.key == "system_defaults").first()
         if not rec:
             rec = PlatformSetting(
@@ -1178,6 +1200,20 @@ def update_system_settings(
             rec.value = payload.system_defaults
             rec.updated_at = datetime.utcnow()
             rec.updated_by = admin_ctx.admin_id
+
+        if new_retention_raw is not None and int(new_retention_raw) != prev_retention_default:
+            audit.record_event(
+                db=db,
+                action=PLATFORM_RETENTION_DEFAULT_UPDATE,
+                request=request,
+                auth_context=admin_ctx,
+                object_type=ObjectType.SECURITY_POLICY,
+                object_id="platform_settings",
+                metadata={
+                    "previous_default_days": prev_retention_default,
+                    "new_default_days": int(new_retention_raw),
+                },
+            )
 
         # If requested, cascade updated quotas to all existing companies
         if payload.apply_to_existing_companies:
@@ -1230,6 +1266,65 @@ def update_system_settings(
     )
 
     return get_system_settings(admin_ctx=admin_ctx, db=db)
+
+
+@router.post("/retention/sweep")
+@requires(PLATFORM_MANAGE)
+def trigger_retention_sweep(
+    dry_run: bool = Query(True),
+    batch_size: int = Query(100, ge=1, le=1000),
+    company_id: Optional[int] = Query(None),
+    admin_ctx: MasterAdminContext = Depends(require_permission(PLATFORM_MANAGE)),
+    db: Session = Depends(get_db),
+):
+    """Run or dry-run the document retention physical deletion sweep."""
+    from app.services.retention_service import RetentionService
+    return RetentionService.run_retention_sweep(
+        db,
+        dry_run=dry_run,
+        batch_size=batch_size,
+        company_id=company_id,
+        triggered_by="manual",
+    )
+
+
+@router.get("/retention/runs")
+@requires(PLATFORM_MANAGE)
+def list_retention_runs(
+    limit: int = Query(20, ge=1, le=100),
+    admin_ctx: MasterAdminContext = Depends(require_permission(PLATFORM_MANAGE)),
+    db: Session = Depends(get_db),
+):
+    """List recent document retention job executions and outcomes."""
+    from app.models import RetentionJobRun
+    rows = (
+        db.query(RetentionJobRun)
+        .order_by(RetentionJobRun.id.desc())
+        .limit(limit)
+        .all()
+    )
+    return [
+        {
+            "id": r.id,
+            "started_at": r.started_at.isoformat() if r.started_at else None,
+            "finished_at": r.finished_at.isoformat() if r.finished_at else None,
+            "status": r.status,
+            "dry_run": r.dry_run,
+            "triggered_by": r.triggered_by,
+            "batch_size": r.batch_size,
+            "scanned_count": r.scanned_count,
+            "eligible_count": r.eligible_count,
+            "deleted_count": r.deleted_count,
+            "already_processed_count": r.already_processed_count,
+            "failed_count": r.failed_count,
+            "retryable_failed_count": r.retryable_failed_count,
+            "missing_storage_count": r.missing_storage_count,
+            "invalid_timestamp_count": r.invalid_timestamp_count,
+            "details_json": r.details_json,
+            "error_message": r.error_message,
+        }
+        for r in rows
+    ]
 
 
 # ── 14. CENTRALIZED STORAGE ADMINISTRATION & RECONCILIATION ───────────────────
@@ -1287,8 +1382,12 @@ def get_admin_storage_overview(
         or 0
     )
 
+    storage_counts = PlatformStorageService.get_storage_counts(db)
     return {
         "architecture_mode": StorageManager.get_architecture_mode(db),
+        "active_backend": PlatformStorageService.get_active_backend(db),
+        "local_objects_count": storage_counts["local_objects_count"],
+        "s3_objects_count": storage_counts["s3_objects_count"],
         "canonical_storage_path": str(settings.canonical_storage_path),
         "canonical_onboarding_storage_path": str(settings.canonical_onboarding_storage_path),
         "legacy_storage_paths": [str(p) for p in settings.legacy_storage_paths_list],
@@ -1540,5 +1639,211 @@ def ignore_reconciliation_item(
     item.resolved_by = admin_ctx.admin_id
     db.commit()
     return {"status": "ignored", "id": item_id}
+
+
+class S3StorageConfigPayload(BaseModel):
+    bucket_name: str
+    region: str = "ap-south-1"
+    endpoint_url: Optional[str] = None
+    key_prefix: Optional[str] = ""
+    auth_method: str = "iam_role"
+    access_key_id: Optional[str] = None
+    secret_access_key: Optional[str] = None
+    encryption_mode: str = "SSE-S3"
+    kms_key_id: Optional[str] = None
+    s3_enabled: Optional[bool] = None
+
+
+class SwitchStorageBackendPayload(BaseModel):
+    target_backend: str
+    confirmed: bool = False
+    reason: Optional[str] = None
+    password: str = ""
+    totp_code: Optional[str] = None
+
+
+@router.get("/storage/config")
+@requires(PLATFORM_MANAGE)
+def get_platform_storage_config(
+    admin_ctx: MasterAdminContext = Depends(require_permission(PLATFORM_MANAGE)),
+    db: Session = Depends(get_db),
+):
+    """Master Admin only: inspect platform storage backend and sanitized S3 configuration."""
+    from app.services.mfa_service import MfaService
+
+    cfg = PlatformStorageService.get_public_config(db)
+    cfg["tfa_enabled"] = MfaService.is_mfa_enabled(db, "master_admin", admin_ctx.admin_id)
+    return cfg
+
+
+@router.put("/storage/config")
+@requires(PLATFORM_MANAGE)
+def update_platform_storage_config(
+    payload: S3StorageConfigPayload,
+    request: Request,
+    admin_ctx: MasterAdminContext = Depends(require_permission(PLATFORM_MANAGE)),
+    db: Session = Depends(get_db),
+):
+    """Master Admin only: configure S3 bucket settings and optional encrypted credentials."""
+    try:
+        config, creds_rotated = PlatformStorageService.update_s3_config(
+            db,
+            bucket_input=payload.bucket_name,
+            region=payload.region,
+            endpoint_url=payload.endpoint_url,
+            key_prefix=payload.key_prefix,
+            auth_method=payload.auth_method,
+            access_key_id=payload.access_key_id,
+            secret_access_key=payload.secret_access_key,
+            encryption_mode=payload.encryption_mode,
+            kms_key_id=payload.kms_key_id,
+            s3_enabled=payload.s3_enabled,
+            admin_id=admin_ctx.admin_id,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+    audit.record_event(
+        db=db,
+        action=STORAGE_CONFIG_UPDATE,
+        request=request,
+        auth_context=admin_ctx,
+        object_type=ObjectType.STORAGE,
+        object_id="platform_storage",
+        metadata={
+            "bucket_name": config["bucket_name"],
+            "region": config["region"],
+            "auth_method": config["auth_method"],
+            "encryption_mode": config["encryption_mode"],
+            "s3_enabled": config["s3_enabled"],
+            "credentials_rotated": creds_rotated,
+        },
+    )
+    db.commit()
+    return config
+
+
+@router.post("/storage/test-connection")
+@requires(PLATFORM_MANAGE)
+def test_platform_s3_connection(
+    request: Request,
+    admin_ctx: MasterAdminContext = Depends(require_permission(PLATFORM_MANAGE)),
+    db: Session = Depends(get_db),
+):
+    """Master Admin only: verify S3 bucket authentication, permissions, and encryption safely."""
+    res = PlatformStorageService.test_s3_connection(db, admin_id=admin_ctx.admin_id)
+    audit.record_event(
+        db=db,
+        action=STORAGE_CONNECTION_TEST,
+        request=request,
+        auth_context=admin_ctx,
+        object_type=ObjectType.STORAGE,
+        object_id="platform_storage",
+        metadata={
+            "success": bool(res.get("success")),
+            "connection_status": res.get("connection_status"),
+            "bucket_name": res.get("bucket_name"),
+            "region": res.get("region"),
+        },
+    )
+    db.commit()
+    return res
+
+
+@router.post("/storage/switch-backend")
+@requires(PLATFORM_MANAGE)
+def switch_platform_storage_backend(
+    payload: SwitchStorageBackendPayload,
+    request: Request,
+    admin_ctx: MasterAdminContext = Depends(require_permission(PLATFORM_MANAGE)),
+    db: Session = Depends(get_db),
+):
+    """Master Admin only: switch active backend between 'local' and 's3'."""
+    from app.auth import verify_password
+    from app.models import MasterAdmin
+    from app.services.mfa_service import MfaService
+
+    if not payload.confirmed:
+        raise HTTPException(
+            status_code=400,
+            detail="Explicit confirmation is required to switch the active storage backend.",
+        )
+
+    admin = db.query(MasterAdmin).filter(MasterAdmin.id == admin_ctx.admin_id).first()
+    if not admin:
+        raise HTTPException(status_code=404, detail="Master Admin account not found.")
+
+    if not (payload.password or "").strip():
+        raise HTTPException(
+            status_code=403,
+            detail="Master Admin password is required to switch the active storage backend.",
+        )
+    if not verify_password(payload.password, admin.password_hash):
+        raise HTTPException(
+            status_code=403,
+            detail="Invalid Master Admin password.",
+        )
+
+    tfa_enabled = MfaService.is_mfa_enabled(db, "master_admin", admin.id)
+    if tfa_enabled:
+        clean_totp = (payload.totp_code or "").strip()
+        if not clean_totp:
+            raise HTTPException(
+                status_code=403,
+                detail="Two-factor authentication (TFA) code is required to switch the active storage backend.",
+            )
+        ok, err_msg = MfaService.verify_totp_code(
+            db, "master_admin", admin.id, clean_totp, auto_commit=False
+        )
+        if not ok:
+            raise HTTPException(
+                status_code=403,
+                detail=err_msg or "Invalid two-factor authentication (TFA) code.",
+            )
+
+    config, prev_backend, new_backend = PlatformStorageService.switch_active_backend(
+        db,
+        target_backend=payload.target_backend,
+        admin_id=admin_ctx.admin_id,
+    )
+    config["tfa_enabled"] = tfa_enabled
+    audit.record_event(
+        db=db,
+        action=STORAGE_BACKEND_SWITCH,
+        request=request,
+        auth_context=admin_ctx,
+        object_type=ObjectType.STORAGE,
+        object_id="platform_storage",
+        metadata={
+            "previous_backend": prev_backend,
+            "new_backend": new_backend,
+            "bucket_name": config.get("bucket_name") or None,
+            "reason": (payload.reason or "").strip() or None,
+        },
+    )
+    db.commit()
+    return config
+
+
+@router.delete("/storage/s3-config")
+@requires(PLATFORM_MANAGE)
+def delete_platform_s3_config(
+    request: Request,
+    admin_ctx: MasterAdminContext = Depends(require_permission(PLATFORM_MANAGE)),
+    db: Session = Depends(get_db),
+):
+    """Master Admin only: remove S3 configuration when no S3 objects remain."""
+    config = PlatformStorageService.remove_s3_config(db, admin_id=admin_ctx.admin_id)
+    audit.record_event(
+        db=db,
+        action=STORAGE_CONFIG_REMOVE,
+        request=request,
+        auth_context=admin_ctx,
+        object_type=ObjectType.STORAGE,
+        object_id="platform_storage",
+        metadata={"active_backend": config["active_backend"]},
+    )
+    db.commit()
+    return config
 
 

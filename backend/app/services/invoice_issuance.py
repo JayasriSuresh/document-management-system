@@ -34,6 +34,7 @@ import weasyprint
 import fitz
 
 from app.auth.document_access_policy import DocumentAccessPolicy
+from app.auth.dynamic_rbac import run_resource_shadow_comparison
 
 from app.audit import events
 from app.middleware import get_request_id
@@ -97,6 +98,7 @@ def _render_and_save_sales_invoice_pdf(
     items: List[InvoiceItem],
     billing_addr: Optional[CustomerAddress] = None,
     shipping_addr: Optional[CustomerAddress] = None,
+    db: Optional[Session] = None,
 ) -> tuple[str, str, int]:
     """
     Renders sales_invoice.html via WeasyPrint and saves it to storage.
@@ -172,7 +174,7 @@ def _render_and_save_sales_invoice_pdf(
             rect = fitz.Rect(x0, y0, x1, y1)
 
             from app.services.storage_manager import StorageManager
-            sig_adp, resolved_sig_key = StorageManager.resolve_readable_adapter(sig.storage_key)
+            sig_adp, resolved_sig_key = StorageManager.resolve_readable_adapter(sig.storage_key, db=db)
             if sig_adp.exists(resolved_sig_key):
                 sig_bytes = sig_adp.read(resolved_sig_key)
                 page.insert_image(rect, stream=sig_bytes, keep_proportion=True)
@@ -187,8 +189,9 @@ def _render_and_save_sales_invoice_pdf(
     inv_num_safe = (invoice.invoice_number or f"INV_{invoice.id}").replace("/", "_")
     filename = f"sales_invoice_{invoice.id}_{fy_safe}_{inv_num_safe}.pdf"
 
-    from app.storage import get_storage_adapter
-    get_storage_adapter().save(filename, pdf_bytes)
+    from app.services.storage_manager import StorageManager
+    write_adp = StorageManager.get_active_write_adapter(db)
+    write_adp.save(filename, pdf_bytes)
 
     return filename, pdf_sha256, file_size
 
@@ -712,18 +715,32 @@ def update_sales_invoice_draft(
     # Draft ownership check: creator can edit own draft (already gated by INVOICE_SALES_EDIT);
     # editing another user's draft requires INVOICE_SALES_MANAGE_ALL_DRAFTS.
     if invoice.created_by != ctx.user_id:
-        is_enforced = getattr(ctx, "rbac_mode", "legacy") == "enforced"
+        rbac_mode = getattr(ctx, "rbac_mode", "legacy")
+        is_enforced = rbac_mode == "enforced"
         if is_enforced:
             if INVOICE_SALES_MANAGE_ALL_DRAFTS not in ctx.permissions:
                 raise HTTPException(
                     status_code=status.HTTP_403_FORBIDDEN,
                     detail="Permission denied: Missing required permission 'invoice.sales.manage_all_drafts' to edit another user's draft",
                 )
-        elif ctx.role == UserRole.STAFF or INVOICE_SALES_MANAGE_ALL_DRAFTS not in ctx.permissions:
-            raise HTTPException(
-                status_code=status.HTTP_403_FORBIDDEN,
-                detail="Staff users can only edit their own drafts",
-            )
+        else:
+            legacy_allowed = not (ctx.role == UserRole.STAFF or INVOICE_SALES_MANAGE_ALL_DRAFTS not in ctx.permissions)
+            if rbac_mode == "shadow":
+                run_resource_shadow_comparison(
+                    ctx,
+                    resource_type="sales_invoice_draft",
+                    permission_code=INVOICE_SALES_MANAGE_ALL_DRAFTS,
+                    legacy_allowed=legacy_allowed,
+                    dynamic_check=lambda s_ctx: INVOICE_SALES_MANAGE_ALL_DRAFTS in s_ctx.permissions,
+                    target_branch_id=invoice.branch_id,
+                    db=db,
+                    request_id=get_request_id(),
+                )
+            if not legacy_allowed:
+                raise HTTPException(
+                    status_code=status.HTTP_403_FORBIDDEN,
+                    detail="Staff users can only edit their own drafts",
+                )
 
     sales_detail = invoice.sales_detail
     if not sales_detail:
@@ -917,18 +934,32 @@ def discard_sales_invoice_draft(
         )
 
     if invoice.created_by != ctx.user_id:
-        is_enforced = getattr(ctx, "rbac_mode", "legacy") == "enforced"
+        rbac_mode = getattr(ctx, "rbac_mode", "legacy")
+        is_enforced = rbac_mode == "enforced"
         if is_enforced:
             if INVOICE_SALES_MANAGE_ALL_DRAFTS not in ctx.permissions:
                 raise HTTPException(
                     status_code=status.HTTP_403_FORBIDDEN,
                     detail="Permission denied: Missing required permission 'invoice.sales.manage_all_drafts' to discard another user's draft",
                 )
-        elif ctx.role == UserRole.STAFF or INVOICE_SALES_MANAGE_ALL_DRAFTS not in ctx.permissions:
-            raise HTTPException(
-                status_code=status.HTTP_403_FORBIDDEN,
-                detail="Staff users can only discard their own drafts",
-            )
+        else:
+            legacy_allowed = not (ctx.role == UserRole.STAFF or INVOICE_SALES_MANAGE_ALL_DRAFTS not in ctx.permissions)
+            if rbac_mode == "shadow":
+                run_resource_shadow_comparison(
+                    ctx,
+                    resource_type="sales_invoice_draft",
+                    permission_code=INVOICE_SALES_MANAGE_ALL_DRAFTS,
+                    legacy_allowed=legacy_allowed,
+                    dynamic_check=lambda s_ctx: INVOICE_SALES_MANAGE_ALL_DRAFTS in s_ctx.permissions,
+                    target_branch_id=invoice.branch_id,
+                    db=db,
+                    request_id=get_request_id(),
+                )
+            if not legacy_allowed:
+                raise HTTPException(
+                    status_code=status.HTTP_403_FORBIDDEN,
+                    detail="Staff users can only discard their own drafts",
+                )
 
     invoice.deleted_at = datetime.now(timezone.utc)
     invoice.updated_at = datetime.now(timezone.utc)
@@ -1118,7 +1149,22 @@ def approve_and_issue_sales_invoice(
     policy = company.invoice_approval_policy if company else "admin_only"
 
     # Default policy is 'admin_only': Creator CANNOT approve their own invoice (no exception for Global Admin)
-    if invoice.created_by == ctx.user_id and policy != "allow_self_approval":
+    sod_allowed = not (invoice.created_by == ctx.user_id and policy != "allow_self_approval")
+    if getattr(ctx, "rbac_mode", "legacy") == "shadow":
+        run_resource_shadow_comparison(
+            ctx,
+            resource_type="sales_invoice_approval",
+            permission_code=INVOICE_SALES_APPROVE,
+            legacy_allowed=sod_allowed,
+            dynamic_check=lambda s_ctx: (
+                (INVOICE_SALES_APPROVE in s_ctx.permissions)
+                and not (invoice.created_by == s_ctx.user_id and policy != "allow_self_approval")
+            ),
+            target_branch_id=invoice.branch_id,
+            db=db,
+            request_id=get_request_id(),
+        )
+    if not sod_allowed:
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="Separation of duties violation: An invoice cannot be approved by its creator.",
@@ -1175,6 +1221,7 @@ def approve_and_issue_sales_invoice(
             items=items,
             billing_addr=billing_addr,
             shipping_addr=shipping_addr,
+            db=db,
         )
     except Exception as e:
         # DB commit preserves the reserved number in pending_issuance for retry
@@ -1194,8 +1241,7 @@ def approve_and_issue_sales_invoice(
         )
 
     # Register & account generated PDF + mark PDF & attached signatures retention-protected
-    from app.storage import get_storage_adapter
-    pdf_adp = get_storage_adapter()
+    pdf_adp = StorageManager.get_active_write_adapter(db)
     if pdf_adp.exists(pdf_filename):
         pdf_bytes = pdf_adp.read(pdf_filename)
         try:

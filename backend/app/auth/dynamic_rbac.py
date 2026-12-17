@@ -10,7 +10,7 @@ Critical Rollout Rule:
 from dataclasses import dataclass
 from datetime import datetime, timezone
 import logging
-from typing import Dict, FrozenSet, Optional, Tuple
+from typing import Callable, Dict, FrozenSet, List, Optional, Sequence, Tuple
 
 from sqlalchemy.orm import Session, joinedload
 
@@ -22,7 +22,10 @@ from app.auth.permissions import (
     BRANCH_EDIT,
     COMPANY_MANAGE,
     COMPANY_VIEW,
+    DOCUMENT_APPROVE_SUBMISSION,
     DOCUMENT_TYPE_MANAGE,
+    DOCUMENT_UPLOAD_SUBMIT,
+    DOCUMENT_VIEW_BRANCH,
     DOCUMENT_VIEW_COMPANY,
     MFA_MANAGE_COMPANY,
     MFA_MANAGE_PLATFORM,
@@ -264,6 +267,16 @@ def resolve_dynamic_authz(
     if role.scope_type == "branch":
         validated_perms -= COMPANY_ONLY_PERMISSIONS
 
+    # Hardening: System UPLOADER is strictly upload-submission-only regardless of stale v1 snapshots;
+    # System ADMIN / GLOBAL_ADMIN retain submission-approval capability when they hold branch/company view.
+    if getattr(role, "owner_type", None) == "system":
+        if role.code == "UPLOADER":
+            validated_perms = {DOCUMENT_UPLOAD_SUBMIT}
+        elif role.code in ("ADMIN", "GLOBAL_ADMIN") and (
+            DOCUMENT_VIEW_BRANCH in validated_perms or DOCUMENT_VIEW_COMPANY in validated_perms
+        ):
+            validated_perms.add(DOCUMENT_APPROVE_SUBMISSION)
+
     # Query 3: Branch memberships with branch active status
     branch_rows = (
         db.query(UserBranchAssignment.branch_id, UserBranchAssignment.is_primary, Branch.status)
@@ -454,15 +467,182 @@ def evaluate_permission(
     return resolved
 
 
+_REASON_TO_CATEGORY: Dict[str, str] = {
+    "no_active_assignment": "missing_active_role_assignment",
+    "multiple_active_assignments": "multiple_active_role_assignments",
+    "expired": "invalid_or_expired_role_assignment",
+    "null_role_id": "invalid_or_expired_role_assignment",
+    "invalid_assignment": "invalid_or_expired_role_assignment",
+    "inactive_user": "invalid_or_expired_role_assignment",
+    "inactive_role": "retired_or_inactive_company_role",
+    "missing_role": "retired_or_inactive_company_role",
+    "missing_role_version": "missing_or_invalid_role_version",
+    "missing_permission": "missing_code_owned_permission",
+    "unknown_permission": "missing_code_owned_permission",
+    "platform_prohibited": "missing_code_owned_permission",
+    "policy_restricted": "company_admin_policy_restriction",
+    "company_admin_policy_denied": "company_admin_policy_restriction",
+    "no_active_branch": "branch_assignment_mismatch",
+    "branch_scope_denied": "branch_assignment_mismatch",
+    "inactive_branch": "branch_lifecycle_mismatch",
+    "company_only_permission_on_branch_role": "company_scope_mismatch",
+    "cross_company_assignment": "company_scope_mismatch",
+    "suspended_company": "company_scope_mismatch",
+    "resource_scope_mismatch": "resource_scope_mismatch",
+    "evaluator_error": "dynamic_evaluator_error",
+}
+
+
 def classify_shadow_mismatch(
     legacy_allowed: bool,
     eval_result: DynamicEvaluationResult,
-) -> Optional[str]:
-    if legacy_allowed == eval_result.allowed:
+    *,
+    resource_scope_mismatch: bool = False,
+) -> Optional[Dict[str, str]]:
+    """
+    Classify a shadow comparison mismatch into structured direction + category.
+    Returns None when legacy and Dynamic RBAC decisions and resource scope match.
+    """
+    if legacy_allowed == eval_result.allowed and not resource_scope_mismatch:
         return None
-    if legacy_allowed and not eval_result.allowed:
-        return f"legacy_allow_dynamic_deny:{eval_result.reason}"
-    return f"legacy_deny_dynamic_allow:{eval_result.reason}"
+    if resource_scope_mismatch and legacy_allowed == eval_result.allowed:
+        return {
+            "direction": "scope_divergence",
+            "category": "resource_scope_mismatch",
+            "reason": eval_result.reason or "resource_scope_mismatch",
+        }
+    direction = (
+        "legacy_allow_dynamic_deny"
+        if (legacy_allowed and not eval_result.allowed)
+        else "legacy_deny_dynamic_allow"
+    )
+    reason = eval_result.reason or "unknown"
+    category = _REASON_TO_CATEGORY.get(
+        reason,
+        "company_scope_mismatch" if direction == "legacy_deny_dynamic_allow" else "missing_code_owned_permission",
+    )
+    return {
+        "direction": direction,
+        "category": category,
+        "reason": reason,
+    }
+
+
+class _ShadowStatsCollector:
+    """Thread-safe in-process aggregator for shadow comparison events (no PII/secrets)."""
+
+    def __init__(self) -> None:
+        import threading
+        self._lock = threading.Lock()
+        self.reset()
+
+    def reset(self) -> None:
+        with self._lock:
+            self._events: List[Dict[str, object]] = []
+
+    def record(self, event: Dict[str, object]) -> None:
+        with self._lock:
+            self._events.append(dict(event))
+            if len(self._events) > 10000:
+                self._events = self._events[-5000:]
+
+    def snapshot(self, *, company_id: Optional[int] = None) -> Dict[str, object]:
+        with self._lock:
+            events = [
+                e for e in self._events
+                if company_id is None or e.get("company_id") == company_id
+            ]
+        return aggregate_shadow_events(events)
+
+
+shadow_stats = _ShadowStatsCollector()
+
+
+def aggregate_shadow_events(events: Sequence[Dict[str, object]]) -> Dict[str, object]:
+    """Aggregate shadow comparison records into operational summary metrics."""
+    total = len(events)
+    mismatches = 0
+    errors = 0
+    by_category: Dict[str, int] = {}
+    by_company: Dict[int, Dict[str, object]] = {}
+    by_permission: Dict[str, Dict[str, object]] = {}
+    by_layer: Dict[str, Dict[str, int]] = {}
+    by_resource_type: Dict[str, Dict[str, int]] = {}
+
+    for ev in events:
+        cid = int(ev.get("company_id") or 0)
+        perm = str(ev.get("permission_code") or "")
+        layer = str(ev.get("authz_layer") or "permission_gate")
+        res_type = ev.get("resource_type")
+        cat = ev.get("mismatch_category")
+        is_err = bool(ev.get("error_class")) or cat == "dynamic_evaluator_error"
+
+        l_bucket = by_layer.setdefault(layer, {"total": 0, "mismatches": 0, "errors": 0})
+        l_bucket["total"] += 1
+
+        if res_type:
+            rt_str = str(res_type)
+            rt_bucket = by_resource_type.setdefault(rt_str, {"total": 0, "mismatches": 0, "errors": 0})
+            rt_bucket["total"] += 1
+        else:
+            rt_bucket = None
+
+        c_bucket = by_company.setdefault(cid, {"total": 0, "mismatches": 0, "errors": 0, "categories": {}})
+        c_bucket["total"] = int(c_bucket["total"]) + 1
+
+        p_bucket = by_permission.setdefault(perm, {"total": 0, "mismatches": 0, "errors": 0, "categories": {}})
+        p_bucket["total"] = int(p_bucket["total"]) + 1
+
+        if is_err:
+            errors += 1
+            l_bucket["errors"] += 1
+            if rt_bucket is not None:
+                rt_bucket["errors"] += 1
+            c_bucket["errors"] = int(c_bucket["errors"]) + 1
+            p_bucket["errors"] = int(p_bucket["errors"]) + 1
+
+        if cat:
+            cat_str = str(cat)
+            mismatches += 1
+            l_bucket["mismatches"] += 1
+            if rt_bucket is not None:
+                rt_bucket["mismatches"] += 1
+            by_category[cat_str] = by_category.get(cat_str, 0) + 1
+            c_bucket["mismatches"] = int(c_bucket["mismatches"]) + 1
+            c_cats = c_bucket["categories"]
+            c_cats[cat_str] = c_cats.get(cat_str, 0) + 1
+            p_bucket["mismatches"] = int(p_bucket["mismatches"]) + 1
+            p_cats = p_bucket["categories"]
+            p_cats[cat_str] = p_cats.get(cat_str, 0) + 1
+
+    mismatch_rate = round((mismatches / total), 6) if total > 0 else 0.0
+    invalid_assignment_count = (
+        by_category.get("missing_active_role_assignment", 0)
+        + by_category.get("multiple_active_role_assignments", 0)
+        + by_category.get("invalid_or_expired_role_assignment", 0)
+    )
+    missing_or_retired_role_count = (
+        by_category.get("retired_or_inactive_company_role", 0)
+        + by_category.get("missing_or_invalid_role_version", 0)
+    )
+    branch_scope_mismatch_count = (
+        by_category.get("branch_assignment_mismatch", 0)
+        + by_category.get("branch_lifecycle_mismatch", 0)
+    )
+    return {
+        "total_comparisons": total,
+        "total_mismatches": mismatches,
+        "mismatch_rate": mismatch_rate,
+        "mismatch_categories": by_category,
+        "by_company": by_company,
+        "by_permission": by_permission,
+        "by_layer": by_layer,
+        "by_resource_type": by_resource_type,
+        "dynamic_evaluation_errors": errors,
+        "invalid_assignment_counts": invalid_assignment_count,
+        "missing_or_retired_role_counts": missing_or_retired_role_count,
+        "branch_scope_mismatch_counts": branch_scope_mismatch_count,
+    }
 
 
 def run_shadow_comparison(
@@ -472,12 +652,21 @@ def run_shadow_comparison(
     user_id: int,
     permission_code: str,
     legacy_allowed: bool,
+    requested_branch_id: Optional[int] = None,
+    resource_scope_mismatch: bool = False,
+    request_id: Optional[str] = None,
     memo: Optional[Dict[Tuple[int, int, int], DynamicEvaluationResult]] = None,
 ) -> Optional[Dict[str, object]]:
     """
     Execute shadow Dynamic RBAC evaluation for companies with `rbac_mode == 'shadow'`.
     Never alters the authoritative legacy decision or raises into the request path.
+    Never logs secrets, tokens, passwords, MFA data, or document/invoice contents.
     """
+    import json
+    from app.middleware import get_request_id
+
+    corr_id = request_id or get_request_id() or "-"
+    ts = datetime.now(timezone.utc).isoformat()
     try:
         company = db.query(Company).filter(Company.id == company_id).first()
         if not company or getattr(company, "rbac_mode", "legacy") != "shadow":
@@ -486,37 +675,254 @@ def run_shadow_comparison(
         if not user:
             return None
 
-        res = evaluate_permission(db, user, company, permission_code, memo=memo)
-        mismatch = classify_shadow_mismatch(legacy_allowed, res)
-        record = {
+        res = evaluate_permission(
+            db,
+            user,
+            company,
+            permission_code,
+            requested_branch_id=requested_branch_id,
+            memo=memo,
+        )
+        mismatch = classify_shadow_mismatch(
+            legacy_allowed,
+            res,
+            resource_scope_mismatch=resource_scope_mismatch,
+        )
+        record: Dict[str, object] = {
+            "authz_layer": "permission_gate",
+            "resource_type": None,
             "company_id": company_id,
             "user_id": user_id,
             "permission_code": permission_code,
             "legacy_allowed": bool(legacy_allowed),
             "dynamic_allowed": bool(res.allowed),
             "reason": res.reason,
-            "mismatch_type": mismatch,
+            "mismatch_category": mismatch["category"] if mismatch else None,
+            "mismatch_direction": mismatch["direction"] if mismatch else None,
+            "mismatch_type": f"{mismatch['direction']}:{mismatch['reason']}" if mismatch else None,
             "role_id": res.role_id,
             "role_code": res.role_code,
             "role_version": res.role_version,
+            "branch_id": requested_branch_id,
             "authz_version": res.authz_version,
             "admin_policy_version": res.admin_policy_version,
-            "timestamp": datetime.now(timezone.utc).isoformat(),
+            "request_id": corr_id,
+            "timestamp": ts,
+            "error_class": None,
         }
+        shadow_stats.record(record)
         if mismatch:
-            shadow_logger.warning("RBAC_SHADOW_MISMATCH %s", record)
+            shadow_logger.warning("RBAC_SHADOW_MISMATCH %s", json.dumps(record, sort_keys=True))
         else:
-            shadow_logger.debug("RBAC_SHADOW_MATCH %s", record)
+            shadow_logger.info("RBAC_SHADOW_MATCH %s", json.dumps(record, sort_keys=True))
         return record
     except Exception as exc:
-        shadow_logger.error(
-            "RBAC_SHADOW_ERROR company_id=%s user_id=%s permission=%s err=%s",
-            company_id,
-            user_id,
-            permission_code,
-            type(exc).__name__,
-        )
+        err_record: Dict[str, object] = {
+            "authz_layer": "permission_gate",
+            "resource_type": None,
+            "company_id": company_id,
+            "user_id": user_id,
+            "permission_code": permission_code,
+            "legacy_allowed": bool(legacy_allowed),
+            "dynamic_allowed": False,
+            "reason": "evaluator_error",
+            "mismatch_category": "dynamic_evaluator_error",
+            "mismatch_direction": "evaluator_error",
+            "mismatch_type": "evaluator_error:dynamic_evaluator_error",
+            "role_id": None,
+            "role_code": None,
+            "role_version": None,
+            "branch_id": requested_branch_id,
+            "authz_version": None,
+            "admin_policy_version": None,
+            "request_id": corr_id,
+            "timestamp": ts,
+            "error_class": type(exc).__name__,
+        }
+        shadow_stats.record(err_record)
+        try:
+            shadow_logger.error("RBAC_SHADOW_ERROR %s", json.dumps(err_record, sort_keys=True))
+        except Exception:
+            pass
+        return err_record
+
+
+def build_shadow_enforced_context(db: Session, ctx: object) -> Tuple[Optional[object], Optional[DynamicEvaluationResult]]:
+    """
+    Build an in-memory enforced AuthContext from Dynamic RBAC state for a shadow-mode
+    tenant user without mutating the caller's authoritative AuthContext.
+    """
+    from app.context import AuthContext
+
+    if not isinstance(ctx, AuthContext):
+        return None, None
+
+    company = db.query(Company).filter(Company.id == ctx.company_id).first()
+    if not company or (getattr(company, "rbac_mode", "legacy") or "legacy").strip().lower() != "shadow":
+        return None, None
+    user = db.query(User).filter(User.id == ctx.user_id, User.company_id == ctx.company_id).first()
+    if not user:
+        return None, None
+
+    dyn_res = resolve_dynamic_authz(db, user, company)
+    if not dyn_res.allowed:
+        return None, dyn_res
+
+    shadow_ctx = AuthContext(
+        user_id=ctx.user_id,
+        user_email=ctx.user_email,
+        user_name=ctx.user_name,
+        role=ctx.role,
+        company_id=ctx.company_id,
+        company_name=ctx.company_name,
+        company_code=ctx.company_code,
+        company_status=ctx.company_status,
+        branch_id=ctx.branch_id,
+        branch_name=ctx.branch_name,
+        branch_code=ctx.branch_code,
+        company_display_name=ctx.company_display_name,
+        company_logo_url=ctx.company_logo_url,
+        user_avatar_url=ctx.user_avatar_url,
+        status=ctx.status,
+        token_version=ctx.token_version,
+        permissions=set(dyn_res.effective_permissions),
+        assignments=ctx.assignments,
+        rbac_mode="enforced",
+        dynamic_role_code=dyn_res.role_code,
+        dynamic_branch_ids=tuple(sorted(dyn_res.assigned_branch_ids)),
+    )
+    return shadow_ctx, dyn_res
+
+
+def run_resource_shadow_comparison(
+    ctx: object,
+    *,
+    resource_type: str,
+    permission_code: str,
+    legacy_allowed: bool,
+    dynamic_check: Callable[[object], bool],
+    target_branch_id: Optional[int] = None,
+    db: Optional[Session] = None,
+    request_id: Optional[str] = None,
+) -> Optional[Dict[str, object]]:
+    """
+    Execute observational resource-level Dynamic RBAC shadow comparison for companies
+    with `rbac_mode == 'shadow'`. Never alters the authoritative legacy decision,
+    never writes business records, and never raises into the request path.
+    """
+    import json
+    from fastapi import HTTPException
+    from app.context import AuthContext
+    from app.database import SessionLocal
+    from app.middleware import get_request_id
+
+    if not isinstance(ctx, AuthContext):
         return None
+    if (getattr(ctx, "rbac_mode", "legacy") or "legacy").strip().lower() != "shadow":
+        return None
+
+    corr_id = request_id or get_request_id() or "-"
+    ts = datetime.now(timezone.utc).isoformat()
+    own_db = db is None
+    session = db
+    try:
+        if own_db:
+            session = SessionLocal()
+        shadow_ctx, dyn_res = build_shadow_enforced_context(session, ctx)
+        if dyn_res is None:
+            return None
+
+        if not dyn_res.allowed or shadow_ctx is None:
+            dyn_allowed = False
+            eval_res = dyn_res
+            mismatch = classify_shadow_mismatch(legacy_allowed, eval_res)
+        else:
+            try:
+                dyn_allowed = bool(dynamic_check(shadow_ctx))
+                reason = "allowed" if dyn_allowed else "resource_scope_mismatch"
+            except HTTPException:
+                dyn_allowed = False
+                reason = "resource_scope_mismatch"
+
+            eval_res = DynamicEvaluationResult(
+                allowed=dyn_allowed,
+                reason=reason,
+                company_id=dyn_res.company_id,
+                user_id=dyn_res.user_id,
+                role_id=dyn_res.role_id,
+                role_code=dyn_res.role_code,
+                role_version=dyn_res.role_version,
+                authz_version=dyn_res.authz_version,
+                admin_policy_version=dyn_res.admin_policy_version,
+                effective_permissions=dyn_res.effective_permissions,
+                delegatable_permissions=dyn_res.delegatable_permissions,
+                assigned_branch_ids=dyn_res.assigned_branch_ids,
+            )
+            mismatch = classify_shadow_mismatch(legacy_allowed, eval_res)
+
+        record: Dict[str, object] = {
+            "authz_layer": "resource",
+            "resource_type": resource_type,
+            "company_id": ctx.company_id,
+            "user_id": ctx.user_id,
+            "permission_code": permission_code,
+            "legacy_allowed": bool(legacy_allowed),
+            "dynamic_allowed": bool(dyn_allowed),
+            "reason": eval_res.reason,
+            "mismatch_category": mismatch["category"] if mismatch else None,
+            "mismatch_direction": mismatch["direction"] if mismatch else None,
+            "mismatch_type": f"{mismatch['direction']}:{mismatch['reason']}" if mismatch else None,
+            "role_id": eval_res.role_id,
+            "role_code": eval_res.role_code,
+            "role_version": eval_res.role_version,
+            "branch_id": target_branch_id,
+            "authz_version": eval_res.authz_version,
+            "admin_policy_version": eval_res.admin_policy_version,
+            "request_id": corr_id,
+            "timestamp": ts,
+            "error_class": None,
+        }
+        shadow_stats.record(record)
+        if mismatch:
+            shadow_logger.warning("RBAC_SHADOW_MISMATCH %s", json.dumps(record, sort_keys=True))
+        else:
+            shadow_logger.info("RBAC_SHADOW_MATCH %s", json.dumps(record, sort_keys=True))
+        return record
+    except Exception as exc:
+        err_record: Dict[str, object] = {
+            "authz_layer": "resource",
+            "resource_type": resource_type,
+            "company_id": ctx.company_id,
+            "user_id": ctx.user_id,
+            "permission_code": permission_code,
+            "legacy_allowed": bool(legacy_allowed),
+            "dynamic_allowed": False,
+            "reason": "evaluator_error",
+            "mismatch_category": "dynamic_evaluator_error",
+            "mismatch_direction": "evaluator_error",
+            "mismatch_type": "evaluator_error:dynamic_evaluator_error",
+            "role_id": None,
+            "role_code": None,
+            "role_version": None,
+            "branch_id": target_branch_id,
+            "authz_version": None,
+            "admin_policy_version": None,
+            "request_id": corr_id,
+            "timestamp": ts,
+            "error_class": type(exc).__name__,
+        }
+        shadow_stats.record(err_record)
+        try:
+            shadow_logger.error("RBAC_SHADOW_ERROR %s", json.dumps(err_record, sort_keys=True))
+        except Exception:
+            pass
+        return err_record
+    finally:
+        if own_db and session is not None:
+            try:
+                session.close()
+            except Exception:
+                pass
 
 
 # ── Transactional Version & Session Invalidation Helpers ──────────────────────

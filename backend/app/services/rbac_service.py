@@ -738,7 +738,7 @@ class RbacService:
         if len(locked_branches) != len(unique_branches):
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="One or more branches not found in this company.")
         for br in locked_branches:
-            if br.status != "active":
+            if (br.status or "").strip().lower() != "active":
                 raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=f"Branch '{br.name}' is inactive.")
 
         role = (
@@ -955,16 +955,25 @@ class RbacService:
     # ── 4. Branch Admin: Direct UPLOADER & Role Requests ──────────────────────
 
     @classmethod
-    def branch_assign_uploader(
+    def branch_assign_standard_role(
         cls,
         db: Session,
         ctx: AuthContext,
         *,
         target_user_id: int,
         branch_id: int,
+        role_code: str,
         reason: str,
         expires_at: Optional[datetime] = None,
     ) -> UserRoleAssignment:
+        """Allow Branch Admin to assign STAFF or UPLOADER to a single-branch non-admin user."""
+        normalized_role = (role_code or "").strip().upper()
+        if normalized_role not in ("STAFF", "UPLOADER"):
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Branch Admin may only directly assign STAFF or UPLOADER.",
+            )
+
         authorized_branches = ctx.assigned_branch_ids
         if branch_id not in authorized_branches:
             raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Branch is outside your authorized scope.")
@@ -985,7 +994,7 @@ class RbacService:
         if len(memberships) != 1 or memberships[0] != branch_id:
             raise HTTPException(
                 status_code=status.HTTP_409_CONFLICT,
-                detail="Branch Admin can assign UPLOADER only to users with a single branch membership in the authorized branch.",
+                detail=f"Branch Admin can assign {normalized_role} only to users with a single branch membership in the authorized branch.",
             )
 
         # Block Branch Admin from reassigning ADMIN / GLOBAL_ADMIN
@@ -997,9 +1006,9 @@ class RbacService:
         if active_ura and active_ura.role in ("GLOBAL_ADMIN", "ADMIN"):
             raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Branch Admin cannot alter administrator role assignments.")
 
-        uploader_role = (
+        target_role = (
             db.query(CompanyRole)
-            .filter(CompanyRole.company_id == ctx.company_id, CompanyRole.code == "UPLOADER")
+            .filter(CompanyRole.company_id == ctx.company_id, CompanyRole.code == normalized_role)
             .one()
         )
         return cls.assign_or_replace_user_role(
@@ -1007,11 +1016,32 @@ class RbacService:
             company_id=ctx.company_id,
             actor_user_id=ctx.user_id,
             target_user_id=target_user_id,
-            role_id=uploader_role.id,
+            role_id=target_role.id,
             branch_ids=[branch_id],
             primary_branch_id=branch_id,
             expires_at=expires_at,
             reason=reason,
+        )
+
+    @classmethod
+    def branch_assign_uploader(
+        cls,
+        db: Session,
+        ctx: AuthContext,
+        *,
+        target_user_id: int,
+        branch_id: int,
+        reason: str,
+        expires_at: Optional[datetime] = None,
+    ) -> UserRoleAssignment:
+        return cls.branch_assign_standard_role(
+            db,
+            ctx,
+            target_user_id=target_user_id,
+            branch_id=branch_id,
+            role_code="UPLOADER",
+            reason=reason,
+            expires_at=expires_at,
         )
 
     @classmethod

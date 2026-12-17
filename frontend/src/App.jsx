@@ -15,6 +15,7 @@ import MfaResetVerifyPage from './pages/MfaResetVerifyPage';
 import DocumentsPage from './pages/DocumentsPage';
 import BranchDashboardPage from './pages/BranchDashboardPage';
 import UploadPage from './pages/UploadPage';
+import BranchPendingUploadsPage from './pages/BranchPendingUploadsPage';
 import DocumentViewPage from './pages/DocumentViewPage';
 import DocumentReviewPage from './pages/DocumentReviewPage';
 import InvoicesPage from './pages/InvoicesPage';
@@ -107,17 +108,21 @@ export default function App() {
             />
             <Route
               path="branch/uploaders"
-              element={
-                <BranchProtectedRoute>
-                  <BranchRbacPage defaultTab="uploaders" />
-                </BranchProtectedRoute>
-              }
+              element={<Navigate to="/branch/users" replace />}
             />
             <Route
               path="branch/role-requests"
               element={
                 <BranchProtectedRoute>
                   <BranchRbacPage defaultTab="requests" />
+                </BranchProtectedRoute>
+              }
+            />
+            <Route
+              path="branch/pending-uploads"
+              element={
+                <BranchProtectedRoute>
+                  <BranchPendingUploadsPage />
                 </BranchProtectedRoute>
               }
             />
@@ -165,11 +170,7 @@ export default function App() {
             />
             <Route
               path="company/documents"
-              element={
-                <CompanyProtectedRoute>
-                  <DocumentsPage isArchiveView={true} />
-                </CompanyProtectedRoute>
-              }
+              element={<Navigate to="/documents" replace />}
             />
             <Route
               path="company/templates"

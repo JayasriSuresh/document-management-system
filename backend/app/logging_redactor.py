@@ -111,6 +111,61 @@ def redact_sensitive_data(val: Any) -> Any:
     return val
 
 
+_SHADOW_SAFE_KEYS = frozenset({"permission_code", "role_code"})
+
+
+def redact_shadow_event_dict(payload: dict) -> dict:
+    """
+    Redact sensitive values inside a structured RBAC_SHADOW_* JSON payload while
+    preserving the known-safe `permission_code` and `role_code` identifiers.
+    """
+    result = {}
+    for k, v in payload.items():
+        k_str = str(k)
+        k_lower = k_str.lower()
+        if k_lower in _SHADOW_SAFE_KEYS:
+            if isinstance(v, str):
+                cleaned = BEARER_REGEX.sub(r"\1[REDACTED]", v)
+                cleaned = JWT_REGEX.sub("[REDACTED_JWT]", cleaned)
+                result[k] = cleaned
+            else:
+                result[k] = v
+        elif k_lower in SENSITIVE_PARAM_NAMES or any(
+            s in k_lower for s in ("password", "passwd", "secret", "token", "api_key", "apikey", "recovery_code", "totp")
+        ):
+            result[k] = "[REDACTED]"
+        else:
+            result[k] = redact_sensitive_data(v)
+    return result
+
+
+def redact_shadow_log_line(msg: str) -> str:
+    """Redact a formatted RBAC_SHADOW_* log message without clobbering permission_code/role_code."""
+    import json
+
+    for marker in ("RBAC_SHADOW_MISMATCH ", "RBAC_SHADOW_MATCH ", "RBAC_SHADOW_ERROR "):
+        idx = msg.find(marker)
+        if idx != -1:
+            prefix = redact_sensitive_data(msg[: idx + len(marker)])
+            raw_json = msg[idx + len(marker) :].strip()
+            try:
+                parsed = json.loads(raw_json)
+                if isinstance(parsed, dict):
+                    return prefix + json.dumps(redact_shadow_event_dict(parsed), sort_keys=True)
+            except Exception:
+                pass
+            return redact_sensitive_data(msg)
+    return redact_sensitive_data(msg)
+
+
+class ShadowSafeRedactingFormatter(logging.Formatter):
+    """Formatter for dms.rbac.shadow that preserves permission_code/role_code while redacting all secrets."""
+
+    def format(self, record: logging.LogRecord) -> str:
+        formatted = super().format(record)
+        return redact_shadow_log_line(formatted)
+
+
 class SensitiveDataFilter(logging.Filter):
     """
     Logging filter that redacts sensitive authentication data from log records.
@@ -119,6 +174,8 @@ class SensitiveDataFilter(logging.Filter):
 
     def filter(self, record: logging.LogRecord) -> bool:
         try:
+            if record.name == "dms.rbac.shadow":
+                return True
             # If arguments exist, record.msg is a format string template containing
             # specifiers like %s. We redact record.args directly so format specifiers
             # aren't corrupted before getMessage() runs.
@@ -155,6 +212,8 @@ class RedactingFormatter(logging.Formatter):
 
     def format(self, record: logging.LogRecord) -> str:
         s = super().format(record)
+        if record.name == "dms.rbac.shadow":
+            return redact_shadow_log_line(s)
         return redact_sensitive_data(s)
 
     def formatException(self, ei) -> str:
@@ -204,7 +263,12 @@ def _wrap_handler_formatter(handler: logging.Handler) -> None:
     curr = handler.formatter
     if isinstance(
         curr,
-        (RedactingFormatter, RedactingUvicornAccessFormatter, RedactingUvicornDefaultFormatter),
+        (
+            RedactingFormatter,
+            ShadowSafeRedactingFormatter,
+            RedactingUvicornAccessFormatter,
+            RedactingUvicornDefaultFormatter,
+        ),
     ):
         return
 
@@ -255,6 +319,8 @@ def apply_redaction_filters() -> None:
     # Also sanitize any existing loggers in the manager dictionary
     for name, item in list(logging.Logger.manager.loggerDict.items()):
         if isinstance(item, logging.Logger):
+            if name == "dms.rbac.shadow":
+                continue
             if not any(isinstance(f, SensitiveDataFilter) for f in item.filters):
                 item.addFilter(sensitive_filter)
             for handler in item.handlers:

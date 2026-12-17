@@ -1,5 +1,5 @@
 import enum
-from datetime import datetime
+from datetime import datetime, timezone
 from decimal import Decimal
 
 from sqlalchemy import (
@@ -102,17 +102,20 @@ class Company(Base):
     ai_budget_spent_inr = Column(Numeric(12, 4), nullable=False, default=0.0)
     reporting_currency = Column(String(10), nullable=False, default="INR")
 
-    # ── Approval Policy ───────────────────────────────────────────────────────
+    # ── Approval Policy & Retention ───────────────────────────────────────────
     invoice_approval_policy = Column(String(50), nullable=False, default="admin_only")
     admin_policy_version = Column(Integer, nullable=False, default=1)
     rbac_mode = Column(String(16), nullable=False, default="legacy")
     rbac_writes_frozen = Column(Boolean, nullable=False, default=False)
+    document_retention_days = Column(Integer, nullable=False, default=365)
+    document_retention_updated_at = Column(DateTime(timezone=True), nullable=True)
+    document_retention_updated_by = Column(Integer, ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
 
     created_at = Column(DateTime, default=datetime.utcnow)
     updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
 
     branches = relationship("Branch", back_populates="company", cascade="all, delete-orphan")
-    users = relationship("User", back_populates="company", overlaps="branch")
+    users = relationship("User", back_populates="company", foreign_keys="[User.company_id]", overlaps="branch")
     documents = relationship("Document", back_populates="company", overlaps="branch")
     invoices = relationship("Invoice", back_populates="company", overlaps="branch")
     gst_registrations = relationship("GstRegistration", back_populates="company", cascade="all, delete-orphan")
@@ -128,6 +131,10 @@ class Company(Base):
             name="chk_company_storage_warning_pct",
         ),
         CheckConstraint("rbac_mode IN ('legacy', 'shadow', 'enforced')", name="chk_companies_rbac_mode"),
+        CheckConstraint(
+            "document_retention_days >= 1 AND document_retention_days <= 3650",
+            name="ck_companies_document_retention_days",
+        ),
     )
 
 
@@ -204,6 +211,7 @@ class MasterAdmin(Base):
     email = Column(String(255), unique=True, nullable=False, index=True)
     password_hash = Column(String(255), nullable=False)
     name = Column(String(255), nullable=False)
+    avatar_url = Column(Text, nullable=True)
     status = Column(
         Enum(AccountStatus, name="accountstatus", values_callable=lambda obj: [e.value for e in obj]),
         nullable=False,
@@ -236,6 +244,7 @@ class User(Base):
     name = Column(String(255), nullable=False)
     email = Column(String(255), unique=True, nullable=False)
     mobile = Column(String(32), nullable=True)
+    avatar_url = Column(Text, nullable=True)
     password_hash = Column(String(255), nullable=False)
     role = Column(Enum(UserRole, name="userrole"), nullable=False, default=UserRole.STAFF)
     status = Column(
@@ -262,7 +271,7 @@ class User(Base):
         Index("ix_users_company_branch", "company_id", "branch_id"),
     )
 
-    company = relationship("Company", back_populates="users", overlaps="branch,users")
+    company = relationship("Company", back_populates="users", foreign_keys="[User.company_id]", overlaps="branch,users")
     branch = relationship("Branch", foreign_keys=[branch_id], back_populates="users", overlaps="company,users")
     documents = relationship("Document", foreign_keys="Document.uploaded_by", back_populates="uploader")
     sessions = relationship("UserSession", back_populates="user", cascade="all, delete-orphan")
@@ -374,6 +383,15 @@ class Document(Base):
         index=True,
     )
     created_at = Column(DateTime, default=datetime.utcnow)
+    uploaded_at = Column(
+        DateTime(timezone=True),
+        nullable=True,
+        default=lambda: datetime.now(timezone.utc),
+        index=True,
+    )
+    storage_status = Column(String(32), nullable=False, default="active", index=True)
+    storage_deleted_at = Column(DateTime(timezone=True), nullable=True, index=True)
+    storage_deletion_reason = Column(Text, nullable=True)
     deleted_at = Column(DateTime, nullable=True)
     deleted_by = Column(Integer, ForeignKey("users.id"), nullable=True)
     restored_at = Column(DateTime, nullable=True)
@@ -2818,6 +2836,74 @@ class RbacBaselineSnapshot(Base):
 
     __table_args__ = (
         Index("ix_rbs_company_label", "company_id", "snapshot_label"),
+    )
+
+
+class RetentionJobRun(Base):
+    __tablename__ = "retention_job_runs"
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    started_at = Column(DateTime(timezone=True), nullable=False, default=lambda: datetime.now(timezone.utc))
+    finished_at = Column(DateTime(timezone=True), nullable=True)
+    status = Column(String(32), nullable=False, default="running")
+    dry_run = Column(Boolean, nullable=False, default=False)
+    triggered_by = Column(String(32), nullable=False, default="scheduler")
+    batch_size = Column(Integer, nullable=False, default=100)
+    scanned_count = Column(Integer, nullable=False, default=0)
+    eligible_count = Column(Integer, nullable=False, default=0)
+    deleted_count = Column(Integer, nullable=False, default=0)
+    already_processed_count = Column(Integer, nullable=False, default=0)
+    failed_count = Column(Integer, nullable=False, default=0)
+    retryable_failed_count = Column(Integer, nullable=False, default=0)
+    missing_storage_count = Column(Integer, nullable=False, default=0)
+    invalid_timestamp_count = Column(Integer, nullable=False, default=0)
+    details_json = Column(JSONB, nullable=True)
+    error_message = Column(Text, nullable=True)
+
+    __table_args__ = (
+        Index("ix_retention_job_runs_started_at", "started_at"),
+    )
+
+
+class PendingUploadSubmission(Base):
+    """
+    Temporary/quarantine upload submissions created by UPLOADER users.
+    Files stay isolated in temporary storage until a Branch Administrator
+    explicitly approves (promoting to permanent Document + StorageObject)
+    or rejects (deleting the temporary file).
+    """
+    __tablename__ = "pending_upload_submissions"
+
+    id = Column(BigInteger, primary_key=True, autoincrement=True)
+    company_id = Column(BigInteger, ForeignKey("companies.id", ondelete="CASCADE"), nullable=False, index=True)
+    branch_id = Column(BigInteger, ForeignKey("branches.id", ondelete="CASCADE"), nullable=False, index=True)
+    uploaded_by = Column(BigInteger, ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True)
+    original_filename = Column(String(500), nullable=False)
+    mime_type = Column(String(128), nullable=False)
+    file_size = Column(BigInteger, nullable=False)
+    file_hash = Column(String(64), nullable=False, index=True)
+    temp_storage_backend = Column(String(32), nullable=False, default="local")
+    temp_storage_key = Column(String(512), nullable=False)
+    status = Column(String(32), nullable=False, default="PENDING_APPROVAL", index=True)
+    notes = Column(Text, nullable=True)
+    document_type_id = Column(BigInteger, ForeignKey("company_document_types.id", ondelete="SET NULL"), nullable=True)
+    invoice_type = Column(String(64), nullable=True)
+    reviewed_by = Column(BigInteger, ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
+    reviewed_at = Column(DateTime(timezone=True), nullable=True)
+    rejection_reason = Column(Text, nullable=True)
+    approved_document_id = Column(BigInteger, ForeignKey("documents.id", ondelete="SET NULL"), nullable=True)
+    temp_cleanup_status = Column(String(32), nullable=True)  # None | 'deleted' | 'pending_retry'
+    error_message = Column(Text, nullable=True)
+    expires_at = Column(DateTime(timezone=True), nullable=False, index=True)
+    created_at = Column(DateTime(timezone=True), nullable=False, default=lambda: datetime.now(timezone.utc))
+    updated_at = Column(DateTime(timezone=True), nullable=False, default=lambda: datetime.now(timezone.utc))
+
+    __table_args__ = (
+        CheckConstraint(
+            "status IN ('PENDING_APPROVAL', 'APPROVED', 'REJECTED', 'FAILED', 'EXPIRED')",
+            name="chk_pending_upload_status",
+        ),
+        Index("ix_pending_uploads_company_branch_status", "company_id", "branch_id", "status"),
     )
 
 

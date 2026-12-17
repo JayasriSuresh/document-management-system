@@ -1,5 +1,4 @@
 import { useState, useEffect, useCallback } from 'react';
-import { Link } from 'react-router-dom';
 import { api } from '../api';
 
 export default function CompanyAIProvidersView({ showToast, branchesList = [] }) {
@@ -155,8 +154,6 @@ export default function CompanyAIProvidersView({ showToast, branchesList = [] })
     }
   };
 
-  const isAiGloballyEnabled = aiInfo?.is_ai_enabled !== false;
-
   const getConsentForProvider = (providerKey) => {
     return consents.find((c) => c.provider_key === providerKey && c.is_consented);
   };
@@ -175,12 +172,9 @@ export default function CompanyAIProvidersView({ showToast, branchesList = [] })
       {/* ── Header ─────────────────────────────────────────────────────────── */}
       <div style={{ display: 'flex', alignItems: 'flex-start', justifyContent: 'space-between', flexWrap: 'wrap', gap: '12px' }}>
         <div>
-          <h2 style={{ fontSize: '20px', fontWeight: 700, margin: '0 0 4px 0', color: '#0f172a' }}>
+          <h2 style={{ fontSize: '20px', fontWeight: 700, margin: 0, color: '#0f172a' }}>
             AI &amp; Providers
           </h2>
-          <p style={{ margin: 0, color: '#64748b', fontSize: '13px' }}>
-            Approved foundation models, data compliance consents, and model access requests.
-          </p>
         </div>
 
         <button
@@ -213,55 +207,6 @@ export default function CompanyAIProvidersView({ showToast, branchesList = [] })
           {error}
         </div>
       )}
-
-      {/* ── Status Strip ───────────────────────────────────────────────────── */}
-      <div
-        style={{
-          display: 'flex',
-          alignItems: 'center',
-          justifyContent: 'space-between',
-          flexWrap: 'wrap',
-          gap: '12px',
-          padding: '10px 16px',
-          backgroundColor: '#ffffff',
-          borderRadius: '8px',
-          border: '1px solid #e2e8f0',
-          fontSize: '13px',
-        }}
-      >
-        <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-          <span
-            style={{
-              width: '8px',
-              height: '8px',
-              borderRadius: '50%',
-              backgroundColor: isAiGloballyEnabled ? '#16a34a' : '#dc2626',
-            }}
-          />
-          <span style={{ fontWeight: 600, color: '#1e293b' }}>
-            AI Access: {isAiGloballyEnabled ? 'Active' : 'Disabled by Platform Admin'}
-          </span>
-          <span style={{ color: '#cbd5e1' }}>&bull;</span>
-          <span style={{ color: '#64748b', fontSize: '12.5px' }}>
-            Models and API credentials are centrally managed by Master Admin
-          </span>
-        </div>
-
-        <Link
-          to="/company/ai-usage"
-          style={{
-            color: '#ef233c',
-            fontSize: '12.5px',
-            fontWeight: 600,
-            textDecoration: 'none',
-            display: 'inline-flex',
-            alignItems: 'center',
-            gap: '4px',
-          }}
-        >
-          Usage &amp; Cost Telemetry &rarr;
-        </Link>
-      </div>
 
       {/* ── SECTION 1: APPROVED MODELS BY TASK ─────────────────────────────── */}
       <div

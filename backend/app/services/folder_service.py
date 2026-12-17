@@ -20,6 +20,7 @@ from sqlalchemy.exc import DBAPIError, IntegrityError
 from sqlalchemy.orm import Session
 
 from app.auth.document_access_policy import DocumentAccessPolicy
+from app.auth.dynamic_rbac import run_resource_shadow_comparison
 from app.auth.permissions import DOCUMENT_COPY, DOCUMENT_MOVE_FOLDER, FOLDER_MANAGE
 from app.context import AuthContext, MasterAdminContext
 from app.models import (
@@ -105,7 +106,7 @@ class FolderService:
         return {ctx.branch_id}
 
     @classmethod
-    def _assert_readable(cls, ctx: AuthContext, folder: Optional[Folder]) -> Folder:
+    def _eval_readable(cls, ctx: AuthContext, folder: Optional[Folder]) -> Folder:
         if not folder or folder.company_id != ctx.company_id or folder.deleted_at is not None:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Folder not found.")
         permitted = cls._permitted_branch_ids(ctx)
@@ -114,8 +115,39 @@ class FolderService:
         return folder
 
     @classmethod
-    def _assert_writable(cls, ctx: AuthContext, folder: Optional[Folder]) -> Folder:
-        folder = cls._assert_readable(ctx, folder)
+    def _assert_readable(cls, ctx: AuthContext, folder: Optional[Folder]) -> Folder:
+        exc: Optional[HTTPException] = None
+        try:
+            cls._eval_readable(ctx, folder)
+            legacy_allowed = True
+        except HTTPException as e:
+            exc = e
+            legacy_allowed = False
+
+        if getattr(ctx, "rbac_mode", "legacy") == "shadow":
+            def _dyn(s_ctx: AuthContext) -> bool:
+                try:
+                    cls._eval_readable(s_ctx, folder)
+                    return True
+                except HTTPException:
+                    return False
+
+            run_resource_shadow_comparison(
+                ctx,
+                resource_type="folder",
+                permission_code="folder.view",
+                legacy_allowed=legacy_allowed,
+                dynamic_check=_dyn,
+                target_branch_id=getattr(folder, "branch_id", None),
+            )
+
+        if exc is not None:
+            raise exc
+        return folder
+
+    @classmethod
+    def _eval_writable(cls, ctx: AuthContext, folder: Optional[Folder]) -> Folder:
+        folder = cls._eval_readable(ctx, folder)
         is_enforced = getattr(ctx, "rbac_mode", "legacy") == "enforced"
         if is_enforced:
             if "document.view_company" in ctx.permissions:
@@ -150,7 +182,38 @@ class FolderService:
         )
 
     @classmethod
-    def _assert_target_branch_writable(
+    def _assert_writable(cls, ctx: AuthContext, folder: Optional[Folder]) -> Folder:
+        exc: Optional[HTTPException] = None
+        try:
+            cls._eval_writable(ctx, folder)
+            legacy_allowed = True
+        except HTTPException as e:
+            exc = e
+            legacy_allowed = False
+
+        if getattr(ctx, "rbac_mode", "legacy") == "shadow":
+            def _dyn(s_ctx: AuthContext) -> bool:
+                try:
+                    cls._eval_writable(s_ctx, folder)
+                    return True
+                except HTTPException:
+                    return False
+
+            run_resource_shadow_comparison(
+                ctx,
+                resource_type="folder",
+                permission_code=FOLDER_MANAGE,
+                legacy_allowed=legacy_allowed,
+                dynamic_check=_dyn,
+                target_branch_id=getattr(folder, "branch_id", None),
+            )
+
+        if exc is not None:
+            raise exc
+        return folder
+
+    @classmethod
+    def _eval_target_branch_writable(
         cls,
         db: Session,
         ctx: AuthContext,
@@ -184,6 +247,44 @@ class FolderService:
                 detail=f"Cannot create or move folders in deactivated branch '{branch.name}'.",
             )
         return branch
+
+    @classmethod
+    def _assert_target_branch_writable(
+        cls,
+        db: Session,
+        ctx: AuthContext,
+        branch_id: Optional[int],
+    ) -> Optional[Branch]:
+        exc: Optional[HTTPException] = None
+        result: Optional[Branch] = None
+        try:
+            result = cls._eval_target_branch_writable(db, ctx, branch_id)
+            legacy_allowed = True
+        except HTTPException as e:
+            exc = e
+            legacy_allowed = False
+
+        if getattr(ctx, "rbac_mode", "legacy") == "shadow":
+            def _dyn(s_ctx: AuthContext) -> bool:
+                try:
+                    cls._eval_target_branch_writable(db, s_ctx, branch_id)
+                    return True
+                except HTTPException:
+                    return False
+
+            run_resource_shadow_comparison(
+                ctx,
+                resource_type="branch",
+                permission_code=FOLDER_MANAGE,
+                legacy_allowed=legacy_allowed,
+                dynamic_check=_dyn,
+                target_branch_id=branch_id,
+                db=db,
+            )
+
+        if exc is not None:
+            raise exc
+        return result
 
     @staticmethod
     def _visible_doc_counts_map(

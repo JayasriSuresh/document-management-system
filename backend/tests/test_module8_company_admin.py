@@ -515,3 +515,170 @@ def test_company_document_archive_and_audit_logs(client: TestClient, db: Session
     assert res_audit_b.status_code == 200
     for item in res_audit_b.json()["items"]:
         assert item["company_id"] != comp_a.id
+
+
+def test_custom_dynamic_roles_invite_accept_and_update(client: TestClient, db: Session, test_setup):
+    """Verify custom CompanyRoles work directly in invite, accept, list/filter, and edit user flows."""
+    from unittest.mock import patch
+    from app.services.email_service import email_service
+    from app.services.rbac_service import RbacService
+
+    headers_a = test_setup["headers_a"]
+    comp_a = test_setup["comp_a"]
+    branch_a1 = test_setup["branch_a1"]
+    branch_a2 = test_setup["branch_a2"]
+    staff_a = test_setup["staff_a"]
+    admin_a = test_setup["admin_a"]
+
+    # Ensure policy exists and create two custom roles (company-owned branch-scoped + branch-owned)
+    RbacService.ensure_company_system_roles(db, comp_a.id)
+    db.commit()
+
+    res_role1 = client.post(
+        "/api/company/rbac/roles",
+        headers=headers_a,
+        json={
+            "code": "CUSTOM_AUDITOR",
+            "name": "Custom Auditor",
+            "description": "Branch viewer custom role",
+            "scope_type": "branch",
+            "requires_single_branch": True,
+            "permissions": ["document.view_branch", "audit.view_branch"],
+            "reason": "test custom role creation",
+        },
+    )
+    assert res_role1.status_code == 201, res_role1.text
+    custom_role_id = res_role1.json()["id"]
+
+    res_role2 = client.post(
+        "/api/company/rbac/roles",
+        headers=headers_a,
+        json={
+            "code": "B2_SPECIALIST",
+            "name": "Branch 2 Specialist",
+            "description": "Branch-owned custom role",
+            "scope_type": "branch",
+            "owner_branch_id": branch_a2.id,
+            "requires_single_branch": False,
+            "permissions": ["document.view_branch"],
+            "reason": "test branch-owned custom role",
+        },
+    )
+    assert res_role2.status_code == 201, res_role2.text
+    from app.models import CompanyRole
+    cr2 = db.query(CompanyRole).filter(CompanyRole.id == res_role2.json()["id"]).one()
+    cr2.owner_type = "branch"
+    cr2.owner_branch_id = branch_a2.id
+    db.commit()
+
+    unique_email = f"custom_invitee_{uuid.uuid4().hex[:6]}@alpha.test"
+    captured_tokens = []
+
+    def _capture_email(*, to_email, company_name, branch_name, role, raw_token):
+        captured_tokens.append(raw_token)
+        return True
+
+    # 1. Branch-owned custom role rejects mismatching primary branch
+    res_bad_branch = client.post(
+        "/api/company/users/invite",
+        headers=headers_a,
+        json={
+            "name": "Wrong Branch User",
+            "email": unique_email,
+            "role": "B2_SPECIALIST",
+            "branch_id": branch_a1.id,
+        },
+    )
+    assert res_bad_branch.status_code == 400
+
+    # 2. Invite new user directly with custom role CUSTOM_AUDITOR
+    with patch.object(email_service, "send_invitation_email", side_effect=_capture_email):
+        res_inv = client.post(
+            "/api/company/users/invite",
+            headers=headers_a,
+            json={
+                "name": "Custom Invitee",
+                "email": unique_email,
+                "role": "CUSTOM_AUDITOR",
+                "branch_id": branch_a1.id,
+            },
+        )
+    assert res_inv.status_code == 200, res_inv.text
+    assert len(captured_tokens) == 1
+
+    # 3. Company users listing & ?role= filter and invitations list reflect the custom role
+    res_list = client.get("/api/company/users?role=CUSTOM_AUDITOR", headers=headers_a)
+    assert res_list.status_code == 200, res_list.text
+    items = res_list.json()["items"]
+    assert any(
+        u["email"] == unique_email
+        and u["role_code"] == "CUSTOM_AUDITOR"
+        and u["role_name"] == "Custom Auditor"
+        and u["is_custom_role"] is True
+        for u in items
+    )
+
+    res_invs = client.get("/api/company/invitations", headers=headers_a)
+    assert res_invs.status_code == 200
+    assert any(
+        i["email"] == unique_email
+        and i["role"] == "CUSTOM_AUDITOR"
+        and i["role_name"] == "Custom Auditor"
+        and i["is_custom_role"] is True
+        for i in res_invs.json()
+    )
+
+    # 4. Accepting invitation preserves & activates the custom CompanyRole
+    res_acc = client.post(
+        "/api/auth/invite/accept",
+        json={
+            "token": captured_tokens[0],
+            "name": "Custom Invitee",
+            "password": "StrongPassword@123",
+        },
+    )
+    assert res_acc.status_code == 200, res_acc.text
+
+    db.expire_all()
+    invited_user = db.query(User).filter(User.email == unique_email).one()
+    active_ura = (
+        db.query(UserRoleAssignment)
+        .filter(UserRoleAssignment.user_id == invited_user.id, UserRoleAssignment.status == "active")
+        .one()
+    )
+    assert active_ura.role_id == custom_role_id
+    assert active_ura.role == "CUSTOM_AUDITOR"
+
+    # 5. Existing user can also be updated to a custom role via PUT /api/company/users/{user_id}
+    res_upd = client.put(
+        f"/api/company/users/{staff_a.id}",
+        headers=headers_a,
+        json={
+            "role": "B2_SPECIALIST",
+            "branch_id": branch_a2.id,
+            "primary_branch_id": branch_a2.id,
+        },
+    )
+    assert res_upd.status_code == 200, res_upd.text
+
+    db.expire_all()
+    staff_ura = (
+        db.query(UserRoleAssignment)
+        .filter(UserRoleAssignment.user_id == staff_a.id, UserRoleAssignment.status == "active")
+        .one()
+    )
+    assert staff_ura.role == "B2_SPECIALIST"
+
+    # 6. Cross-company custom role isolation & privilege escalation check
+    res_cross = client.post(
+        "/api/company/users/invite",
+        headers=test_setup["headers_b"],
+        json={
+            "name": "Cross Comp",
+            "email": f"cross_{uuid.uuid4().hex[:6]}@beta.test",
+            "role": "CUSTOM_AUDITOR",
+            "branch_id": test_setup["branch_b1"].id,
+        },
+    )
+    assert res_cross.status_code == 400
+    assert admin_a.id != invited_user.id

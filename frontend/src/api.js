@@ -1177,6 +1177,23 @@ export const api = {
     });
   },
 
+  uploadMyAvatar: async (file) => {
+    const formData = new FormData();
+    formData.append('file', file);
+    return wrappedFetch(`${API_BASE}/api/auth/me/avatar`, {
+      method: 'POST',
+      headers: getHeaders(true),
+      body: formData,
+    });
+  },
+
+  deleteMyAvatar: async () => {
+    return wrappedFetch(`${API_BASE}/api/auth/me/avatar`, {
+      method: 'DELETE',
+      headers: getHeaders(),
+    });
+  },
+
   listCompanyBranches: async () => {
     return wrappedFetch(`${API_BASE}/api/company/branches`, {
       headers: getHeaders(),
@@ -1448,6 +1465,35 @@ export const api = {
     });
   },
 
+  getCompanyRetention: async () => {
+    return wrappedFetch(`${API_BASE}/api/company/retention`, {
+      headers: getHeaders(),
+    });
+  },
+
+  updateCompanyRetention: async (document_retention_days) => {
+    return wrappedFetch(`${API_BASE}/api/company/retention`, {
+      method: 'PUT',
+      headers: getHeaders(),
+      body: JSON.stringify({ document_retention_days }),
+    });
+  },
+
+  triggerRetentionSweep: async (dryRun = true, batchSize = 100, companyId = null) => {
+    const params = new URLSearchParams({ dry_run: String(dryRun), batch_size: String(batchSize) });
+    if (companyId) params.set('company_id', String(companyId));
+    return wrappedFetch(`${API_BASE}/api/admin/retention/sweep?${params.toString()}`, {
+      method: 'POST',
+      headers: getHeaders(),
+    });
+  },
+
+  getRetentionRuns: async (limit = 10) => {
+    return wrappedFetch(`${API_BASE}/api/admin/retention/runs?limit=${limit}`, {
+      headers: getHeaders(),
+    });
+  },
+
   updateCompanyMfaPolicy: async (payloadOrRequired, allowBranchMfaControl) => {
     let body = {};
     if (typeof payloadOrRequired === 'object' && payloadOrRequired !== null) {
@@ -1525,6 +1571,14 @@ export const api = {
       method: 'POST',
       headers: getHeaders(),
       body: JSON.stringify(policyUpdates),
+    });
+  },
+
+  verifySecurityCredentials: async (password, code = null) => {
+    return wrappedFetch(`${API_BASE}/api/mfa/verify-credentials`, {
+      method: 'POST',
+      headers: getHeaders(),
+      body: JSON.stringify({ password, code: code || null }),
     });
   },
 
@@ -1867,6 +1921,7 @@ export const api = {
   getDashboardJobs: async (params = {}) => {
     const q = new URLSearchParams();
     if (params.status) q.append('status', params.status);
+    if (params.scope) q.append('scope', params.scope);
     if (params.branch_id) q.append('branch_id', params.branch_id);
     if (params.page) q.append('page', params.page);
     if (params.page_size) q.append('page_size', params.page_size);
@@ -1886,12 +1941,13 @@ export const api = {
       q.append('folder_id', String(params.folder_id));
     }
     const url = `${API_BASE}/api/dashboard/export/csv?${q.toString()}`;
-    return api.downloadBlobUrl(url, `${exportType}_export.csv`);
+    const extraHeaders = params.totp_code ? { 'X-TOTP-Code': String(params.totp_code).trim() } : {};
+    return api.downloadBlobUrl(url, `${exportType}_export.csv`, extraHeaders);
   },
 
-  downloadBlobUrl: async (url, fallbackFilename = 'download') => {
+  downloadBlobUrl: async (url, fallbackFilename = 'download', extraHeaders = {}) => {
     const token = getAuthToken();
-    const headers = {};
+    const headers = { ...extraHeaders };
     if (token) headers['Authorization'] = `Bearer ${token}`;
     const resp = await wrappedRawFetch(url, { headers });
     const blob = await resp.blob();
@@ -2010,6 +2066,112 @@ export const api = {
     });
   },
 
+  getAdminStorageConfig: async () => {
+    return wrappedFetch(`${API_BASE}/api/admin/storage/config`, {
+      headers: getHeaders(),
+    });
+  },
+
+  updateAdminStorageConfig: async (payload) => {
+    return wrappedFetch(`${API_BASE}/api/admin/storage/config`, {
+      method: 'PUT',
+      headers: getHeaders(),
+      body: JSON.stringify(payload),
+    });
+  },
+
+  testAdminS3Connection: async () => {
+    return wrappedFetch(`${API_BASE}/api/admin/storage/test-connection`, {
+      method: 'POST',
+      headers: getHeaders(),
+    });
+  },
+
+  switchAdminStorageBackend: async (targetBackend, confirmed = true, reason = '', password = '', totpCode = '') => {
+    return wrappedFetch(`${API_BASE}/api/admin/storage/switch-backend`, {
+      method: 'POST',
+      headers: getHeaders(),
+      body: JSON.stringify({
+        target_backend: targetBackend,
+        confirmed,
+        reason,
+        password,
+        totp_code: totpCode || null,
+      }),
+    });
+  },
+
+  removeAdminS3Config: async () => {
+    return wrappedFetch(`${API_BASE}/api/admin/storage/s3-config`, {
+      method: 'DELETE',
+      headers: getHeaders(),
+    });
+  },
+
+  // ── Pending Upload Submissions (UPLOADER -> Branch Admin Approval) ───────
+  getUploadSubmissionDocumentTypes: async () => {
+    return wrappedFetch(`${API_BASE}/api/upload-submissions/document-types`, {
+      headers: getHeaders(),
+    });
+  },
+
+  submitUploadForApproval: async (file, notes = '', documentTypeId = null, invoiceType = '') => {
+    const formData = new FormData();
+    formData.append('file', file);
+    if (notes && notes.trim()) {
+      formData.append('notes', notes.trim());
+    }
+    if (documentTypeId) {
+      formData.append('document_type_id', String(documentTypeId));
+    }
+    if (invoiceType && invoiceType.trim()) {
+      formData.append('invoice_type', invoiceType.trim());
+    }
+    return wrappedFetch(`${API_BASE}/api/upload-submissions`, {
+      method: 'POST',
+      headers: getHeaders(true),
+      body: formData,
+    });
+  },
+
+  listPendingUploadSubmissions: async (statusFilter = 'PENDING_APPROVAL') => {
+    const qs = statusFilter ? `?status=${encodeURIComponent(statusFilter)}` : '';
+    return wrappedFetch(`${API_BASE}/api/upload-submissions${qs}`, {
+      headers: getHeaders(),
+    });
+  },
+
+  previewUploadSubmissionBlob: async (submissionId) => {
+    const res = await fetch(`${API_BASE}/api/upload-submissions/${submissionId}/preview`, {
+      headers: getHeaders(true),
+      credentials: 'include',
+    });
+    if (!res.ok) {
+      let msg = `Failed to load preview (${res.status})`;
+      try {
+        const err = await res.json();
+        if (err?.detail) msg = err.detail;
+      } catch {}
+      throw new Error(msg);
+    }
+    return res.blob();
+  },
+
+  approveUploadSubmission: async (submissionId) => {
+    return wrappedFetch(`${API_BASE}/api/upload-submissions/${submissionId}/approve`, {
+      method: 'POST',
+      headers: getHeaders(),
+    });
+  },
+
+  rejectUploadSubmission: async (submissionId, reason) => {
+    return wrappedFetch(`${API_BASE}/api/upload-submissions/${submissionId}/reject`, {
+      method: 'POST',
+      headers: getHeaders(),
+      body: JSON.stringify({ reason }),
+    });
+  },
+
   getAdminCompanyStorage: async (companyId) => {
     return wrappedFetch(`${API_BASE}/api/admin/companies/${companyId}/storage`, {
       headers: getHeaders(),
@@ -2077,6 +2239,20 @@ export const api = {
   getAdminRbacPermissions: async () => {
     return wrappedFetch(`${API_BASE}/api/admin/rbac/permissions`, {
       headers: getHeaders(),
+    });
+  },
+
+  getAdminCompanyRoles: async (companyId) => {
+    return wrappedFetch(`${API_BASE}/api/admin/rbac/companies/${companyId}/roles`, {
+      headers: getHeaders(),
+    });
+  },
+
+  createAdminRbacRole: async (payload) => {
+    return wrappedFetch(`${API_BASE}/api/admin/rbac/roles`, {
+      method: 'POST',
+      headers: getHeaders(),
+      body: JSON.stringify(payload),
     });
   },
 
@@ -2260,6 +2436,14 @@ export const api = {
 
   assignBranchUploader: async (userId, payload) => {
     return wrappedFetch(`${API_BASE}/api/branch/rbac/users/${userId}/uploader`, {
+      method: 'PUT',
+      headers: getHeaders(),
+      body: JSON.stringify(payload),
+    });
+  },
+
+  assignBranchStandardRole: async (userId, payload) => {
+    return wrappedFetch(`${API_BASE}/api/branch/rbac/users/${userId}/standard-role`, {
       method: 'PUT',
       headers: getHeaders(),
       body: JSON.stringify(payload),

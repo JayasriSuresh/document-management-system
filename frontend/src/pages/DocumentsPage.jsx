@@ -34,6 +34,7 @@ import {
   isBranchAdmin,
   isMasterAdmin,
 } from '../utils/folderPermissions';
+import { getRetentionWarning } from '../utils/retentionWarning';
 
 export { INVOICE_TYPES };
 
@@ -278,7 +279,7 @@ const IconArrowUp = () => (
 );
 const IconThisPC = () => (
   <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="#0284c7" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" style={{ flexShrink: 0 }}>
-    <rect x="2" y="3" width="20" height="14" rx="2"/><line x1="8" y1="21" x2="16" y2="21"/><line x1="12" y1="17" x2="12" y2="21"/>
+    <path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z" />
   </svg>
 );
 const IconDrive = ({ color = '#0284c7' }) => (
@@ -1027,7 +1028,7 @@ export default function DocumentsPage({ isArchiveView = false }) {
               ? 'Branch Operational Dashboard'
               : (isArchiveView || location.pathname.startsWith('/company/documents'))
               ? 'Company Document Archive'
-              : (user?.role === 'GLOBAL_ADMIN' ? 'This PC — Documents' : user?.role === 'ADMIN' ? `This PC — ${user?.tenant_name}` : 'My Documents')}
+              : (user?.role === 'GLOBAL_ADMIN' ? 'Documents' : user?.role === 'ADMIN' ? `${user?.tenant_name} — Documents` : 'My Documents')}
           </h2>
 
           <div style={{ display: 'flex', gap: 2, backgroundColor: '#f1f5f9', padding: 3, borderRadius: 7, border: '1px solid #e2e8f0' }}>
@@ -2245,18 +2246,29 @@ export default function DocumentsPage({ isArchiveView = false }) {
                               style={{ padding: 0, overflow: 'hidden', cursor: viewTab === 'active' ? 'pointer' : 'default' }}
                             >
                               <div style={{ position: 'relative', height: 96, backgroundColor: '#f8fafc', borderBottom: '1px solid #e2e8f0', display: 'flex', alignItems: 'center', justifyContent: 'center', overflow: 'hidden' }}>
-                                <img
-                                  src={api.getThumbnailUrl(doc.id)}
-                                  alt={doc.original_filename}
-                                  style={{ width: '100%', height: '100%', objectFit: 'cover' }}
-                                  onError={(e) => {
-                                    e.target.style.display = 'none';
-                                    if (e.target.nextSibling) e.target.nextSibling.style.display = 'flex';
-                                  }}
-                                />
-                                <div style={{ display: 'none', width: 38, height: 38, alignItems: 'center', justifyContent: 'center', color: isPdf ? '#dc2626' : '#2563eb' }}>
-                                  {isPdf ? <IconFilePdf /> : <IconFileImg />}
-                                </div>
+                                {doc.storage_status === 'automatically_deleted' ? (
+                                  <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 4, color: '#991b1b', padding: '0 8px', textAlign: 'center' }} title={doc.storage_deletion_reason || 'Automatically deleted'}>
+                                    <div style={{ width: 28, height: 28, display: 'flex', alignItems: 'center', justifyContent: 'center', opacity: 0.75 }}>
+                                      {isPdf ? <IconFilePdf /> : <IconFileImg />}
+                                    </div>
+                                    <span style={{ fontSize: '10px', fontWeight: 600 }}>File Removed</span>
+                                  </div>
+                                ) : (
+                                  <>
+                                    <img
+                                      src={api.getThumbnailUrl(doc.id)}
+                                      alt={doc.original_filename}
+                                      style={{ width: '100%', height: '100%', objectFit: 'cover' }}
+                                      onError={(e) => {
+                                        e.target.style.display = 'none';
+                                        if (e.target.nextSibling) e.target.nextSibling.style.display = 'flex';
+                                      }}
+                                    />
+                                    <div style={{ display: 'none', width: 38, height: 38, alignItems: 'center', justifyContent: 'center', color: isPdf ? '#dc2626' : '#2563eb' }}>
+                                      {isPdf ? <IconFilePdf /> : <IconFileImg />}
+                                    </div>
+                                  </>
+                                )}
                                 {allowMoveDocs && (
                                   <div style={{ position: 'absolute', top: 6, left: 6 }} onClick={(e) => e.stopPropagation()}>
                                     <input
@@ -2276,12 +2288,22 @@ export default function DocumentsPage({ isArchiveView = false }) {
                                     />
                                   </div>
                                 )}
-                                <span
-                                  className={`status-badge ${STATUS_COLORS[doc.ocr_status] || ''}`}
-                                  style={{ position: 'absolute', top: 6, right: 6, fontSize: '9.5px', padding: '1px 6px' }}
-                                >
-                                  {STATUS_LABELS[doc.ocr_status] || doc.ocr_status}
-                                </span>
+                                {doc.storage_status === 'automatically_deleted' ? (
+                                  <span
+                                    className="status-badge"
+                                    title={doc.storage_deletion_reason || 'Automatically deleted'}
+                                    style={{ position: 'absolute', top: 6, right: 6, fontSize: '9.5px', padding: '1px 6px', backgroundColor: '#fef2f2', color: '#991b1b', border: '1px solid #fecaca' }}
+                                  >
+                                    Automatically Deleted
+                                  </span>
+                                ) : (
+                                  <span
+                                    className={`status-badge ${STATUS_COLORS[doc.ocr_status] || ''}`}
+                                    style={{ position: 'absolute', top: 6, right: 6, fontSize: '9.5px', padding: '1px 6px' }}
+                                  >
+                                    {STATUS_LABELS[doc.ocr_status] || doc.ocr_status}
+                                  </span>
+                                )}
                               </div>
                               <div style={{ padding: '8px 10px', display: 'flex', flexDirection: 'column', gap: 4, flex: 1 }}>
                                 <div style={{ fontSize: 12.5, fontWeight: 600, color: '#0f172a', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }} title={doc.original_filename}>
@@ -2291,6 +2313,23 @@ export default function DocumentsPage({ isArchiveView = false }) {
                                   <span>{doc.folder_name || 'Unfiled'}</span>
                                   <span>{formatBytes(doc.file_size)}</span>
                                 </div>
+                                {(() => {
+                                  const rw = getRetentionWarning(doc);
+                                  if (!rw) return null;
+                                  return (
+                                    <div
+                                      style={{
+                                        fontSize: 10.5,
+                                        fontWeight: 600,
+                                        color: rw.urgent ? '#b91c1c' : '#b45309',
+                                        lineHeight: 1.3,
+                                      }}
+                                      title={doc.retention_expires_at ? `Retention expires ${formatDate(doc.retention_expires_at)}` : undefined}
+                                    >
+                                      {rw.text}
+                                    </div>
+                                  );
+                                })()}
                                 {viewTab === 'trash' && (
                                   <div style={{ fontSize: 10, color: '#94a3b8', display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 4 }}>
                                     <span>
@@ -2602,6 +2641,23 @@ export default function DocumentsPage({ isArchiveView = false }) {
                                     )}
                                   </div>
                                   <SearchSnippet snippet={doc.snippet} />
+                                  {(() => {
+                                    const rw = getRetentionWarning(doc);
+                                    if (!rw) return null;
+                                    return (
+                                      <div
+                                        style={{
+                                          fontSize: '10.5px',
+                                          fontWeight: 600,
+                                          color: rw.urgent ? '#b91c1c' : '#b45309',
+                                          marginTop: 2,
+                                        }}
+                                        title={doc.retention_expires_at ? `Retention expires ${formatDate(doc.retention_expires_at)}` : undefined}
+                                      >
+                                        {rw.text}
+                                      </div>
+                                    );
+                                  })()}
                                 </div>
                               </div>
                             </td>
@@ -2613,9 +2669,26 @@ export default function DocumentsPage({ isArchiveView = false }) {
                               {formatBytes(doc.file_size)}
                             </td>
                             <td style={{ verticalAlign: 'middle', padding: '7px 8px', whiteSpace: 'nowrap' }}>
-                              <span className={`status-badge ${STATUS_COLORS[doc.ocr_status] || ''}`} style={{ fontSize: '10px', padding: '2px 6px' }}>
-                                {STATUS_LABELS[doc.ocr_status] || doc.ocr_status}
-                              </span>
+                              {doc.storage_status === 'automatically_deleted' ? (
+                                <div>
+                                  <span
+                                    className="status-badge"
+                                    title={doc.storage_deletion_reason || 'Automatically deleted'}
+                                    style={{ fontSize: '10px', padding: '2px 6px', backgroundColor: '#fef2f2', color: '#991b1b', border: '1px solid #fecaca' }}
+                                  >
+                                    Automatically Deleted
+                                  </span>
+                                  {doc.storage_deleted_at && (
+                                    <div style={{ fontSize: '10px', color: '#991b1b', marginTop: 2 }}>
+                                      {formatDate(doc.storage_deleted_at)}
+                                    </div>
+                                  )}
+                                </div>
+                              ) : (
+                                <span className={`status-badge ${STATUS_COLORS[doc.ocr_status] || ''}`} style={{ fontSize: '10px', padding: '2px 6px' }}>
+                                  {STATUS_LABELS[doc.ocr_status] || doc.ocr_status}
+                                </span>
+                              )}
                             </td>
                             <td style={{ verticalAlign: 'middle', padding: '7px 8px', fontSize: '11.5px', color: '#475569', whiteSpace: 'nowrap' }}>
                               <div>{formatDate(viewTab === 'trash' ? doc.deleted_at : (doc.invoice_date || doc.created_at))}</div>
@@ -2775,25 +2848,6 @@ export default function DocumentsPage({ isArchiveView = false }) {
                       </button>
                     </div>
                   )}
-
-                  <div className="win-view-switch" role="group" aria-label="Status bar layout switcher">
-                    <button
-                      type="button"
-                      className={explorerViewMode === 'list' ? 'active' : ''}
-                      onClick={() => handleViewModeChange('list')}
-                      title="Details"
-                    >
-                      <IconListView />
-                    </button>
-                    <button
-                      type="button"
-                      className={explorerViewMode === 'grid' ? 'active' : ''}
-                      onClick={() => handleViewModeChange('grid')}
-                      title="Large icons"
-                    >
-                      <IconGridView />
-                    </button>
-                  </div>
                 </div>
               </div>
             </div>

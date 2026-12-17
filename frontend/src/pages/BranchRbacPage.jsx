@@ -7,14 +7,39 @@ import {
   ASSIGNMENT_STATUS_BADGE,
   REQUEST_STATUS_BADGE,
   formatRbacError,
+  formatRequestStatus,
+  formatRequestType,
+  getReadablePermission,
   groupPermissionsByCategory,
 } from '../utils/rbacHelpers';
 
-export default function BranchRbacPage({ defaultTab = 'uploaders' }) {
+export default function BranchRbacPage({ defaultTab = 'requests' }) {
   const { user } = useAuth();
   const navigate = useNavigate();
   const [activeTab, setActiveTab] = useState(defaultTab);
   const [feedback, setFeedback] = useState(null);
+  const [branchesList, setBranchesList] = useState([]);
+
+  useEffect(() => {
+    let cancelled = false;
+    api.listCompanyBranches()
+      .then((res) => {
+        if (!cancelled && Array.isArray(res)) setBranchesList(res);
+      })
+      .catch(() => {});
+    return () => { cancelled = true; };
+  }, []);
+
+  const branchNameById = useMemo(() => {
+    const map = {};
+    if (user?.branch_id && user?.branch_name) {
+      map[user.branch_id] = user.branch_name;
+    }
+    for (const b of branchesList || []) {
+      if (b?.id) map[b.id] = b.name || b.code || `Branch #${b.id}`;
+    }
+    return map;
+  }, [branchesList, user]);
 
   useEffect(() => {
     if (defaultTab && defaultTab !== activeTab) {
@@ -180,7 +205,7 @@ export default function BranchRbacPage({ defaultTab = 'uploaders' }) {
   }, [visibleBranchOptions, reqForm.branch_id]);
 
   const groupedBranchPerms = useMemo(
-    () => groupPermissionsByCategory(branchPerms, branchPermSearch),
+    () => groupPermissionsByCategory((branchPerms || []).filter((item) => !item.platform_prohibited), branchPermSearch),
     [branchPerms, branchPermSearch]
   );
 
@@ -215,7 +240,7 @@ export default function BranchRbacPage({ defaultTab = 'uploaders' }) {
       };
       const created = await api.submitBranchRoleRequest(payload);
       setFeedback({
-        msg: `Role request #${created.id} submitted (${created.status}). Pending requests do not grant permissions until approved.`,
+        msg: `Role request #${created.id} submitted (${formatRequestStatus(created.status)}). Pending requests do not grant permissions until approved.`,
         type: 'success',
       });
       setReqForm((f) => ({
@@ -253,54 +278,15 @@ export default function BranchRbacPage({ defaultTab = 'uploaders' }) {
   };
 
   return (
-    <div style={{ padding: '1.5rem', maxWidth: '1200px', margin: '0 auto', display: 'flex', flexDirection: 'column', gap: '1.25rem' }}>
-      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', flexWrap: 'wrap', gap: '1rem' }}>
+    <div style={{ padding: '1.5rem 2rem', maxWidth: '1320px', margin: '0 auto', display: 'flex', flexDirection: 'column', gap: '1.25rem' }}>
+      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', flexWrap: 'wrap', gap: '1rem', borderBottom: '1px solid #e2e8f0', paddingBottom: '14px' }}>
         <div>
-          <h1 style={{ margin: 0, fontSize: '1.35rem', fontWeight: 700, color: '#0f172a' }}>
-            Branch Access Control
-          </h1>
-          <p style={{ margin: '0.25rem 0 0', fontSize: '0.875rem', color: '#64748b' }}>
-            Manage UPLOADER assignments within your authorized branches or submit role-change requests for Company Admin approval.
-          </p>
-        </div>
-
-        <div style={{ display: 'flex', gap: '0.5rem' }} role="tablist" aria-label="Branch access control tabs">
-          <button
-            type="button"
-            role="tab"
-            aria-selected={activeTab === 'uploaders'}
-            onClick={() => switchTab('uploaders')}
-            style={{
-              padding: '0.5rem 1rem',
-              borderRadius: '8px',
-              border: activeTab === 'uploaders' ? '1px solid #dc2626' : '1px solid #cbd5e1',
-              backgroundColor: activeTab === 'uploaders' ? '#fef2f2' : '#ffffff',
-              color: activeTab === 'uploaders' ? '#b91c1c' : '#334155',
-              fontWeight: 600,
-              fontSize: '0.85rem',
-              cursor: 'pointer',
-            }}
-          >
-            UPLOADER Management
-          </button>
-          <button
-            type="button"
-            role="tab"
-            aria-selected={activeTab === 'requests'}
-            onClick={() => switchTab('requests')}
-            style={{
-              padding: '0.5rem 1rem',
-              borderRadius: '8px',
-              border: activeTab === 'requests' ? '1px solid #dc2626' : '1px solid #cbd5e1',
-              backgroundColor: activeTab === 'requests' ? '#fef2f2' : '#ffffff',
-              color: activeTab === 'requests' ? '#b91c1c' : '#334155',
-              fontWeight: 600,
-              fontSize: '0.85rem',
-              cursor: 'pointer',
-            }}
-          >
+          <h1 style={{ margin: 0, fontSize: '20px', fontWeight: 700, color: '#0f172a', letterSpacing: '-0.01em' }}>
             Role Requests
-          </button>
+          </h1>
+          <p style={{ margin: '4px 0 0', fontSize: '13px', color: '#64748b' }}>
+            Submit role creation or role-change requests within your authorized branches for Company Admin approval.
+          </p>
         </div>
       </div>
 
@@ -338,7 +324,7 @@ export default function BranchRbacPage({ defaultTab = 'uploaders' }) {
             <select value={branchFilter} onChange={(e) => { setBranchFilter(e.target.value); setUsersPage(1); }} aria-label="Filter by authorized branch" style={{ padding: '0.45rem 0.6rem', border: '1px solid #cbd5e1', borderRadius: '6px' }}>
               <option value="">All Authorized Branches</option>
               {visibleBranchOptions.map((bid) => (
-                <option key={bid} value={bid}>Branch #{bid}</option>
+                <option key={bid} value={bid}>{branchNameById[bid] || `Branch #${bid}`}</option>
               ))}
             </select>
             <select value={statusFilter} onChange={(e) => { setStatusFilter(e.target.value); setUsersPage(1); }} aria-label="Filter by user status" style={{ padding: '0.45rem 0.6rem', border: '1px solid #cbd5e1', borderRadius: '6px' }}>
@@ -406,7 +392,7 @@ export default function BranchRbacPage({ defaultTab = 'uploaders' }) {
                           </span>
                         </td>
                         <td style={{ padding: '0.6rem 0.75rem', fontSize: '0.75rem' }}>
-                          {(u.branch_ids || []).map((bid) => `Branch #${bid}`).join(', ') || '—'}
+                          {(u.branch_ids || []).map((bid) => branchNameById[bid] || `Branch #${bid}`).join(', ') || '—'}
                           {u.has_other_branch_memberships && (
                             <div style={{ color: '#b45309', fontSize: '0.72rem' }}>Has additional branch membership</div>
                           )}
@@ -464,46 +450,50 @@ export default function BranchRbacPage({ defaultTab = 'uploaders' }) {
           )}
         </div>
       ) : (
-        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(340px, 1fr))', gap: '1.25rem', alignItems: 'start' }}>
+        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(380px, 1fr))', gap: '1.5rem', alignItems: 'start' }}>
           {/* Submit Role Change Request */}
-          <div className="card" style={{ padding: '1.25rem' }}>
-            <h2 style={{ margin: 0, fontSize: '1.05rem', fontWeight: 700 }}>Submit Role Change Request</h2>
-            <p style={{ margin: '0.25rem 0 1rem', fontSize: '0.8rem', color: '#64748b' }}>
-              Requests require Company Admin approval. A pending request does not grant any permissions.
-            </p>
-            <form onSubmit={handleSubmitRequest} style={{ display: 'flex', flexDirection: 'column', gap: '0.75rem' }}>
-              <label style={{ display: 'flex', flexDirection: 'column', gap: '0.25rem', fontSize: '0.8rem', fontWeight: 600 }}>
-                Request Type *
-                <select
-                  value={reqForm.request_type}
-                  onChange={(e) => setReqForm((f) => ({ ...f, request_type: e.target.value }))}
-                  style={{ padding: '0.45rem 0.6rem', border: '1px solid #cbd5e1', borderRadius: '6px' }}
-                >
-                  <option value="create_branch_role">Create Branch Role</option>
-                  <option value="update_branch_role">Update Branch Role</option>
-                  <option value="assign_user_role">Assign User Role</option>
-                  <option value="grant_global_admin">Grant Company Admin (GLOBAL_ADMIN)</option>
-                </select>
-              </label>
-
-              {reqForm.request_type !== 'grant_global_admin' && (
-                <label style={{ display: 'flex', flexDirection: 'column', gap: '0.25rem', fontSize: '0.8rem', fontWeight: 600 }}>
-                  Authorized Branch *
+          <div style={{ backgroundColor: '#ffffff', border: '1px solid #e2e8f0', borderRadius: '12px', padding: '1.5rem', boxShadow: '0 1px 3px rgba(15, 23, 42, 0.05)' }}>
+            <div style={{ marginBottom: '1.1rem', paddingBottom: '0.85rem', borderBottom: '1px solid #f1f5f9' }}>
+              <h2 style={{ margin: 0, fontSize: '16px', fontWeight: 700, color: '#0f172a' }}>Submit Role Change Request</h2>
+              <p style={{ margin: '4px 0 0', fontSize: '12.5px', color: '#64748b' }}>
+                Requests require Company Admin approval. Pending requests do not grant permissions until approved.
+              </p>
+            </div>
+            <form onSubmit={handleSubmitRequest} style={{ display: 'flex', flexDirection: 'column', gap: '0.95rem' }}>
+              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(180px, 1fr))', gap: '0.85rem' }}>
+                <label style={{ display: 'flex', flexDirection: 'column', gap: '0.35rem', fontSize: '12.5px', fontWeight: 600, color: '#334155' }}>
+                  Request Type *
                   <select
-                    value={reqForm.branch_id}
-                    onChange={(e) => setReqForm((f) => ({ ...f, branch_id: e.target.value }))}
-                    style={{ padding: '0.45rem 0.6rem', border: '1px solid #cbd5e1', borderRadius: '6px' }}
+                    value={reqForm.request_type}
+                    onChange={(e) => setReqForm((f) => ({ ...f, request_type: e.target.value }))}
+                    style={{ padding: '0.55rem 0.75rem', border: '1px solid #cbd5e1', borderRadius: '8px', backgroundColor: '#ffffff', fontSize: '13px', color: '#0f172a' }}
                   >
-                    <option value="">-- Select branch --</option>
-                    {visibleBranchOptions.map((bid) => (
-                      <option key={bid} value={bid}>Branch #{bid}</option>
-                    ))}
+                    <option value="create_branch_role">Create Branch Role</option>
+                    <option value="update_branch_role">Update Branch Role</option>
+                    <option value="assign_user_role">Assign User Role</option>
+                    <option value="grant_global_admin">Grant Company Admin (GLOBAL_ADMIN)</option>
                   </select>
                 </label>
-              )}
+
+                {reqForm.request_type !== 'grant_global_admin' && (
+                  <label style={{ display: 'flex', flexDirection: 'column', gap: '0.35rem', fontSize: '12.5px', fontWeight: 600, color: '#334155' }}>
+                    Authorized Branch *
+                    <select
+                      value={reqForm.branch_id}
+                      onChange={(e) => setReqForm((f) => ({ ...f, branch_id: e.target.value }))}
+                      style={{ padding: '0.55rem 0.75rem', border: '1px solid #cbd5e1', borderRadius: '8px', backgroundColor: '#ffffff', fontSize: '13px', color: '#0f172a' }}
+                    >
+                      <option value="">-- Select branch --</option>
+                      {visibleBranchOptions.map((bid) => (
+                        <option key={bid} value={bid}>{branchNameById[bid] || `Branch #${bid}`}</option>
+                      ))}
+                    </select>
+                  </label>
+                )}
+              </div>
 
               {(reqForm.request_type === 'update_branch_role' || reqForm.request_type === 'assign_user_role') && (
-                <label style={{ display: 'flex', flexDirection: 'column', gap: '0.25rem', fontSize: '0.8rem', fontWeight: 600 }}>
+                <label style={{ display: 'flex', flexDirection: 'column', gap: '0.35rem', fontSize: '12.5px', fontWeight: 600, color: '#334155' }}>
                   Target Role *
                   <select
                     value={reqForm.target_role_id}
@@ -516,7 +506,7 @@ export default function BranchRbacPage({ defaultTab = 'uploaders' }) {
                         expected_role_version: found ? String(found.version) : '',
                       }));
                     }}
-                    style={{ padding: '0.45rem 0.6rem', border: '1px solid #cbd5e1', borderRadius: '6px' }}
+                    style={{ padding: '0.55rem 0.75rem', border: '1px solid #cbd5e1', borderRadius: '8px', backgroundColor: '#ffffff', fontSize: '13px', color: '#0f172a' }}
                   >
                     <option value="">-- Select role --</option>
                     {roles.map((r) => (
@@ -527,12 +517,12 @@ export default function BranchRbacPage({ defaultTab = 'uploaders' }) {
               )}
 
               {(reqForm.request_type === 'assign_user_role' || reqForm.request_type === 'grant_global_admin') && (
-                <label style={{ display: 'flex', flexDirection: 'column', gap: '0.25rem', fontSize: '0.8rem', fontWeight: 600 }}>
+                <label style={{ display: 'flex', flexDirection: 'column', gap: '0.35rem', fontSize: '12.5px', fontWeight: 600, color: '#334155' }}>
                   Target User *
                   <select
                     value={reqForm.target_user_id}
                     onChange={(e) => setReqForm((f) => ({ ...f, target_user_id: e.target.value }))}
-                    style={{ padding: '0.45rem 0.6rem', border: '1px solid #cbd5e1', borderRadius: '6px' }}
+                    style={{ padding: '0.55rem 0.75rem', border: '1px solid #cbd5e1', borderRadius: '8px', backgroundColor: '#ffffff', fontSize: '13px', color: '#0f172a' }}
                   >
                     <option value="">-- Select user --</option>
                     {users.map((u) => (
@@ -544,78 +534,99 @@ export default function BranchRbacPage({ defaultTab = 'uploaders' }) {
 
               {(reqForm.request_type === 'create_branch_role' || reqForm.request_type === 'update_branch_role') && (
                 <>
-                  <label style={{ display: 'flex', flexDirection: 'column', gap: '0.25rem', fontSize: '0.8rem', fontWeight: 600 }}>
-                    Proposed Role Name {reqForm.request_type === 'create_branch_role' ? '*' : '(optional)'}
-                    <input
-                      type="text"
-                      maxLength={120}
-                      required={reqForm.request_type === 'create_branch_role'}
-                      value={reqForm.proposed_name}
-                      onChange={(e) => setReqForm((f) => ({ ...f, proposed_name: e.target.value }))}
-                      style={{ padding: '0.45rem 0.6rem', border: '1px solid #cbd5e1', borderRadius: '6px' }}
-                    />
-                  </label>
-                  <label style={{ display: 'flex', flexDirection: 'column', gap: '0.25rem', fontSize: '0.8rem', fontWeight: 600 }}>
-                    Proposed Description
-                    <input
-                      type="text"
-                      maxLength={500}
-                      value={reqForm.proposed_description}
-                      onChange={(e) => setReqForm((f) => ({ ...f, proposed_description: e.target.value }))}
-                      style={{ padding: '0.45rem 0.6rem', border: '1px solid #cbd5e1', borderRadius: '6px' }}
-                    />
-                  </label>
-                  <div>
-                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '0.35rem', gap: '0.5rem', flexWrap: 'wrap' }}>
-                      <span style={{ fontSize: '0.8rem', fontWeight: 600 }}>
-                        Requested Branch Permissions ({reqForm.requested_permissions.length} selected)
-                      </span>
+                  <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(180px, 1fr))', gap: '0.85rem' }}>
+                    <label style={{ display: 'flex', flexDirection: 'column', gap: '0.35rem', fontSize: '12.5px', fontWeight: 600, color: '#334155' }}>
+                      Proposed Role Name {reqForm.request_type === 'create_branch_role' ? '*' : '(optional)'}
+                      <input
+                        type="text"
+                        maxLength={120}
+                        placeholder="e.g., Branch Reviewer"
+                        required={reqForm.request_type === 'create_branch_role'}
+                        value={reqForm.proposed_name}
+                        onChange={(e) => setReqForm((f) => ({ ...f, proposed_name: e.target.value }))}
+                        style={{ padding: '0.55rem 0.75rem', border: '1px solid #cbd5e1', borderRadius: '8px', backgroundColor: '#ffffff', fontSize: '13px', color: '#0f172a' }}
+                      />
+                    </label>
+                    <label style={{ display: 'flex', flexDirection: 'column', gap: '0.35rem', fontSize: '12.5px', fontWeight: 600, color: '#334155' }}>
+                      Proposed Description
+                      <input
+                        type="text"
+                        maxLength={500}
+                        placeholder="Short summary of role purpose"
+                        value={reqForm.proposed_description}
+                        onChange={(e) => setReqForm((f) => ({ ...f, proposed_description: e.target.value }))}
+                        style={{ padding: '0.55rem 0.75rem', border: '1px solid #cbd5e1', borderRadius: '8px', backgroundColor: '#ffffff', fontSize: '13px', color: '#0f172a' }}
+                      />
+                    </label>
+                  </div>
+
+                  <div style={{ border: '1px solid #e2e8f0', borderRadius: '10px', overflow: 'hidden', backgroundColor: '#ffffff' }}>
+                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', padding: '0.65rem 0.85rem', backgroundColor: '#f8fafc', borderBottom: '1px solid #e2e8f0', gap: '0.5rem', flexWrap: 'wrap' }}>
+                      <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
+                        <span style={{ fontSize: '12.5px', fontWeight: 600, color: '#334155' }}>
+                          Requested Branch Permissions
+                        </span>
+                        <span style={{
+                          padding: '2px 8px',
+                          borderRadius: '999px',
+                          fontSize: '11px',
+                          fontWeight: 700,
+                          backgroundColor: reqForm.requested_permissions.length >= 3 ? '#dcfce7' : '#fef3c7',
+                          color: reqForm.requested_permissions.length >= 3 ? '#166534' : '#92400e',
+                        }}>
+                          {reqForm.requested_permissions.length} selected
+                        </span>
+                      </div>
                       <input
                         type="search"
                         value={branchPermSearch}
                         onChange={(e) => setBranchPermSearch(e.target.value)}
                         placeholder="Search permissions..."
                         aria-label="Search branch permission catalogue"
-                        style={{ padding: '0.3rem 0.55rem', border: '1px solid #cbd5e1', borderRadius: '6px', fontSize: '0.78rem' }}
+                        style={{ padding: '0.35rem 0.65rem', border: '1px solid #cbd5e1', borderRadius: '6px', fontSize: '12px', backgroundColor: '#ffffff', minWidth: '180px' }}
                       />
                     </div>
                     {branchPermsLoading ? (
-                      <div style={{ padding: '0.75rem', color: '#64748b', fontSize: '0.8rem' }}>Loading permission catalogue...</div>
+                      <div style={{ padding: '1rem', color: '#64748b', fontSize: '13px', textAlign: 'center' }}>Loading permission catalogue...</div>
                     ) : (
-                      <div style={{ maxHeight: '220px', overflowY: 'auto', padding: '0.45rem', border: '1px solid #e2e8f0', borderRadius: '6px' }}>
+                      <div style={{ maxHeight: '240px', overflowY: 'auto', padding: '0.65rem 0.85rem' }}>
                         {groupedBranchPerms.map(({ category, perms }) => (
-                          <div key={category} style={{ marginBottom: '0.5rem' }}>
-                            <div style={{ fontWeight: 700, fontSize: '0.74rem', color: '#475569', marginBottom: '0.2rem' }}>{category}</div>
-                            {perms.map((item) => {
-                              const checked = reqForm.requested_permissions.includes(item.code);
-                              const allowed = Boolean(item.delegatable_for_branch_role);
-                              return (
-                                <label
-                                  key={item.code}
-                                  style={{
-                                    display: 'flex',
-                                    alignItems: 'flex-start',
-                                    gap: '0.4rem',
-                                    padding: '0.2rem 0.3rem',
-                                    fontSize: '0.76rem',
-                                    opacity: allowed ? 1 : 0.55,
-                                    cursor: allowed ? 'pointer' : 'not-allowed',
-                                  }}
-                                >
-                                  <input
-                                    type="checkbox"
-                                    checked={checked}
-                                    disabled={!allowed}
-                                    onChange={() => toggleRequestedPermission(item.code, allowed)}
-                                  />
-                                  <div>
-                                    <span style={{ fontFamily: 'monospace', fontWeight: 600 }}>{item.code}</span>
-                                    <span style={{ color: '#64748b' }}> — {item.description}</span>
-                                    {!allowed && <div style={{ fontSize: '0.7rem', color: '#b91c1c' }}>Not delegatable for branch roles</div>}
-                                  </div>
-                                </label>
-                              );
-                            })}
+                          <div key={category} style={{ marginBottom: '0.75rem' }}>
+                            <div style={{ fontWeight: 700, fontSize: '11px', textTransform: 'uppercase', letterSpacing: '0.4px', color: '#64748b', marginBottom: '0.3rem' }}>{category}</div>
+                            <div style={{ display: 'flex', flexDirection: 'column', gap: '0.2rem' }}>
+                              {perms.map((item) => {
+                                const checked = reqForm.requested_permissions.includes(item.code);
+                                const allowed = Boolean(item.delegatable_for_branch_role);
+                                return (
+                                  <label
+                                    key={item.code}
+                                    style={{
+                                      display: 'flex',
+                                      alignItems: 'flex-start',
+                                      gap: '0.5rem',
+                                      padding: '0.35rem 0.5rem',
+                                      borderRadius: '6px',
+                                      backgroundColor: checked ? '#eff6ff' : 'transparent',
+                                      fontSize: '12.5px',
+                                      opacity: allowed ? 1 : 0.55,
+                                      cursor: allowed ? 'pointer' : 'not-allowed',
+                                    }}
+                                  >
+                                    <input
+                                      type="checkbox"
+                                      checked={checked}
+                                      disabled={!allowed}
+                                      onChange={() => toggleRequestedPermission(item.code, allowed)}
+                                      style={{ marginTop: '2px' }}
+                                    />
+                                    <div>
+                                      <span style={{ fontWeight: 500, color: '#0f172a' }}>{item.description || getReadablePermission(item.code).label}</span>
+                                      {!allowed && <div style={{ fontSize: '11px', color: '#b91c1c' }}>Not delegatable for branch roles</div>}
+                                    </div>
+                                  </label>
+                                );
+                              })}
+                            </div>
                           </div>
                         ))}
                       </div>
@@ -624,62 +635,89 @@ export default function BranchRbacPage({ defaultTab = 'uploaders' }) {
                 </>
               )}
 
-              <label style={{ display: 'flex', flexDirection: 'column', gap: '0.25rem', fontSize: '0.8rem', fontWeight: 600 }}>
+              <label style={{ display: 'flex', flexDirection: 'column', gap: '0.35rem', fontSize: '12.5px', fontWeight: 600, color: '#334155' }}>
                 Business Reason * (min 3 characters)
                 <textarea
                   rows={2}
                   required
                   minLength={3}
                   maxLength={500}
+                  placeholder="Explain why this role or change is needed..."
                   value={reqForm.reason}
                   onChange={(e) => setReqForm((f) => ({ ...f, reason: e.target.value }))}
-                  style={{ padding: '0.45rem 0.6rem', border: '1px solid #cbd5e1', borderRadius: '6px' }}
+                  style={{ padding: '0.55rem 0.75rem', border: '1px solid #cbd5e1', borderRadius: '8px', backgroundColor: '#ffffff', fontSize: '13px', color: '#0f172a', resize: 'vertical' }}
                 />
               </label>
 
-              <button type="submit" className="btn btn-primary" disabled={submittingReq || reqForm.reason.trim().length < 3}>
-                {submittingReq ? 'Submitting...' : 'Submit Request'}
-              </button>
+              {(reqForm.request_type === 'create_branch_role' || reqForm.request_type === 'update_branch_role') && reqForm.requested_permissions.length < 3 && (
+                <div style={{ fontSize: '12px', color: '#b45309', backgroundColor: '#fffbeb', border: '1px solid #fde68a', borderRadius: '8px', padding: '0.5rem 0.75rem' }}>
+                  Select at least 3 permissions ({reqForm.requested_permissions.length}/3 selected) to submit this request.
+                </div>
+              )}
+
+              <div style={{ display: 'flex', justifyContent: 'flex-end', paddingTop: '0.25rem' }}>
+                <button
+                  type="submit"
+                  className="btn btn-primary"
+                  style={{ padding: '0.6rem 1.35rem', borderRadius: '8px', fontWeight: 600, fontSize: '13px' }}
+                  disabled={
+                    submittingReq ||
+                    reqForm.reason.trim().length < 3 ||
+                    ((reqForm.request_type === 'create_branch_role' || reqForm.request_type === 'update_branch_role') && reqForm.requested_permissions.length < 3)
+                  }
+                >
+                  {submittingReq ? 'Submitting...' : 'Submit Request'}
+                </button>
+              </div>
             </form>
           </div>
 
           {/* My Submitted Requests History */}
-          <div className="card" style={{ padding: '1.25rem', display: 'flex', flexDirection: 'column', gap: '0.75rem' }}>
-            <h2 style={{ margin: 0, fontSize: '1.05rem', fontWeight: 700 }}>My Submitted Requests ({requestsTotal})</h2>
+          <div style={{ backgroundColor: '#ffffff', border: '1px solid #e2e8f0', borderRadius: '12px', padding: '1.5rem', boxShadow: '0 1px 3px rgba(15, 23, 42, 0.05)', display: 'flex', flexDirection: 'column', gap: '1rem' }}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', paddingBottom: '0.85rem', borderBottom: '1px solid #f1f5f9' }}>
+              <h2 style={{ margin: 0, fontSize: '16px', fontWeight: 700, color: '#0f172a' }}>My Submitted Requests</h2>
+              <span style={{ padding: '2px 10px', borderRadius: '999px', backgroundColor: '#f1f5f9', color: '#334155', fontSize: '12px', fontWeight: 700 }}>
+                {requestsTotal}
+              </span>
+            </div>
             {requestsLoading ? (
-              <div style={{ padding: '1.5rem', textAlign: 'center', color: '#64748b' }}>Loading requests...</div>
+              <div style={{ padding: '2rem', textAlign: 'center', color: '#64748b', fontSize: '13px' }}>Loading requests...</div>
             ) : requestsError ? (
-              <div style={{ color: '#991b1b' }}>
+              <div style={{ color: '#991b1b', fontSize: '13px' }}>
                 {requestsError} <button type="button" className="btn btn-secondary" onClick={loadRequestsAndRoles}>Retry</button>
               </div>
             ) : requests.length === 0 ? (
-              <div style={{ padding: '1.5rem', textAlign: 'center', color: '#64748b' }}>You have not submitted any role requests yet.</div>
+              <div style={{ padding: '2rem', textAlign: 'center', color: '#64748b', fontSize: '13px', backgroundColor: '#f8fafc', borderRadius: '8px', border: '1px dashed #cbd5e1' }}>
+                You have not submitted any role requests yet.
+              </div>
             ) : (
-              <div style={{ display: 'flex', flexDirection: 'column', gap: '0.65rem' }}>
+              <div style={{ display: 'flex', flexDirection: 'column', gap: '0.75rem', maxHeight: '640px', overflowY: 'auto', paddingRight: '2px' }}>
                 {requests.map((r) => {
                   const badge = REQUEST_STATUS_BADGE[r.status] || REQUEST_STATUS_BADGE.pending_review;
                   return (
-                    <div key={r.id} style={{ padding: '0.75rem', border: '1px solid #e2e8f0', borderRadius: '8px', fontSize: '0.8rem' }}>
+                    <div key={r.id} style={{ padding: '0.9rem 1rem', border: '1px solid #e2e8f0', borderRadius: '10px', backgroundColor: '#f8fafc', fontSize: '13px' }}>
                       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '0.5rem' }}>
-                        <strong>#{r.id} · {r.request_type}</strong>
-                        <span style={{ padding: '2px 8px', borderRadius: '999px', backgroundColor: badge.bg, color: badge.color, fontSize: '0.72rem', fontWeight: 600 }}>
+                        <strong style={{ color: '#0f172a' }}>#{r.id} · {formatRequestType(r.request_type)}</strong>
+                        <span style={{ padding: '3px 10px', borderRadius: '999px', backgroundColor: badge.bg, color: badge.color, fontSize: '11.5px', fontWeight: 700 }}>
                           {badge.label}
                         </span>
                       </div>
-                      <div style={{ color: '#475569', marginTop: '0.3rem' }}>
-                        {r.branch_id ? `Branch #${r.branch_id} · ` : ''}{r.reason}
+                      <div style={{ color: '#475569', marginTop: '0.4rem', fontSize: '12.5px' }}>
+                        {r.branch_id ? <span style={{ fontWeight: 600, color: '#334155' }}>{branchNameById[r.branch_id] || `Branch #${r.branch_id}`}</span> : null}
+                        {r.branch_id && r.reason ? ' · ' : ''}
+                        {r.reason}
                       </div>
                       {r.decision_reason && (
-                        <div style={{ color: '#334155', marginTop: '0.25rem' }}>
+                        <div style={{ color: '#334155', marginTop: '0.45rem', padding: '0.45rem 0.65rem', backgroundColor: '#ffffff', border: '1px solid #e2e8f0', borderRadius: '6px', fontSize: '12px' }}>
                           <strong>Decision:</strong> {r.decision_reason}
                         </div>
                       )}
                       {r.status === 'pending_review' && (
-                        <div style={{ marginTop: '0.5rem' }}>
+                        <div style={{ marginTop: '0.65rem', display: 'flex', justifyContent: 'flex-end' }}>
                           <button
                             type="button"
                             className="btn btn-secondary"
-                            style={{ color: '#b91c1c', borderColor: '#fecaca', fontSize: '0.75rem' }}
+                            style={{ color: '#b91c1c', borderColor: '#fecaca', backgroundColor: '#ffffff', fontSize: '12px', padding: '0.35rem 0.75rem', borderRadius: '6px' }}
                             onClick={() => setWithdrawTarget(r)}
                           >
                             Withdraw Request
@@ -711,7 +749,7 @@ export default function BranchRbacPage({ defaultTab = 'uploaders' }) {
                 Branch *
                 <select value={assignBranchId} onChange={(e) => setAssignBranchId(e.target.value)} required style={{ padding: '0.45rem 0.6rem', border: '1px solid #cbd5e1', borderRadius: '6px' }}>
                   {(assignTarget.branch_ids || []).map((bid) => (
-                    <option key={bid} value={bid}>Branch #{bid}</option>
+                    <option key={bid} value={bid}>{branchNameById[bid] || `Branch #${bid}`}</option>
                   ))}
                 </select>
               </label>

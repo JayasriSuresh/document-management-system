@@ -1,5 +1,6 @@
 import { useState, useEffect, useCallback } from 'react';
 import { api } from '../api';
+import CsvExportMfaModal, { useCsvExportWithMfa } from './CsvExportMfaModal';
 
 const STATUS_BADGES = {
   failed: { label: 'Failed', bg: '#fee2e2', text: '#991b1b', border: '#fecaca' },
@@ -9,7 +10,8 @@ const STATUS_BADGES = {
 };
 
 export default function CompanyJobsView({ branchesList = [], showToast }) {
-  const [statusFilter, setStatusFilter] = useState('failed');
+  const [scopeTab, setScopeTab] = useState('actionable'); // 'actionable' | 'history'
+  const [statusFilter, setStatusFilter] = useState('all');
   const [selectedBranch, setSelectedBranch] = useState('');
   const [page, setPage] = useState(1);
   const [pageSize] = useState(25);
@@ -25,18 +27,20 @@ export default function CompanyJobsView({ branchesList = [], showToast }) {
     setError('');
     try {
       const res = await api.getDashboardJobs({
+        scope: scopeTab,
         status: statusFilter,
         branch_id: selectedBranch || null,
         page,
         page_size: pageSize,
       });
       setData(res);
+      window.dispatchEvent(new Event('dashboard-jobs-updated'));
     } catch (err) {
       setError(err.message || 'Failed to load background processing jobs.');
     } finally {
       setLoading(false);
     }
-  }, [statusFilter, selectedBranch, page, pageSize]);
+  }, [scopeTab, statusFilter, selectedBranch, page, pageSize]);
 
   useEffect(() => {
     loadJobs();
@@ -55,33 +59,44 @@ export default function CompanyJobsView({ branchesList = [], showToast }) {
     }
   };
 
+  const { triggerCsvExport, csvMfaModalProps } = useCsvExportWithMfa(showToast);
+
   const handleExportCsv = async () => {
     setExporting(true);
     try {
-      await api.downloadDashboardCsv('failed-jobs', {
-        branch_id: selectedBranch || null,
+      await triggerCsvExport({
+        exportType: 'failed-jobs',
+        params: { branch_id: selectedBranch || null },
+        label: 'Failed Jobs CSV',
+        successMsg: 'Jobs report downloaded successfully.',
       });
-      showToast?.('Jobs report downloaded successfully.', 'success');
-    } catch (err) {
-      showToast?.(err.message || 'Failed to export jobs CSV.', 'error');
     } finally {
       setExporting(false);
     }
   };
 
-  const { jobs = [], pagination = {} } = data || {};
+  const { jobs = [], pagination = {}, counts = {} } = data || {};
+  const statusOptions = scopeTab === 'actionable'
+    ? [
+        { id: 'all', label: 'All Unresolved' },
+        { id: 'failed', label: 'Failed' },
+        { id: 'pending', label: 'Pending' },
+        { id: 'running', label: 'Running' },
+      ]
+    : [
+        { id: 'all', label: 'All History' },
+        { id: 'completed', label: 'Completed' },
+        { id: 'failed', label: 'Past Failures' },
+      ];
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}>
       {/* ── Section Header ────────────────────────────────────────────── */}
       <div style={{ display: 'flex', alignItems: 'flex-start', justifyContent: 'space-between', flexWrap: 'wrap', gap: '12px' }}>
         <div>
-          <h2 style={{ fontSize: '20px', fontWeight: 700, margin: '0 0 4px 0', color: '#0f172a' }}>
+          <h2 style={{ fontSize: '20px', fontWeight: 700, margin: 0, color: '#0f172a' }}>
             Background Processing Jobs
           </h2>
-          <p style={{ margin: 0, color: '#64748b', fontSize: '13px' }}>
-            Monitor asynchronous OCR extraction pipelines, dead-letter jobs, and retry failed executions safely.
-          </p>
         </div>
 
         <div style={{ display: 'flex', gap: '8px', alignItems: 'center', flexWrap: 'wrap' }}>
@@ -126,6 +141,50 @@ export default function CompanyJobsView({ branchesList = [], showToast }) {
         </div>
       </div>
 
+      {/* ── Primary Scope Tabs: Needs Processing vs Job History ───────── */}
+      <div style={{ display: 'flex', gap: '8px', borderBottom: '1px solid #e2e8f0', paddingBottom: '10px', flexWrap: 'wrap' }}>
+        {[
+          { id: 'actionable', label: 'Remaining to Process', count: counts.actionable },
+          { id: 'history', label: 'Processing History', count: counts.history },
+        ].map((tab) => {
+          const active = scopeTab === tab.id;
+          return (
+            <button
+              key={tab.id}
+              type="button"
+              onClick={() => { setScopeTab(tab.id); setStatusFilter('all'); setPage(1); }}
+              style={{
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: '8px',
+                padding: '8px 14px',
+                borderRadius: '8px',
+                border: active ? '1px solid #ef233c' : '1px solid #cbd5e1',
+                backgroundColor: active ? '#fef2f2' : '#ffffff',
+                color: active ? '#b91c1c' : '#334155',
+                fontSize: '13px',
+                fontWeight: 700,
+                cursor: 'pointer',
+              }}
+            >
+              <span>{tab.label}</span>
+              {tab.count !== undefined && (
+                <span style={{
+                  padding: '1px 7px',
+                  borderRadius: '999px',
+                  fontSize: '11px',
+                  fontWeight: 700,
+                  backgroundColor: active ? '#ef233c' : '#f1f5f9',
+                  color: active ? '#ffffff' : '#475569',
+                }}>
+                  {tab.count}
+                </span>
+              )}
+            </button>
+          );
+        })}
+      </div>
+
       {/* ── Filter Controls Bar ───────────────────────────────────────── */}
       <div style={{
         backgroundColor: '#ffffff',
@@ -141,13 +200,7 @@ export default function CompanyJobsView({ branchesList = [], showToast }) {
         {/* Status Pills */}
         <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap' }}>
           <span style={{ fontSize: '12px', fontWeight: 600, color: '#475569', marginRight: '4px' }}>Status:</span>
-          {[
-            { id: 'failed', label: 'Failed' },
-            { id: 'pending', label: 'Pending' },
-            { id: 'running', label: 'Running' },
-            { id: 'completed', label: 'Completed' },
-            { id: 'all', label: 'All Jobs' },
-          ].map(st => (
+          {statusOptions.map(st => (
             <button
               key={st.id}
               onClick={() => { setStatusFilter(st.id); setPage(1); }}
@@ -226,40 +279,52 @@ export default function CompanyJobsView({ branchesList = [], showToast }) {
           </div>
         ) : (
           <>
-            <div style={{ overflowX: 'auto' }}>
-              <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '12.5px', textAlign: 'left' }}>
+            <div style={{ overflowX: 'hidden' }}>
+              <table style={{ width: '100%', tableLayout: 'fixed', borderCollapse: 'collapse', fontSize: '12.5px', textAlign: 'left' }}>
                 <thead>
                   <tr style={{ borderBottom: '1px solid #e2e8f0', color: '#64748b', fontSize: '11px', textTransform: 'uppercase', letterSpacing: '0.4px' }}>
-                    <th style={{ padding: '8px 10px', width: '80px' }}>Job ID</th>
-                    <th style={{ padding: '8px 10px', minWidth: '170px' }}>Document</th>
-                    <th style={{ padding: '8px 10px', width: '130px' }}>Branch</th>
-                    <th style={{ padding: '8px 10px', width: '85px' }}>Status</th>
-                    <th style={{ padding: '8px 10px', width: '75px' }}>Attempts</th>
-                    <th style={{ padding: '8px 10px', minWidth: '240px' }}>Diagnostic Summary</th>
-                    <th style={{ padding: '8px 10px', width: '145px' }}>Updated</th>
-                    <th style={{ padding: '8px 10px', width: '105px', textAlign: 'right' }}>Actions</th>
+                    <th style={{ padding: '8px 6px', width: '7%' }}>Job ID</th>
+                    <th style={{ padding: '8px 8px', width: '21%' }}>Document</th>
+                    <th style={{ padding: '8px 6px', width: '12%' }}>Branch</th>
+                    <th style={{ padding: '8px 6px', width: '8%', textAlign: 'center' }}>Status</th>
+                    <th style={{ padding: '8px 6px', width: '8%', textAlign: 'center' }}>Attempts</th>
+                    <th style={{ padding: '8px 8px', width: '23%' }}>Diagnostic Summary</th>
+                    <th style={{ padding: '8px 6px', width: '11%' }}>Updated</th>
+                    <th style={{ padding: '8px 6px', width: '10%', textAlign: 'right' }}>Actions</th>
                   </tr>
                 </thead>
                 <tbody>
                   {jobs.map((job) => {
                     const badge = STATUS_BADGES[job.status] || { label: job.status, bg: '#f1f5f9', text: '#334155', border: '#e2e8f0' };
+                    const updatedDate = job.updated_at ? new Date(job.updated_at) : null;
                     return (
                       <tr key={job.job_id} style={{ borderBottom: '1px solid #f1f5f9' }}>
-                        <td style={{ padding: '9px 10px', fontFamily: 'monospace', color: '#64748b', fontSize: '12px', verticalAlign: 'middle' }}>
+                        <td style={{ padding: '10px 6px', fontFamily: 'monospace', color: '#64748b', fontSize: '11.5px', verticalAlign: 'middle', whiteSpace: 'nowrap' }}>
                           #{job.job_id}
                         </td>
-                        <td style={{ padding: '9px 10px', verticalAlign: 'middle' }}>
-                          <span style={{ fontWeight: 600, color: '#0f172a', display: 'block', fontSize: '12.5px' }}>
+                        <td style={{ padding: '10px 8px', verticalAlign: 'middle', overflow: 'hidden' }}>
+                          <span
+                            title={job.document_filename}
+                            style={{ fontWeight: 600, color: '#0f172a', display: 'block', fontSize: '12.5px', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}
+                          >
                             {job.document_filename}
                           </span>
+                          {scopeTab === 'history' && job.status === 'failed' && job.document_completed && (
+                            <span style={{ display: 'inline-block', marginTop: '2px', fontSize: '10px', fontWeight: 700, padding: '1px 6px', borderRadius: '4px', backgroundColor: '#dcfce7', color: '#166534' }}>
+                              Extracted Later
+                            </span>
+                          )}
                           <span style={{ fontSize: '11px', color: '#94a3b8' }}>
                             Doc #{job.document_id} {job.document_deleted && '(Deleted)'}
                           </span>
                         </td>
-                        <td style={{ padding: '9px 10px', color: '#475569', fontSize: '12px', verticalAlign: 'middle' }}>
+                        <td
+                          title={job.branch_name || '—'}
+                          style={{ padding: '10px 6px', color: '#475569', fontSize: '12px', verticalAlign: 'middle', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}
+                        >
                           {job.branch_name || '—'}
                         </td>
-                        <td style={{ padding: '9px 10px', verticalAlign: 'middle' }}>
+                        <td style={{ padding: '10px 6px', verticalAlign: 'middle', textAlign: 'center' }}>
                           <span style={{
                             display: 'inline-block',
                             padding: '2px 7px',
@@ -269,73 +334,80 @@ export default function CompanyJobsView({ branchesList = [], showToast }) {
                             backgroundColor: badge.bg,
                             color: badge.text,
                             border: `1px solid ${badge.border}`,
+                            whiteSpace: 'nowrap',
                           }}>
                             {badge.label}
                           </span>
                         </td>
-                        <td style={{ padding: '9px 10px', color: '#475569', fontSize: '12px', verticalAlign: 'middle' }}>
+                        <td style={{ padding: '10px 6px', color: '#475569', fontSize: '12px', verticalAlign: 'middle', textAlign: 'center', whiteSpace: 'nowrap' }}>
                           {job.attempts} / {job.max_attempts}
                         </td>
-                        <td style={{ padding: '9px 10px', verticalAlign: 'middle' }}>
+                        <td style={{ padding: '10px 8px', verticalAlign: 'middle', overflow: 'hidden' }}>
                           {job.error_summary ? (
-                            <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap' }}>
-                              {job.error_code && (
-                                <span style={{
-                                  fontSize: '10px',
-                                  fontWeight: 600,
-                                  color: '#991b1b',
-                                  backgroundColor: '#fee2e2',
-                                  padding: '1px 5px',
-                                  borderRadius: '3px',
-                                  border: '1px solid #fecaca',
-                                  whiteSpace: 'nowrap',
-                                  flexShrink: 0,
-                                }}>
-                                  {job.error_code}
-                                </span>
-                              )}
+                            <div style={{ display: 'flex', flexDirection: 'column', gap: '3px', minWidth: 0 }}>
+                              <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap' }}>
+                                {job.error_code && (
+                                  <span style={{
+                                    fontSize: '10px',
+                                    fontWeight: 600,
+                                    color: '#991b1b',
+                                    backgroundColor: '#fee2e2',
+                                    padding: '1px 5px',
+                                    borderRadius: '3px',
+                                    border: '1px solid #fecaca',
+                                    whiteSpace: 'nowrap',
+                                    maxWidth: '100%',
+                                    overflow: 'hidden',
+                                    textOverflow: 'ellipsis',
+                                  }}>
+                                    {job.error_code}
+                                  </span>
+                                )}
+                                <button
+                                  onClick={() => setSelectedJobDetails(job)}
+                                  style={{
+                                    background: 'none',
+                                    border: 'none',
+                                    color: '#ef233c',
+                                    fontSize: '11px',
+                                    fontWeight: 600,
+                                    cursor: 'pointer',
+                                    padding: 0,
+                                    whiteSpace: 'nowrap',
+                                    textDecoration: 'underline',
+                                  }}
+                                >
+                                  Details
+                                </button>
+                              </div>
                               <span
                                 title={job.error_summary}
                                 style={{
                                   fontSize: '11.5px',
                                   color: '#475569',
-                                  display: '-webkit-box',
-                                  WebkitLineClamp: 1,
-                                  WebkitBoxOrient: 'vertical',
+                                  display: 'block',
                                   overflow: 'hidden',
                                   textOverflow: 'ellipsis',
-                                  maxWidth: '240px',
+                                  whiteSpace: 'nowrap',
                                 }}
                               >
                                 {job.error_summary}
                               </span>
-                              <button
-                                onClick={() => setSelectedJobDetails(job)}
-                                style={{
-                                  background: 'none',
-                                  border: 'none',
-                                  color: '#ef233c',
-                                  fontSize: '11px',
-                                  fontWeight: 600,
-                                  cursor: 'pointer',
-                                  padding: '0 2px',
-                                  whiteSpace: 'nowrap',
-                                  flexShrink: 0,
-                                  textDecoration: 'underline',
-                                }}
-                              >
-                                Details
-                              </button>
                             </div>
                           ) : (
                             <span style={{ color: '#94a3b8' }}>&mdash;</span>
                           )}
                         </td>
-                        <td style={{ padding: '9px 10px', color: '#64748b', fontSize: '11.5px', whiteSpace: 'nowrap', verticalAlign: 'middle' }}>
-                          {job.updated_at ? new Date(job.updated_at).toLocaleString() : '—'}
+                        <td style={{ padding: '10px 6px', color: '#64748b', fontSize: '11px', verticalAlign: 'middle', lineHeight: 1.35 }}>
+                          {updatedDate ? (
+                            <>
+                              <div style={{ whiteSpace: 'nowrap' }}>{updatedDate.toLocaleDateString()}</div>
+                              <div style={{ whiteSpace: 'nowrap', color: '#94a3b8' }}>{updatedDate.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</div>
+                            </>
+                          ) : '—'}
                         </td>
-                        <td style={{ padding: '9px 10px', textAlign: 'right', verticalAlign: 'middle' }}>
-                          {job.can_reprocess ? (
+                        <td style={{ padding: '10px 6px', textAlign: 'right', verticalAlign: 'middle', whiteSpace: 'nowrap' }}>
+                          {scopeTab === 'actionable' && job.can_reprocess ? (
                             <button
                               onClick={() => handleReprocess(job.document_id, job.job_id)}
                               disabled={reprocessingId === job.job_id}
@@ -343,7 +415,7 @@ export default function CompanyJobsView({ branchesList = [], showToast }) {
                                 display: 'inline-flex',
                                 alignItems: 'center',
                                 gap: '4px',
-                                padding: '4px 10px',
+                                padding: '4px 9px',
                                 borderRadius: '5px',
                                 border: '1px solid #cbd5e1',
                                 backgroundColor: '#ffffff',
@@ -353,6 +425,7 @@ export default function CompanyJobsView({ branchesList = [], showToast }) {
                                 cursor: reprocessingId === job.job_id ? 'not-allowed' : 'pointer',
                                 boxShadow: '0 1px 2px rgba(0,0,0,0.03)',
                                 transition: 'all 0.15s ease',
+                                whiteSpace: 'nowrap',
                               }}
                               onMouseOver={(e) => { e.currentTarget.style.backgroundColor = '#fef2f2'; e.currentTarget.style.borderColor = '#fca5a5'; }}
                               onMouseOut={(e) => { e.currentTarget.style.backgroundColor = '#ffffff'; e.currentTarget.style.borderColor = '#cbd5e1'; }}
@@ -539,6 +612,7 @@ export default function CompanyJobsView({ branchesList = [], showToast }) {
           </div>
         </div>
       )}
+      <CsvExportMfaModal {...csvMfaModalProps} />
     </div>
   );
 }

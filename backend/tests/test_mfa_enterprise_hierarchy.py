@@ -94,11 +94,28 @@ def clean_enterprise_mfa_state(db: Session, monkeypatch):
         a.locked_until = None
         a.mfa_reset_required = False
 
-    # Reset known test users to base roles
+    # Reset known test users to base roles and primary branch 4932
+    from app.models import CompanyRole, UserBranchAssignment
     staff = db.query(User).filter_by(email="sujipriya@example.com").first()
     if staff:
         db.query(UserRoleAssignment).filter_by(user_id=staff.id).delete()
+        db.query(UserBranchAssignment).filter_by(user_id=staff.id).delete()
         staff.role = UserRole.STAFF
+        b4932 = db.query(Branch).filter_by(id=4932, company_id=staff.company_id).first()
+        if b4932:
+            staff.branch_id = 4932
+            db.add(UserBranchAssignment(company_id=staff.company_id, user_id=staff.id, branch_id=4932, is_primary=True))
+            st_role = db.query(CompanyRole).filter_by(company_id=staff.company_id, code="STAFF").first()
+            if st_role:
+                db.add(UserRoleAssignment(
+                    company_id=staff.company_id,
+                    user_id=staff.id,
+                    role_id=st_role.id,
+                    role="STAFF",
+                    scope_type="branch",
+                    scope_id=4932,
+                    status="active",
+                ))
     ca = db.query(User).filter_by(email="jayasri@example.com").first()
     if ca:
         ca.role = UserRole.GLOBAL_ADMIN
@@ -121,16 +138,32 @@ def clean_enterprise_mfa_state(db: Session, monkeypatch):
     for c in db.query(Company).all():
         c.mfa_required_for_all = False
         c.allow_branch_mfa_control = True
+    if staff:
+        db.query(UserRoleAssignment).filter_by(user_id=staff.id).delete()
+        db.query(UserBranchAssignment).filter_by(user_id=staff.id).delete()
+        staff.role = UserRole.STAFF
+        b4932 = db.query(Branch).filter_by(id=4932, company_id=staff.company_id).first()
+        if b4932:
+            staff.branch_id = 4932
+            db.add(UserBranchAssignment(company_id=staff.company_id, user_id=staff.id, branch_id=4932, is_primary=True))
+            st_role = db.query(CompanyRole).filter_by(company_id=staff.company_id, code="STAFF").first()
+            if st_role:
+                db.add(UserRoleAssignment(
+                    company_id=staff.company_id,
+                    user_id=staff.id,
+                    role_id=st_role.id,
+                    role="STAFF",
+                    scope_type="branch",
+                    scope_id=4932,
+                    status="active",
+                ))
+    db.commit()
     for b in db.query(Branch).all():
         b.mfa_required_for_all = False
     ps = db.query(PlatformSetting).filter_by(key="mfa_policy").first()
     if ps:
         ps.value = {"enforce_master_admin": False, "enforce_company_admin": False, "enforce_all": False}
 
-    staff = db.query(User).filter_by(email="sujipriya@example.com").first()
-    if staff:
-        db.query(UserRoleAssignment).filter_by(user_id=staff.id).delete()
-        staff.role = UserRole.STAFF
     ca = db.query(User).filter_by(email="jayasri@example.com").first()
     if ca:
         ca.role = UserRole.GLOBAL_ADMIN
@@ -394,8 +427,14 @@ def test_multi_branch_user_mandatory_mfa_evaluation(db: Session):
     comp = db.query(Company).filter_by(id=staff.company_id).first()
     comp.mfa_required_for_all = False
 
-    # Create or retrieve secondary branch in company 40
-    b2 = db.query(Branch).filter(Branch.company_id == comp.id, Branch.id != staff.branch_id).first()
+    # Create or retrieve active secondary branch in company 40
+    from sqlalchemy import func
+    from app.models import UserBranchAssignment
+    b2 = db.query(Branch).filter(
+        Branch.company_id == comp.id,
+        Branch.id != staff.branch_id,
+        func.lower(func.trim(Branch.status)) == "active",
+    ).first()
     if not b2:
         b2 = Branch(
             company_id=comp.id,
@@ -410,29 +449,30 @@ def test_multi_branch_user_mandatory_mfa_evaluation(db: Session):
         b2.mfa_required_for_all = True
         db.commit()
 
-    # Primary branch optional
-    b1 = db.query(Branch).filter_by(id=staff.branch_id).first()
+    # Multi-branch membership requires a multi-branch role (ADMIN); STAFF is single-branch per Phase 1 invariant
+    from app.models import CompanyRole, UserBranchAssignment
+    multi_user = db.query(User).filter_by(email="samrethi@example.com").first()
+    b1 = db.query(Branch).filter_by(id=multi_user.branch_id).first()
     b1.mfa_required_for_all = False
     db.commit()
 
-    # Assign user to secondary branch
-    ura = UserRoleAssignment(
-        user_id=staff.id,
-        role="STAFF",
-        scope_type="branch",
-        scope_id=b2.id,
-        created_by=staff.id,
+    uba = UserBranchAssignment(
+        company_id=comp.id,
+        user_id=multi_user.id,
+        branch_id=b2.id,
+        is_primary=False,
     )
-    db.add(ura)
+    db.add(uba)
     db.commit()
 
     # Evaluate effective policy
-    assert MfaService.is_mfa_mandatory_for_user(db, staff) is True
+    assert MfaService.is_mfa_mandatory_for_user(db, multi_user) is True
 
     # Cleanup assignment
-    db.query(UserRoleAssignment).filter_by(user_id=staff.id, scope_id=b2.id).delete()
+    db.query(UserBranchAssignment).filter_by(user_id=multi_user.id, branch_id=b2.id).delete()
+    b2.mfa_required_for_all = False
     db.commit()
-    assert MfaService.is_mfa_mandatory_for_user(db, staff) is False
+    assert MfaService.is_mfa_mandatory_for_user(db, multi_user) is False
 
 
 # ── 5. User Assignment Transition Dynamic Session Revocation ─────────────────
@@ -451,8 +491,13 @@ def test_assignment_change_dynamic_session_revocation(db: Session):
     b1 = db.query(Branch).filter_by(id=staff.branch_id).first()
     b1.mfa_required_for_all = False
 
-    # Mandated branch
-    b2 = db.query(Branch).filter(Branch.company_id == comp.id, Branch.id != staff.branch_id).first()
+    # Active mandated branch
+    from sqlalchemy import func
+    b2 = db.query(Branch).filter(
+        Branch.company_id == comp.id,
+        Branch.id != staff.branch_id,
+        func.lower(func.trim(Branch.status)) == "active",
+    ).first()
     if not b2:
         b2 = Branch(
             company_id=comp.id,
@@ -488,9 +533,15 @@ def test_assignment_change_dynamic_session_revocation(db: Session):
     ).all()
     assert len(revoked) >= 1
 
-    # Restore staff branch
-    staff.branch_id = b1.id
+    # Restore staff branch via API so UserBranchAssignment + UserRoleAssignment stay in sync
+    b2.mfa_required_for_all = False
     db.commit()
+    res_restore = client.put(
+        f"/api/company/users/{staff.id}",
+        headers=ca_headers,
+        json={"branch_id": b1.id},
+    )
+    assert res_restore.status_code == 200, res_restore.text
 
 
 # ── 6. Role Boundaries: Staff Self-Enrollment & Disablement Blocking ─────────

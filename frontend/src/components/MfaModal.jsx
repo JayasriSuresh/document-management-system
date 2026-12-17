@@ -9,6 +9,7 @@ export default function MfaModal({
   mfaResetState,
   mfaResetMeta,
   portalConfig,
+  regenerate = false,
   onSuccess,
   onCancel,
 }) {
@@ -39,7 +40,7 @@ export default function MfaModal({
     if (mode === 'mandatory_enroll' || mode === 'self_enroll') {
       setError('');
       setLoading(true);
-      api.mfaEnrollStart(mfaEnrollmentToken)
+      api.mfaEnrollStart(mfaEnrollmentToken, regenerate)
         .then((data) => {
           if (!ignore) {
             setEnrollData(data);

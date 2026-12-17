@@ -52,6 +52,7 @@ from app.routers import (
     document_types,
     folders,
     rbac,
+    upload_submissions,
 )
 from app.routers.ai import platform_ai_router, company_ai_router, branch_ai_router
 
@@ -188,6 +189,7 @@ app.include_router(sales_invoices.router)
 app.include_router(dashboard.router)
 app.include_router(branch_users.router)
 app.include_router(rbac.router)
+app.include_router(upload_submissions.router)
 
 
 # ── Health check ───────────────────────────────────────────────────────────

@@ -193,12 +193,9 @@ export default function SecuritySettingsPage() {
     <div style={{ width: '100%', maxWidth: '100%', boxSizing: 'border-box', padding: '1.5rem 2rem', fontFamily: "'Inter', -apple-system, BlinkMacSystemFont, sans-serif" }}>
       {/* Header */}
       <div style={{ marginBottom: '16px' }}>
-        <h1 style={{ fontSize: '20px', fontWeight: 700, color: '#0f172a', margin: '0 0 3px 0', letterSpacing: '-0.01em' }}>
+        <h1 style={{ fontSize: '20px', fontWeight: 700, color: '#0f172a', margin: 0, letterSpacing: '-0.01em' }}>
           Security &amp; Authentication
         </h1>
-        <p style={{ fontSize: '13px', color: '#64748b', margin: 0 }}>
-          Manage two-factor authentication (TOTP), emergency recovery keys, and organization-wide security policies.
-        </p>
       </div>
 
       {/* Notifications */}

@@ -15,10 +15,14 @@ Centralized routes:
 """
 
 import logging
+import os
+import re
 import secrets
-from typing import Any, Dict, Optional, Union
+from datetime import datetime
+from typing import Any, Dict, Optional, Tuple, Union
 
-from fastapi import APIRouter, Cookie, Depends, Header, HTTPException, Request, Response, status
+from fastapi import APIRouter, Cookie, Depends, File, Header, HTTPException, Request, Response, UploadFile, status
+from fastapi.responses import StreamingResponse
 from sqlalchemy.orm import Session
 
 from app.auth import create_access_token, decode_token, oauth2_scheme
@@ -54,10 +58,13 @@ from app.schemas import (
     UserRoleAssignmentOut,
 )
 from app.services.auth_service import auth_service
+from app.services.image_utils import RASTER_FORMAT_MAP, validate_and_reencode_raster_image
 from app.services.invitation_service import invitation_service
 from app.services.password_reset_service import password_reset_service
 from app.services.rate_limit_service import rate_limit_service
 from app.services.session_service import session_service
+from app.services.storage_manager import StorageManager
+from app.storage import get_storage_adapter
 from app.audit import (
     audit,
     ActorType,
@@ -72,6 +79,7 @@ from app.audit import (
     AUTH_PASSWORD_RESET_REQUEST,
     AUTH_PASSWORD_RESET_SUCCESS,
 )
+from app.audit.events import MASTER_ADMIN_USER_MANAGE, USER_UPDATE, ObjectType
 
 logger = logging.getLogger("dms.routers.auth")
 
@@ -605,6 +613,7 @@ def me(
             role="MASTER_ADMIN",
             portal="platform",
             status=admin.status.value,
+            avatar_url=admin.avatar_url,
         )
 
     # Tenant user
@@ -618,6 +627,7 @@ def me(
         company_name=auth_ctx.company_name,
         company_display_name=auth_ctx.company_display_name,
         company_logo_url=auth_ctx.company_logo_url,
+        avatar_url=auth_ctx.user_avatar_url,
         branch_id=auth_ctx.branch_id,
         branch_name=auth_ctx.branch_name,
         branch_code=auth_ctx.branch_code,
@@ -626,3 +636,230 @@ def me(
         tenant_id=auth_ctx.branch_id,
         tenant_name=auth_ctx.branch_name,
     )
+
+
+def _resolve_avatar_identity(
+    token: str,
+    db: Session,
+) -> Tuple[str, Union[MasterAdmin, User], Optional[AuthContext]]:
+    """Resolve authenticated MasterAdmin or tenant User for self-service avatar updates."""
+    payload = decode_token(token)
+    identity_type = payload.get("identity_type", "user")
+
+    if identity_type == "master_admin":
+        admin_id = payload.get("master_admin_id")
+        admin = db.query(MasterAdmin).filter(MasterAdmin.id == admin_id).first()
+        if not admin or admin.status != AccountStatus.ACTIVE:
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Administrator account inactive")
+        return "master_admin", admin, None
+
+    auth_ctx = get_auth_context(token=token, db=db)
+    user = db.query(User).filter(User.id == auth_ctx.user_id).first()
+    if not user:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="User account not found.")
+    return "user", user, auth_ctx
+
+
+@router.post("/me/avatar")
+async def upload_my_avatar(
+    request: Request,
+    file: UploadFile = File(...),
+    token: str = Depends(oauth2_scheme),
+    db: Session = Depends(get_db),
+):
+    """Upload or update optional profile picture for the currently logged-in user."""
+    identity_kind, account, auth_ctx = _resolve_avatar_identity(token, db)
+    contents = await file.read()
+    if len(contents) > 2 * 1024 * 1024:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Profile picture size exceeds 2 MB limit.",
+        )
+
+    clean_bytes, ext, canonical_mime = validate_and_reencode_raster_image(
+        contents,
+        label="Profile picture",
+        max_width=settings.MAX_IMAGE_WIDTH,
+        max_height=settings.MAX_IMAGE_HEIGHT,
+        max_pixels=settings.MAX_IMAGE_PIXELS,
+    )
+
+    entity_type = "master_admin_avatar" if identity_kind == "master_admin" else "user_avatar"
+    ownership_scope = "platform" if identity_kind == "master_admin" else "company"
+    company_id = None if identity_kind == "master_admin" else account.company_id
+    storage_key = f"user_avatars/{identity_kind}_{account.id}{ext}"
+
+    safe_base = os.path.splitext(os.path.basename(file.filename or "avatar"))[0]
+    safe_base = re.sub(r"[^A-Za-z0-9._-]", "_", safe_base)[:80] or "avatar"
+    safe_orig_name = f"{safe_base}{ext}"
+
+    prior_purge_ids = StorageManager.detach_and_mark_entity_for_purge(
+        db,
+        ownership_scope=ownership_scope,
+        company_id=company_id,
+        entity_type=entity_type,
+        entity_id=str(account.id),
+    )
+
+    StorageManager.store_and_register_object(
+        db,
+        data=clean_bytes,
+        storage_key=storage_key,
+        category="user_avatar",
+        ownership_scope=ownership_scope,
+        company_id=company_id,
+        entity_type=entity_type,
+        entity_id=str(account.id),
+        original_filename=safe_orig_name,
+        mime_type=canonical_mime,
+        counts_toward_quota=False,
+        actor_type="master_admin" if identity_kind == "master_admin" else "user",
+        actor_id=account.id,
+    )
+
+    for oid in prior_purge_ids:
+        StorageManager.execute_storage_object_purge(
+            db,
+            oid,
+            actor_type="master_admin" if identity_kind == "master_admin" else "user",
+            actor_id=account.id,
+        )
+
+    storage = get_storage_adapter()
+    for _, (other_ext, _) in RASTER_FORMAT_MAP.items():
+        if other_ext != ext:
+            old_key = f"user_avatars/{identity_kind}_{account.id}{other_ext}"
+            if storage.exists(old_key):
+                try:
+                    storage.delete(old_key)
+                except Exception:
+                    pass
+
+    avatar_url = f"/api/auth/avatar/{identity_kind}/{account.id}?v={int(datetime.utcnow().timestamp())}"
+    account.avatar_url = avatar_url
+
+    if identity_kind == "master_admin":
+        audit.record(
+            db=db,
+            action=MASTER_ADMIN_USER_MANAGE,
+            actor_type=ActorType.MASTER_ADMIN,
+            actor_id=account.id,
+            object_type="master_admin",
+            object_id=str(account.id),
+            request=request,
+            metadata={"changes": {"avatar_url": avatar_url}},
+        )
+    else:
+        audit.record_event(
+            db=db,
+            action=USER_UPDATE,
+            request=request,
+            auth_context=auth_ctx,
+            object_type=ObjectType.USER,
+            object_id=account.id,
+            metadata={"changes": {"avatar_url": avatar_url}},
+        )
+
+    db.commit()
+    db.refresh(account)
+    return {"avatar_url": avatar_url, "message": "Profile picture updated successfully."}
+
+
+@router.delete("/me/avatar")
+def delete_my_avatar(
+    request: Request,
+    token: str = Depends(oauth2_scheme),
+    db: Session = Depends(get_db),
+):
+    """Remove optional profile picture for the currently logged-in user."""
+    identity_kind, account, auth_ctx = _resolve_avatar_identity(token, db)
+    entity_type = "master_admin_avatar" if identity_kind == "master_admin" else "user_avatar"
+    ownership_scope = "platform" if identity_kind == "master_admin" else "company"
+    company_id = None if identity_kind == "master_admin" else account.company_id
+
+    purge_ids = StorageManager.detach_and_mark_entity_for_purge(
+        db,
+        ownership_scope=ownership_scope,
+        company_id=company_id,
+        entity_type=entity_type,
+        entity_id=str(account.id),
+    )
+    account.avatar_url = None
+
+    if identity_kind == "master_admin":
+        audit.record(
+            db=db,
+            action=MASTER_ADMIN_USER_MANAGE,
+            actor_type=ActorType.MASTER_ADMIN,
+            actor_id=account.id,
+            object_type="master_admin",
+            object_id=str(account.id),
+            request=request,
+            metadata={"changes": {"avatar_url": None}},
+        )
+    else:
+        audit.record_event(
+            db=db,
+            action=USER_UPDATE,
+            request=request,
+            auth_context=auth_ctx,
+            object_type=ObjectType.USER,
+            object_id=account.id,
+            metadata={"changes": {"avatar_url": None}},
+        )
+
+    db.commit()
+    for oid in purge_ids:
+        StorageManager.execute_storage_object_purge(
+            db,
+            oid,
+            actor_type="master_admin" if identity_kind == "master_admin" else "user",
+            actor_id=account.id,
+        )
+
+    storage = get_storage_adapter()
+    for _, (ext, _) in RASTER_FORMAT_MAP.items():
+        old_key = f"user_avatars/{identity_kind}_{account.id}{ext}"
+        if storage.exists(old_key):
+            try:
+                storage.delete(old_key)
+            except Exception:
+                pass
+
+    return {"avatar_url": None, "message": "Profile picture removed."}
+
+
+@router.get("/avatar/{identity_kind}/{actor_id}")
+def get_user_avatar(
+    identity_kind: str,
+    actor_id: int,
+    db: Session = Depends(get_db),
+):
+    """Serve optional user profile picture for UI headers."""
+    if identity_kind not in ("user", "master_admin"):
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Avatar not found.")
+
+    if identity_kind == "master_admin":
+        account = db.query(MasterAdmin).filter(MasterAdmin.id == actor_id).first()
+    else:
+        account = db.query(User).filter(User.id == actor_id).first()
+
+    if not account or not account.avatar_url:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Avatar not found.")
+
+    for _, (ext, mime) in RASTER_FORMAT_MAP.items():
+        k = f"user_avatars/{identity_kind}_{actor_id}{ext}"
+        adp, rk = StorageManager.resolve_readable_adapter(k, db=db)
+        if adp.exists(rk):
+            stream = adp.open_stream(rk)
+            return StreamingResponse(
+                stream,
+                media_type=mime,
+                headers={
+                    "Cache-Control": "public, max-age=86400",
+                    "X-Content-Type-Options": "nosniff",
+                    "Content-Security-Policy": "default-src 'none'",
+                },
+            )
+
+    raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Avatar not found.")

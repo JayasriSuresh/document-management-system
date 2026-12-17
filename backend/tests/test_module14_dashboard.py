@@ -698,3 +698,197 @@ def test_reprocessing_permission_enforcement(client, auth_headers, module14_test
     completed_jobs = resp_comp.json()["jobs"]
     if completed_jobs:
         assert completed_jobs[0]["can_reprocess"] is False
+
+
+# ── 19. Jobs Scope Split (Remaining to Process vs Processing History) ─────────
+
+def test_jobs_actionable_vs_history_scope(client, db, auth_headers, module14_test_data):
+    """Verifies scope=actionable returns only latest jobs for non-completed active docs, while scope=history returns completed/superseded/deleted jobs."""
+    admin_email = module14_test_data["admin_global_email"]
+    headers = auth_headers(admin_email)
+    admin_user = db.query(User).filter(User.email == admin_email).one()
+    comp_id = module14_test_data["comp_a_id"]
+    branch_id = module14_test_data["branch_a1_id"]
+    now = datetime.utcnow()
+
+    created_doc_ids = []
+    created_job_ids = []
+
+    try:
+        # 1. Active failed document with an older superseded failed attempt + latest failed attempt
+        doc_remaining = Document(
+            company_id=comp_id,
+            branch_id=branch_id,
+            uploaded_by=admin_user.id,
+            original_filename="scope_remaining_failed.pdf",
+            storage_key="scope_remaining_failed.pdf",
+            mime_type="application/pdf",
+            file_size=1024,
+            ocr_status=OcrStatus.FAILED,
+        )
+        # 2. Document that failed earlier, then succeeded on retry
+        doc_later_ok = Document(
+            company_id=comp_id,
+            branch_id=branch_id,
+            uploaded_by=admin_user.id,
+            original_filename="scope_later_ok.pdf",
+            storage_key="scope_later_ok.pdf",
+            mime_type="application/pdf",
+            file_size=1024,
+            ocr_status=OcrStatus.COMPLETED,
+        )
+        # 3. Soft-deleted failed document
+        doc_deleted = Document(
+            company_id=comp_id,
+            branch_id=branch_id,
+            uploaded_by=admin_user.id,
+            original_filename="scope_deleted.pdf",
+            storage_key="scope_deleted.pdf",
+            mime_type="application/pdf",
+            file_size=1024,
+            ocr_status=OcrStatus.FAILED,
+            deleted_at=now,
+        )
+        db.add_all([doc_remaining, doc_later_ok, doc_deleted])
+        db.flush()
+        created_doc_ids = [doc_remaining.id, doc_later_ok.id, doc_deleted.id]
+
+        job_superseded = ProcessingJob(
+            company_id=comp_id, branch_id=branch_id, document_id=doc_remaining.id,
+            job_type="ocr_extraction", status="failed", attempts=1, max_attempts=3,
+            created_at=now - timedelta(minutes=10), updated_at=now - timedelta(minutes=10),
+        )
+        db.add(job_superseded)
+        db.flush()
+
+        job_latest_failed = ProcessingJob(
+            company_id=comp_id, branch_id=branch_id, document_id=doc_remaining.id,
+            job_type="ocr_extraction", status="failed", attempts=1, max_attempts=3,
+            created_at=now - timedelta(minutes=5), updated_at=now - timedelta(minutes=5),
+        )
+        job_later_old_fail = ProcessingJob(
+            company_id=comp_id, branch_id=branch_id, document_id=doc_later_ok.id,
+            job_type="ocr_extraction", status="failed", attempts=1, max_attempts=3,
+            created_at=now - timedelta(minutes=8), updated_at=now - timedelta(minutes=8),
+        )
+        job_later_ok = ProcessingJob(
+            company_id=comp_id, branch_id=branch_id, document_id=doc_later_ok.id,
+            job_type="ocr_extraction", status="completed", attempts=1, max_attempts=3,
+            created_at=now - timedelta(minutes=2), updated_at=now - timedelta(minutes=2),
+            completed_at=now - timedelta(minutes=2),
+        )
+        job_deleted_doc = ProcessingJob(
+            company_id=comp_id, branch_id=branch_id, document_id=doc_deleted.id,
+            job_type="ocr_extraction", status="failed", attempts=1, max_attempts=3,
+            created_at=now - timedelta(minutes=1), updated_at=now - timedelta(minutes=1),
+        )
+        db.add_all([job_latest_failed, job_later_old_fail, job_later_ok, job_deleted_doc])
+        db.flush()
+        created_job_ids = [
+            job_superseded.id,
+            job_latest_failed.id,
+            job_later_old_fail.id,
+            job_later_ok.id,
+            job_deleted_doc.id,
+        ]
+        db.commit()
+
+        r_act = client.get("/api/dashboard/jobs?scope=actionable&status=all&page_size=100", headers=headers)
+        assert r_act.status_code == 200
+        act_data = r_act.json()
+        act_ids = {j["job_id"] for j in act_data["jobs"]}
+
+        assert job_latest_failed.id in act_ids
+        assert job_superseded.id not in act_ids
+        assert job_later_old_fail.id not in act_ids
+        assert job_later_ok.id not in act_ids
+        assert job_deleted_doc.id not in act_ids
+        assert act_data["counts"]["actionable"] == len(act_data["jobs"])
+
+        r_hist = client.get("/api/dashboard/jobs?scope=history&status=all&page_size=100", headers=headers)
+        assert r_hist.status_code == 200
+        hist_data = r_hist.json()
+        hist_by_id = {j["job_id"]: j for j in hist_data["jobs"]}
+
+        assert job_latest_failed.id not in hist_by_id
+        assert job_superseded.id in hist_by_id
+        assert job_later_old_fail.id in hist_by_id
+        assert hist_by_id[job_later_old_fail.id]["document_completed"] is True
+        assert job_later_ok.id in hist_by_id
+        assert job_deleted_doc.id in hist_by_id
+        assert hist_data["counts"]["history"] == len(hist_data["jobs"])
+
+        # Company & Branch dashboards must alert ONLY on active unresolved latest failures (1 here)
+        r_comp = client.get("/api/dashboard/company", headers=headers)
+        assert r_comp.status_code == 200
+        assert r_comp.json()["jobs"]["failed"] == 1
+
+        r_br = client.get(f"/api/dashboard/branch/{branch_id}", headers=headers)
+        assert r_br.status_code == 200
+        br_data = r_br.json()
+        assert br_data["jobs"]["failed"] == 1
+        assert [j["job_id"] for j in br_data["recent_failed_jobs"]] == [job_latest_failed.id]
+
+        # Once the remaining document completes, both dashboards show 0 failed requiring attention
+        doc_remaining.ocr_status = OcrStatus.COMPLETED
+        db.commit()
+        assert client.get("/api/dashboard/company", headers=headers).json()["jobs"]["failed"] == 0
+        assert client.get(f"/api/dashboard/branch/{branch_id}", headers=headers).json()["jobs"]["failed"] == 0
+    finally:
+        if created_job_ids:
+            db.query(ProcessingJob).filter(ProcessingJob.id.in_(created_job_ids)).delete(synchronize_session=False)
+        if created_doc_ids:
+            db.query(Document).filter(Document.id.in_(created_doc_ids)).delete(synchronize_session=False)
+        db.commit()
+
+
+def test_csv_export_requires_totp_when_company_mfa_mandatory(client, db, auth_headers, module14_test_data):
+    """When company MFA is mandatory, CSV export requires a valid X-TOTP-Code header."""
+    import pyotp
+    from datetime import datetime, timezone
+    from app.models import Company, User, UserMfa
+    from app.services.mfa_service import encrypt_mfa_secret
+
+    admin_email = module14_test_data["admin_global_email"]
+    headers = auth_headers(admin_email)
+
+    admin_user = db.query(User).filter(User.email == admin_email).one()
+    company = db.query(Company).filter(Company.id == admin_user.company_id).one()
+
+    secret = pyotp.random_base32()
+    mfa_row = db.query(UserMfa).filter(UserMfa.user_id == admin_user.id).first()
+    if not mfa_row:
+        mfa_row = UserMfa(
+            user_id=admin_user.id,
+            encrypted_secret=encrypt_mfa_secret(secret),
+            enabled_at=datetime.now(timezone.utc),
+        )
+        db.add(mfa_row)
+    else:
+        mfa_row.encrypted_secret = encrypt_mfa_secret(secret)
+        mfa_row.enabled_at = datetime.now(timezone.utc)
+        mfa_row.last_used_step = None
+
+    company.mfa_required_for_all = True
+    db.commit()
+
+    # Missing X-TOTP-Code -> 403 MFA_STEPUP_REQUIRED
+    r_missing = client.get("/api/dashboard/export/csv?export_type=documents", headers=headers)
+    assert r_missing.status_code == 403
+    assert "MFA_STEPUP_REQUIRED" in r_missing.json()["detail"]
+
+    # Invalid X-TOTP-Code -> 403
+    r_bad = client.get(
+        "/api/dashboard/export/csv?export_type=documents",
+        headers={**headers, "X-TOTP-Code": "000000"},
+    )
+    assert r_bad.status_code == 403
+
+    # Valid X-TOTP-Code -> 200
+    valid_code = pyotp.TOTP(secret).now()
+    r_ok = client.get(
+        "/api/dashboard/export/csv?export_type=documents",
+        headers={**headers, "X-TOTP-Code": valid_code},
+    )
+    assert r_ok.status_code == 200
+    assert "text/csv" in r_ok.headers.get("content-type", "")

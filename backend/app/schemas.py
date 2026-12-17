@@ -23,6 +23,7 @@ class MasterAdminOut(BaseModel):
     role: str = "MASTER_ADMIN"
     portal: str = "platform"
     status: str = "active"
+    avatar_url: Optional[str] = None
     permissions: List[str] = ["platform.manage"]
 
     model_config = {"from_attributes": True}
@@ -415,6 +416,7 @@ class UserOut(BaseModel):
     company_name: str
     company_display_name: Optional[str] = None
     company_logo_url: Optional[str] = None
+    avatar_url: Optional[str] = None
     branch_id: int
     branch_name: str
     branch_code: str
@@ -441,6 +443,12 @@ class DocumentOut(BaseModel):
     page_count: Optional[int] = None
     error_code: Optional[str] = None
     created_at: datetime
+    uploaded_at: Optional[datetime] = None
+    storage_status: Optional[str] = "active"
+    storage_deleted_at: Optional[datetime] = None
+    storage_deletion_reason: Optional[str] = None
+    retention_expires_at: Optional[datetime] = None
+    retention_days_remaining: Optional[int] = None
     uploaded_by: int
     uploader_name: str
     company_id: int
@@ -495,6 +503,12 @@ class DocumentListItem(BaseModel):
     page_count: Optional[int] = None
     error_code: Optional[str] = None
     created_at: datetime
+    uploaded_at: Optional[datetime] = None
+    storage_status: Optional[str] = "active"
+    storage_deleted_at: Optional[datetime] = None
+    storage_deletion_reason: Optional[str] = None
+    retention_expires_at: Optional[datetime] = None
+    retention_days_remaining: Optional[int] = None
     uploaded_by: int
     uploader_name: str
     company_id: int
@@ -547,6 +561,12 @@ class SearchResultItem(BaseModel):
     ocr_status: str
     page_count: Optional[int] = None
     created_at: Optional[str] = None
+    uploaded_at: Optional[str] = None
+    storage_status: Optional[str] = "active"
+    storage_deleted_at: Optional[str] = None
+    storage_deletion_reason: Optional[str] = None
+    retention_expires_at: Optional[str] = None
+    retention_days_remaining: Optional[int] = None
     uploaded_by: int
     uploader_name: str
     company_id: int
@@ -930,6 +950,26 @@ class SystemSettingsUpdatePayload(BaseModel):
     apply_to_existing_companies: Optional[bool] = False
 
 
+class CompanyRetentionOut(BaseModel):
+    company_id: int
+    document_retention_days: int
+    platform_default_days: int
+    is_customized: bool
+    updated_at: Optional[str] = None
+    updated_by: Optional[int] = None
+    updated_by_name: Optional[str] = None
+
+
+class CompanyRetentionUpdate(BaseModel):
+    document_retention_days: int
+
+
+class RetentionSweepRequest(BaseModel):
+    dry_run: bool = True
+    batch_size: int = 100
+    company_id: Optional[int] = None
+
+
 # ── Module 8: Company Admin Portal Schemas ─────────────────────────────────────
 
 class CompanyProfileOut(BaseModel):
@@ -1020,6 +1060,9 @@ class CompanyUserItem(BaseModel):
     email: str
     mobile: Optional[str] = None
     role: str
+    role_code: Optional[str] = None
+    role_name: Optional[str] = None
+    is_custom_role: bool = False
     status: str
     branch_id: int
     branch_name: str
@@ -1096,6 +1139,8 @@ class CompanyInvitationItem(BaseModel):
     branch_code: Optional[str] = None
     invited_role: str
     role: Optional[str] = None
+    role_name: Optional[str] = None
+    is_custom_role: bool = False
     invited_by_name: Optional[str] = None
     expires_at: datetime
     accepted_at: Optional[datetime] = None

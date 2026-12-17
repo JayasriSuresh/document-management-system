@@ -11,6 +11,7 @@ export function getRoleLandingDestination(user, tab = null) {
   if (tab === 'trash') return '/documents?tab=trash';
   if (user.role === 'MASTER_ADMIN') return '/admin/companies';
   if (user.role === 'GLOBAL_ADMIN') return '/company/dashboard';
+  if (user.role === 'UPLOADER') return '/upload';
   return '/documents';
 }
 

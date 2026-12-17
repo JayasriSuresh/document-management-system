@@ -63,6 +63,9 @@ export default function UploadPage() {
   const navigate = useNavigate();
   const [searchParams] = useSearchParams();
   const { user, hasPermission } = useAuth();
+  const isUploaderOnly = user?.role === 'UPLOADER' || (!hasPermission('document.upload') && hasPermission('document.upload_submit'));
+  const [submissionNote, setSubmissionNote] = useState('');
+  const [submissionReceipt, setSubmissionReceipt] = useState(null);
   const initialFolderParam = searchParams.get('folder_id');
   const parsedInitialFolderId = initialFolderParam && /^\d+$/.test(initialFolderParam) ? Number(initialFolderParam) : null;
 
@@ -96,6 +99,13 @@ export default function UploadPage() {
   };
 
   useEffect(() => {
+    if (isUploaderOnly) {
+      api.getUploadSubmissionDocumentTypes()
+        .then((res) => setCompanyDocTypes(Array.isArray(res) ? res : []))
+        .catch(() => setCompanyDocTypes([]))
+        .finally(() => setLoadingDocTypes(false));
+      return;
+    }
     loadStorageQuota();
     api.getCompanyDocumentTypes('upload')
       .then((res) => {
@@ -343,14 +353,281 @@ export default function UploadPage() {
 
   const handleDragOver = (e) => e.preventDefault();
 
+  const handleUploaderSubmit = async (e) => {
+    e.preventDefault();
+    if (!selectedFiles.length) {
+      setValidationError('Please select a PDF, JPEG, or PNG file to submit.');
+      return;
+    }
+    if (companyDocTypes.length > 0 && !selectedDocTypeId) {
+      setValidationError('Please select a Document Type before submitting.');
+      return;
+    }
+    setUploading(true);
+    setGlobalError('');
+    setSubmissionReceipt(null);
+    try {
+      const targetFile = selectedFiles[0];
+      const res = await api.submitUploadForApproval(
+        targetFile,
+        submissionNote,
+        selectedDocTypeId || null,
+        selectedDocType?.supports_invoice_subtype ? invoiceType : ''
+      );
+      setSubmissionReceipt(res);
+      setSelectedFiles([]);
+      setSubmissionNote('');
+      setSelectedDocTypeId('');
+      setInvoiceType('Tax Invoice');
+      if (fileInputRef.current) fileInputRef.current.value = '';
+      if (cameraInputRef.current) cameraInputRef.current.value = '';
+    } catch (err) {
+      setGlobalError(err.message || 'Upload submission failed.');
+    } finally {
+      setUploading(false);
+    }
+  };
+
+  if (isUploaderOnly) {
+    const selectUploaderFile = (file) => {
+      if (!file) return;
+      setValidationError('');
+      setGlobalError('');
+      const ext = file.name.includes('.') ? file.name.slice(file.name.lastIndexOf('.')).toLowerCase() : '';
+      if (!ALLOWED_EXT.includes(ext)) {
+        setValidationError('Unsupported file type. Allowed: PDF, JPEG, PNG.');
+        setSelectedFiles([]);
+        return;
+      }
+      if (file.size > MAX_FILE_SIZE) {
+        setValidationError('File exceeds maximum allowed size of 20 MB.');
+        setSelectedFiles([]);
+        return;
+      }
+      setSelectedFiles([file]);
+    };
+
+    return (
+      <div className="page-content" style={{ maxWidth: '880px', margin: '0 auto' }}>
+        <div className="page-header" style={{ marginBottom: '16px' }}>
+          <div>
+            <h2 className="page-title">Upload Documents</h2>
+            <p style={{ margin: '4px 0 0', fontSize: '13px', color: '#64748b' }}>
+              Submitted files are reviewed by your Branch Administrator before entering the document repository.
+            </p>
+          </div>
+        </div>
+
+        {submissionReceipt && (
+          <div style={{ marginBottom: '16px', padding: '12px 16px', borderRadius: '10px', backgroundColor: '#f0fdf4', border: '1px solid #bbf7d0', color: '#166534', fontSize: '13.5px' }}>
+            <div style={{ fontWeight: 700, marginBottom: '2px' }}>
+              Submission #{submissionReceipt.id} Received — Pending Branch Administrator Approval
+            </div>
+            <div>
+              <strong>{submissionReceipt.original_filename}</strong> ({formatBytes(submissionReceipt.file_size || 0)}) has been queued for review.
+            </div>
+          </div>
+        )}
+
+        {(validationError || globalError) && (
+          <div style={{ marginBottom: '16px', padding: '10px 14px', borderRadius: '8px', backgroundColor: '#fef2f2', border: '1px solid #fecaca', color: '#b91c1c', fontSize: '13px', fontWeight: 600 }}>
+            {validationError || globalError}
+          </div>
+        )}
+
+        <form onSubmit={handleUploaderSubmit} style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}>
+          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(260px, 1fr))', gap: '16px' }}>
+            {/* Card 1: Drag & drop / browse local file */}
+            <div
+              onClick={() => fileInputRef.current?.click()}
+              onDrop={(e) => {
+                e.preventDefault();
+                if (e.dataTransfer?.files?.[0]) selectUploaderFile(e.dataTransfer.files[0]);
+              }}
+              onDragOver={handleDragOver}
+              style={{
+                border: '2px dashed #cbd5e1',
+                borderRadius: '12px',
+                padding: '32px 20px',
+                textAlign: 'center',
+                cursor: 'pointer',
+                backgroundColor: '#ffffff',
+                display: 'flex',
+                flexDirection: 'column',
+                alignItems: 'center',
+                justifyContent: 'center',
+                gap: '8px',
+              }}
+            >
+              <input
+                ref={fileInputRef}
+                type="file"
+                accept=".pdf,.jpg,.jpeg,.png"
+                style={{ display: 'none' }}
+                onChange={(e) => selectUploaderFile(e.target.files?.[0])}
+              />
+              <div style={{ width: '40px', height: '40px', borderRadius: '10px', backgroundColor: '#f1f5f9', color: '#475569', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
+                <IconUploadCloud />
+              </div>
+              <div style={{ fontWeight: 700, fontSize: '15px', color: '#0f172a' }}>
+                Drop document here
+              </div>
+              <div style={{ fontSize: '12.5px', color: '#64748b' }}>
+                or click to browse a file from your device
+              </div>
+              <span style={{ marginTop: '4px', padding: '3px 10px', borderRadius: '999px', backgroundColor: '#fef2f2', color: '#e11d48', fontSize: '11.5px', fontWeight: 700 }}>
+                PDF · JPG · PNG (Max 20 MB)
+              </span>
+            </div>
+
+            {/* Card 2: Camera capture */}
+            <div
+              onClick={() => cameraInputRef.current?.click()}
+              style={{
+                border: '2px dashed #cbd5e1',
+                borderRadius: '12px',
+                padding: '32px 20px',
+                textAlign: 'center',
+                cursor: 'pointer',
+                backgroundColor: '#ffffff',
+                display: 'flex',
+                flexDirection: 'column',
+                alignItems: 'center',
+                justifyContent: 'center',
+                gap: '8px',
+              }}
+            >
+              <input
+                ref={cameraInputRef}
+                type="file"
+                accept="image/jpeg,image/png"
+                capture="environment"
+                style={{ display: 'none' }}
+                onChange={(e) => selectUploaderFile(e.target.files?.[0])}
+              />
+              <div style={{ width: '40px', height: '40px', borderRadius: '10px', backgroundColor: '#f1f5f9', color: '#475569', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
+                <IconCamera />
+              </div>
+              <div style={{ fontWeight: 700, fontSize: '15px', color: '#0f172a' }}>
+                Take a Photo
+              </div>
+              <div style={{ fontSize: '12.5px', color: '#64748b' }}>
+                Use mobile camera or webcam to capture a document
+              </div>
+            </div>
+          </div>
+
+          {selectedFiles[0] && (
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '10px 14px', borderRadius: '8px', backgroundColor: '#ffffff', border: '1px solid #e2e8f0' }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
+                <span style={{ color: '#64748b' }}>
+                  {selectedFiles[0].name.toLowerCase().endsWith('.pdf') ? <IconFilePdf /> : <IconFileImg />}
+                </span>
+                <div>
+                  <div style={{ fontSize: '13.5px', fontWeight: 600, color: '#0f172a' }}>{selectedFiles[0].name}</div>
+                  <div style={{ fontSize: '12px', color: '#64748b' }}>{formatBytes(selectedFiles[0].size)}</div>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  setSelectedFiles([]);
+                  if (fileInputRef.current) fileInputRef.current.value = '';
+                  if (cameraInputRef.current) cameraInputRef.current.value = '';
+                }}
+                style={{ background: 'none', border: 'none', color: '#ef4444', cursor: 'pointer', padding: '4px' }}
+                title="Remove selected file"
+              >
+                <IconTrash />
+              </button>
+            </div>
+          )}
+
+          <div style={{ backgroundColor: '#ffffff', borderRadius: '10px', border: '1px solid #e2e8f0', padding: '16px', display: 'flex', flexDirection: 'column', gap: '12px' }}>
+            <div style={{ display: 'grid', gridTemplateColumns: selectedDocType?.supports_invoice_subtype ? '1fr 1fr' : '1fr', gap: '12px' }}>
+              <div>
+                <label style={{ display: 'block', fontSize: '12px', fontWeight: 600, color: '#334155', marginBottom: '4px' }}>
+                  Document Type * <span style={{ color: '#e11d48' }}>(Required)</span>
+                </label>
+                <select
+                  required={companyDocTypes.length > 0}
+                  disabled={loadingDocTypes}
+                  value={selectedDocTypeId}
+                  onChange={(e) => {
+                    setValidationError('');
+                    setSelectedDocTypeId(e.target.value);
+                  }}
+                  style={{ width: '100%', padding: '8px 10px', borderRadius: '7px', border: '1px solid #cbd5e1', fontSize: '13px', backgroundColor: '#ffffff', boxSizing: 'border-box' }}
+                >
+                  <option value="">-- Choose Document Type (Required) * --</option>
+                  {companyDocTypes.map((dt) => (
+                    <option key={dt.id} value={dt.id}>{dt.name}</option>
+                  ))}
+                </select>
+              </div>
+
+              {selectedDocType?.supports_invoice_subtype && (
+                <div>
+                  <label style={{ display: 'block', fontSize: '12px', fontWeight: 600, color: '#334155', marginBottom: '4px' }}>
+                    Invoice Type
+                  </label>
+                  <select
+                    value={invoiceType}
+                    onChange={(e) => setInvoiceType(e.target.value)}
+                    style={{ width: '100%', padding: '8px 10px', borderRadius: '7px', border: '1px solid #cbd5e1', fontSize: '13px', backgroundColor: '#ffffff', boxSizing: 'border-box' }}
+                  >
+                    {INVOICE_TYPES.map((t) => (
+                      <option key={t} value={t}>{t}</option>
+                    ))}
+                  </select>
+                </div>
+              )}
+            </div>
+
+            <div>
+              <label style={{ display: 'block', fontSize: '12px', fontWeight: 600, color: '#334155', marginBottom: '4px' }}>
+                Note for Branch Administrator (Optional)
+              </label>
+              <textarea
+                rows={2}
+                maxLength={500}
+                placeholder="Optional context about this upload..."
+                value={submissionNote}
+                onChange={(e) => setSubmissionNote(e.target.value)}
+                style={{ width: '100%', padding: '8px 10px', borderRadius: '7px', border: '1px solid #cbd5e1', fontSize: '13px', boxSizing: 'border-box' }}
+              />
+            </div>
+
+            <div style={{ display: 'flex', justifyContent: 'flex-end' }}>
+              <button
+                type="submit"
+                disabled={uploading || selectedFiles.length === 0 || (companyDocTypes.length > 0 && !selectedDocTypeId)}
+                style={{
+                  padding: '10px 18px',
+                  borderRadius: '8px',
+                  border: 'none',
+                  backgroundColor: '#ef233c',
+                  color: '#ffffff',
+                  fontSize: '13.5px',
+                  fontWeight: 600,
+                  cursor: uploading || selectedFiles.length === 0 || (companyDocTypes.length > 0 && !selectedDocTypeId) ? 'not-allowed' : 'pointer',
+                  opacity: uploading || selectedFiles.length === 0 || (companyDocTypes.length > 0 && !selectedDocTypeId) ? 0.65 : 1,
+                }}
+              >
+                {uploading ? 'Submitting...' : 'Submit for Branch Admin Approval'}
+              </button>
+            </div>
+          </div>
+        </form>
+      </div>
+    );
+  }
+
   return (
     <div className="page-content">
       <div className="page-header">
         <div>
           <h2 className="page-title">Upload Documents</h2>
-          <p className="page-subtitle">
-            Supported formats: PDF, JPEG, PNG &middot; Max 20 MB per file &middot; Up to 10 files per batch
-          </p>
         </div>
         <button className="btn btn-secondary" onClick={() => navigate('/')}>Back</button>
       </div>

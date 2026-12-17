@@ -169,35 +169,54 @@ class MfaService:
             return True
 
         # Check if user has active GLOBAL_ADMIN role via primary role or assignment
+        from sqlalchemy import func, or_
+        from app.models import Branch, CompanyRole, UserBranchAssignment, UserRoleAssignment
+
+        company = db.query(Company).filter_by(id=user.company_id).first() if user.company_id else None
+        is_enforced = ((getattr(company, "rbac_mode", "legacy") or "legacy").strip().lower() == "enforced") if company else False
+
         is_global_admin = False
-        if getattr(user.role, "value", user.role) == "GLOBAL_ADMIN":
+        if not is_enforced and getattr(user.role, "value", user.role) == "GLOBAL_ADMIN":
             is_global_admin = True
         else:
-            from app.models import UserRoleAssignment
-            has_ga = db.query(UserRoleAssignment.id).filter(
-                UserRoleAssignment.user_id == user.id,
-                UserRoleAssignment.role == "GLOBAL_ADMIN",
-            ).first()
+            has_ga = (
+                db.query(UserRoleAssignment.id)
+                .outerjoin(CompanyRole, UserRoleAssignment.role_id == CompanyRole.id)
+                .filter(
+                    UserRoleAssignment.user_id == user.id,
+                    UserRoleAssignment.status == "active",
+                    or_(
+                        UserRoleAssignment.role == "GLOBAL_ADMIN",
+                        CompanyRole.code == "GLOBAL_ADMIN",
+                    ),
+                )
+                .first()
+            )
             if has_ga:
                 is_global_admin = True
 
         if is_global_admin and policy.get("enforce_company_admin", False):
             return True
 
-        if user.company_id:
-            company = db.query(Company).filter_by(id=user.company_id).first()
-            if company and company.mfa_required_for_all:
-                return True
+        if company and company.mfa_required_for_all:
+            return True
 
         # 4. Multi-Branch: if primary branch or any assigned active branch mandates MFA -> mandatory
-        from app.models import Branch, UserRoleAssignment
         branch_ids = set()
         if user.branch_id:
             branch_ids.add(user.branch_id)
+        for (bid,) in (
+            db.query(UserBranchAssignment.branch_id)
+            .filter(UserBranchAssignment.user_id == user.id)
+            .all()
+        ):
+            if bid:
+                branch_ids.add(int(bid))
         for (scope_id,) in (
             db.query(UserRoleAssignment.scope_id)
             .filter(
                 UserRoleAssignment.user_id == user.id,
+                UserRoleAssignment.status == "active",
                 UserRoleAssignment.scope_type == "branch",
             )
             .all()
@@ -211,7 +230,7 @@ class MfaService:
                 .filter(
                     Branch.id.in_(branch_ids),
                     Branch.company_id == user.company_id,
-                    Branch.status == "active",
+                    func.lower(func.trim(Branch.status)) == "active",
                     Branch.mfa_required_for_all.is_(True),
                 )
                 .first()

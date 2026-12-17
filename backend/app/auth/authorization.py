@@ -121,7 +121,7 @@ def can(
 
     # ── Own-Document Scope (Uploader / Staff 30-Day Policy) ───────────────────
     # Restricted to: same company + same branch(es) + own uploads + uploaded within 30 days
-    if DOCUMENT_VIEW_OWN in ctx.permissions or (not is_enforced and ctx.role in (ROLE_STAFF, ROLE_UPLOADER)):
+    if DOCUMENT_VIEW_OWN in ctx.permissions or (not is_enforced and ctx.role == ROLE_STAFF):
         # 1. Branch check
         allowed_branches = ctx.assigned_branch_ids if is_enforced else {ctx.branch_id}
         if res_branch_id is not None and res_branch_id not in allowed_branches:
@@ -199,7 +199,7 @@ def scope_filter(
         return query
 
     # 5. Own-Document Scope (UPLOADER / STAFF)
-    if DOCUMENT_VIEW_OWN in ctx.permissions or (not is_enforced and ctx.role in (ROLE_STAFF, ROLE_UPLOADER)):
+    if DOCUMENT_VIEW_OWN in ctx.permissions or (not is_enforced and ctx.role == ROLE_STAFF):
         if hasattr(model, "branch_id"):
             if is_enforced:
                 query = query.filter(model.branch_id.in_(ctx.assigned_branch_ids))

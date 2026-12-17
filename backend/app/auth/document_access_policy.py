@@ -46,6 +46,13 @@ class DocumentAccessPolicy:
         Returns the document if authorized, or raises HTTPException (404/403).
         """
         # Master Admin has no document access
+    @staticmethod
+    def _evaluate_document_access(
+        ctx: Union[AuthContext, MasterAdminContext],
+        permission: str,
+        document: Optional[Document],
+        allow_deleted: bool = False,
+    ) -> Document:
         if isinstance(ctx, MasterAdminContext):
             raise HTTPException(
                 status_code=status.HTTP_404_NOT_FOUND,
@@ -97,8 +104,8 @@ class DocumentAccessPolicy:
                     detail="Document not found",
                 )
         else:
-            # Uploader / Staff scope: own uploads only within assigned branch(es)
-            if is_enforced and "document.view_own" not in ctx.permissions:
+            # Staff scope: own uploads only within assigned branch(es)
+            if (is_enforced or ctx.role == UserRole.UPLOADER) and "document.view_own" not in ctx.permissions:
                 raise HTTPException(
                     status_code=status.HTTP_404_NOT_FOUND,
                     detail="Document not found",
@@ -139,7 +146,54 @@ class DocumentAccessPolicy:
         return document
 
     @staticmethod
-    def verify_invoice_access(
+    def verify_document_access(
+        ctx: Union[AuthContext, MasterAdminContext],
+        permission: str,
+        document: Optional[Document],
+        allow_deleted: bool = False,
+    ) -> Document:
+        """
+        Authoritatively verify that `ctx` has `permission` on `document`.
+        Returns `document` if authorized, otherwise raises HTTP 404 or 403.
+        In `shadow` mode, runs an observational Dynamic RBAC resource comparison
+        without altering the legacy outcome.
+        """
+        if getattr(ctx, "rbac_mode", "legacy") == "shadow" and isinstance(ctx, AuthContext) and document is not None:
+            from app.auth.dynamic_rbac import run_resource_shadow_comparison
+
+            raised_exc: Optional[HTTPException] = None
+            try:
+                res_doc = DocumentAccessPolicy._evaluate_document_access(
+                    ctx, permission, document, allow_deleted=allow_deleted
+                )
+                legacy_allowed = True
+            except HTTPException as exc:
+                raised_exc = exc
+                legacy_allowed = False
+                res_doc = document
+
+            run_resource_shadow_comparison(
+                ctx,
+                resource_type="document",
+                permission_code=permission,
+                legacy_allowed=legacy_allowed,
+                dynamic_check=lambda sctx: bool(
+                    DocumentAccessPolicy._evaluate_document_access(
+                        sctx, permission, document, allow_deleted=allow_deleted
+                    )
+                ),
+                target_branch_id=getattr(document, "branch_id", None),
+            )
+            if raised_exc is not None:
+                raise raised_exc
+            return res_doc
+
+        return DocumentAccessPolicy._evaluate_document_access(
+            ctx, permission, document, allow_deleted=allow_deleted
+        )
+
+    @staticmethod
+    def _evaluate_invoice_access(
         ctx: Union[AuthContext, MasterAdminContext],
         permission: str,
         invoice: Optional[Invoice],
@@ -248,6 +302,45 @@ class DocumentAccessPolicy:
                     )
 
         return invoice
+
+    @staticmethod
+    def verify_invoice_access(
+        ctx: Union[AuthContext, MasterAdminContext],
+        permission: str,
+        invoice: Optional[Invoice],
+    ) -> Invoice:
+        """
+        Authoritatively verify that `ctx` has `permission` on `invoice`.
+        In `shadow` mode, runs an observational Dynamic RBAC resource comparison
+        without altering the legacy outcome.
+        """
+        if getattr(ctx, "rbac_mode", "legacy") == "shadow" and isinstance(ctx, AuthContext) and invoice is not None:
+            from app.auth.dynamic_rbac import run_resource_shadow_comparison
+
+            raised_exc: Optional[HTTPException] = None
+            try:
+                res_inv = DocumentAccessPolicy._evaluate_invoice_access(ctx, permission, invoice)
+                legacy_allowed = True
+            except HTTPException as exc:
+                raised_exc = exc
+                legacy_allowed = False
+                res_inv = invoice
+
+            run_resource_shadow_comparison(
+                ctx,
+                resource_type="invoice",
+                permission_code=permission,
+                legacy_allowed=legacy_allowed,
+                dynamic_check=lambda sctx: bool(
+                    DocumentAccessPolicy._evaluate_invoice_access(sctx, permission, invoice)
+                ),
+                target_branch_id=getattr(invoice, "branch_id", None),
+            )
+            if raised_exc is not None:
+                raise raised_exc
+            return res_inv
+
+        return DocumentAccessPolicy._evaluate_invoice_access(ctx, permission, invoice)
 
     @staticmethod
     def apply_query_scope(

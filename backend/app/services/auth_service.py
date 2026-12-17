@@ -210,6 +210,7 @@ class AuthService:
                 role="MASTER_ADMIN",
                 portal="platform",
                 status=admin.status.value,
+                avatar_url=admin.avatar_url,
             )
 
             return {
@@ -452,6 +453,7 @@ class AuthService:
             company_name=company_name,
             company_display_name=company_display_name,
             company_logo_url=company_logo_url,
+            avatar_url=user.avatar_url,
             branch_id=user.branch_id,
             branch_name=branch_name,
             branch_code=branch_code,

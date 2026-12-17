@@ -13,6 +13,7 @@ export default function ConfirmModal({
   cancelText = 'Cancel',
   variant = 'primary', // 'primary' | 'success' | 'danger' | 'warning'
   loading = false,
+  disabled = false,
   onConfirm,
   onCancel,
 }) {
@@ -212,7 +213,7 @@ export default function ConfirmModal({
           <button
             type="button"
             onClick={onConfirm}
-            disabled={loading}
+            disabled={loading || disabled}
             style={{
               padding: '9px 18px',
               borderRadius: '7px',
@@ -221,7 +222,8 @@ export default function ConfirmModal({
               color: '#ffffff',
               fontWeight: 600,
               fontSize: '13px',
-              cursor: loading ? 'not-allowed' : 'pointer',
+              opacity: (loading || disabled) ? 0.55 : 1,
+              cursor: (loading || disabled) ? 'not-allowed' : 'pointer',
               display: 'inline-flex',
               alignItems: 'center',
               gap: '6px',
@@ -229,10 +231,10 @@ export default function ConfirmModal({
               transition: 'background-color 0.15s',
             }}
             onMouseOver={(e) => {
-              if (!loading) e.currentTarget.style.backgroundColor = currentTheme.buttonHover;
+              if (!loading && !disabled) e.currentTarget.style.backgroundColor = currentTheme.buttonHover;
             }}
             onMouseOut={(e) => {
-              if (!loading) e.currentTarget.style.backgroundColor = currentTheme.buttonBg;
+              if (!loading && !disabled) e.currentTarget.style.backgroundColor = currentTheme.buttonBg;
             }}
           >
             {loading && (

@@ -59,6 +59,7 @@ class AuthContext:
     branch_code: str
     company_display_name: Optional[str] = None
     company_logo_url: Optional[str] = None
+    user_avatar_url: Optional[str] = None
     status: AccountStatus = AccountStatus.ACTIVE
     token_version: int = 1
     permissions: Set[str] = field(default_factory=set)
@@ -243,8 +244,6 @@ def resolve_user_permissions_and_assignments(user: User, db: Session):
         if user.role:
             legacy_role = user.role.value if hasattr(user.role, "value") else str(user.role)
             roles.add(legacy_role)
-            if legacy_role == "STAFF":
-                roles.add(ROLE_UPLOADER)
 
     # ── Enforce Uploader Invariant ──────────────────────────────────────────
     # An Uploader must have one and only one branch assignment, no company assignment
@@ -417,6 +416,7 @@ def _build_auth_context(
         company_name=company.name,
         company_display_name=company.display_name,
         company_logo_url=company.logo_url,
+        user_avatar_url=user.avatar_url,
         company_code=company.code,
         company_status=company.status,
         branch_id=branch.id,

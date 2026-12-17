@@ -6,7 +6,10 @@ import {
   ASSIGNMENT_STATUS_BADGE,
   REQUEST_STATUS_BADGE,
   formatRbacError,
+  formatRequestType,
   getPermissionUnavailabilityReason,
+  getReadablePermission,
+  groupPermissionCodesByCategory,
   groupPermissionsByCategory,
   isPermissionSelectableForScope,
 } from '../utils/rbacHelpers';
@@ -68,6 +71,7 @@ export default function CompanyRbacView({ section = 'roles', branchesList = [], 
     permissions: [],
     reason: '',
   });
+  const [roleModalError, setRoleModalError] = useState('');
   const [rolePermSearch, setRolePermSearch] = useState('');
   const [roleSaving, setRoleSaving] = useState(false);
 
@@ -120,6 +124,7 @@ export default function CompanyRbacView({ section = 'roles', branchesList = [], 
       reason: '',
     });
     setRolePermSearch('');
+    setRoleModalError('');
     setRoleModalMode('create');
   };
 
@@ -135,6 +140,7 @@ export default function CompanyRbacView({ section = 'roles', branchesList = [], 
       reason: '',
     });
     setRolePermSearch('');
+    setRoleModalError('');
     setRoleModalMode('edit');
   };
 
@@ -152,6 +158,7 @@ export default function CompanyRbacView({ section = 'roles', branchesList = [], 
   const handleSaveRole = async (e) => {
     e.preventDefault();
     setRoleSaving(true);
+    setRoleModalError('');
     try {
       if (roleModalMode === 'create') {
         const created = await api.createCompanyRbacRole({
@@ -181,7 +188,9 @@ export default function CompanyRbacView({ section = 'roles', branchesList = [], 
         }
       }
     } catch (err) {
-      notify(formatRbacError(err, 'Failed to save role.'), 'error');
+      const msg = formatRbacError(err, 'Failed to save role.');
+      setRoleModalError(msg);
+      notify(msg, 'error');
       if (err?.status === 409) loadRoles();
     } finally {
       setRoleSaving(false);
@@ -358,6 +367,7 @@ export default function CompanyRbacView({ section = 'roles', branchesList = [], 
   const [decisionReason, setDecisionReason] = useState('');
   const [decisionTotp, setDecisionTotp] = useState('');
   const [deciding, setDeciding] = useState(false);
+  const [expandedReqIds, setExpandedReqIds] = useState({});
 
   const loadRequests = useCallback(async () => {
     setRequestsLoading(true);
@@ -389,7 +399,9 @@ export default function CompanyRbacView({ section = 'roles', branchesList = [], 
     try {
       const { mode, req } = decisionModal;
       const payload = {
-        decision_reason: decisionReason.trim(),
+        decision_reason: mode === 'approve'
+          ? 'Approved by Company Administrator'
+          : decisionReason.trim(),
         ...(mode === 'approve' && decisionTotp.trim() ? { totp_code: decisionTotp.trim() } : {}),
       };
       if (mode === 'approve') {
@@ -403,6 +415,7 @@ export default function CompanyRbacView({ section = 'roles', branchesList = [], 
       setDecisionReason('');
       setDecisionTotp('');
       loadRequests();
+      window.dispatchEvent(new Event('rbac-requests-updated'));
     } catch (err) {
       setDecisionModal(null);
       notify(formatRbacError(err, 'Failed to process request decision.'), 'error');
@@ -422,9 +435,17 @@ export default function CompanyRbacView({ section = 'roles', branchesList = [], 
   }, [roles, roleSearch]);
 
   const groupedRolePerms = useMemo(
-    () => groupPermissionsByCategory(permPolicy?.items || [], rolePermSearch),
+    () => groupPermissionsByCategory((permPolicy?.items || []).filter((item) => !item.platform_prohibited), rolePermSearch),
     [permPolicy, rolePermSearch]
   );
+
+  const permCatalogMap = useMemo(() => {
+    const map = {};
+    for (const item of permPolicy?.items || []) {
+      map[item.code] = item;
+    }
+    return map;
+  }, [permPolicy]);
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: '1rem' }}>
@@ -464,29 +485,26 @@ export default function CompanyRbacView({ section = 'roles', branchesList = [], 
       {/* ── SECTION: ROLES ──────────────────────────────────────────────── */}
       {section === 'roles' && (
         <>
-          <div className="card" style={{ padding: '1rem 1.25rem', display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '0.75rem' }}>
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '0.75rem', borderBottom: '1px solid #e2e8f0', paddingBottom: '14px' }}>
             <div>
-              <h2 style={{ margin: 0, fontSize: '1.125rem', fontWeight: 700 }}>Company Roles & Permissions</h2>
-              <p style={{ margin: '0.2rem 0 0', fontSize: '0.8125rem', color: '#64748b' }}>
-                Manage custom roles within your company delegation policy (Policy v{permPolicy?.admin_policy_version || 1}).
-              </p>
+              <h2 style={{ margin: 0, fontSize: '20px', fontWeight: 700, color: '#0f172a', letterSpacing: '-0.01em' }}>Company Roles & Permissions</h2>
             </div>
-            <button type="button" className="btn btn-primary" onClick={openCreateRoleModal}>
+            <button type="button" className="btn btn-primary" onClick={openCreateRoleModal} style={{ padding: '0.55rem 1.1rem', borderRadius: '8px', fontWeight: 600, fontSize: '13px' }}>
               + Create Custom Role
             </button>
           </div>
 
-          <div className="card" style={{ padding: '1rem 1.25rem', display: 'flex', flexDirection: 'column', gap: '0.85rem' }}>
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '0.75rem' }}>
+          <div style={{ backgroundColor: '#ffffff', border: '1px solid #e2e8f0', borderRadius: '12px', overflow: 'hidden', boxShadow: '0 1px 3px rgba(15, 23, 42, 0.05)' }}>
+            <div style={{ padding: '0.9rem 1.25rem', backgroundColor: '#f8fafc', borderBottom: '1px solid #e2e8f0', display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '0.75rem' }}>
               <input
                 type="search"
                 value={roleSearch}
                 onChange={(e) => setRoleSearch(e.target.value)}
                 placeholder="Search role name, code, or description..."
                 aria-label="Search roles"
-                style={{ padding: '0.45rem 0.75rem', border: '1px solid #cbd5e1', borderRadius: '6px', minWidth: '240px' }}
+                style={{ padding: '0.5rem 0.85rem', border: '1px solid #cbd5e1', borderRadius: '8px', backgroundColor: '#ffffff', fontSize: '13px', flex: '1 1 260px', maxWidth: '380px' }}
               />
-              <label style={{ display: 'flex', alignItems: 'center', gap: '0.4rem', fontSize: '0.8125rem', color: '#334155', cursor: 'pointer' }}>
+              <label style={{ display: 'flex', alignItems: 'center', gap: '0.45rem', fontSize: '13px', fontWeight: 500, color: '#334155', cursor: 'pointer' }}>
                 <input
                   type="checkbox"
                   checked={includeRetired}
@@ -497,74 +515,102 @@ export default function CompanyRbacView({ section = 'roles', branchesList = [], 
             </div>
 
             {rolesLoading ? (
-              <div style={{ padding: '2rem', textAlign: 'center', color: '#64748b' }}>Loading roles...</div>
+              <div style={{ padding: '2.5rem', textAlign: 'center', color: '#64748b', fontSize: '13px' }}>Loading roles...</div>
             ) : rolesError ? (
-              <div style={{ padding: '1rem', color: '#991b1b' }}>
+              <div style={{ padding: '1.25rem', color: '#991b1b', fontSize: '13px' }}>
                 {rolesError} <button type="button" className="btn btn-secondary" onClick={loadRoles}>Retry</button>
               </div>
             ) : filteredRoles.length === 0 ? (
-              <div style={{ padding: '2rem', textAlign: 'center', color: '#64748b' }}>No roles found.</div>
+              <div style={{ padding: '2.5rem', textAlign: 'center', color: '#64748b', fontSize: '13px' }}>No roles found.</div>
             ) : (
               <div style={{ overflowX: 'auto' }}>
-                <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '0.8125rem' }}>
+                <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '13px' }}>
                   <thead>
-                    <tr style={{ textAlign: 'left', borderBottom: '1px solid #e2e8f0', color: '#64748b' }}>
-                      <th style={{ padding: '0.55rem 0.75rem' }}>Role</th>
-                      <th style={{ padding: '0.55rem 0.75rem' }}>Scope / Owner</th>
-                      <th style={{ padding: '0.55rem 0.75rem' }}>Status</th>
-                      <th style={{ padding: '0.55rem 0.75rem' }}>Version</th>
-                      <th style={{ padding: '0.55rem 0.75rem' }}>Active Users</th>
-                      <th style={{ padding: '0.55rem 0.75rem', textAlign: 'right' }}>Actions</th>
+                    <tr style={{ textAlign: 'left', backgroundColor: '#f8fafc', borderBottom: '1px solid #e2e8f0', color: '#64748b', fontSize: '11px', textTransform: 'uppercase', letterSpacing: '0.4px' }}>
+                      <th style={{ padding: '0.75rem 1.25rem' }}>Role</th>
+                      <th style={{ padding: '0.75rem 1rem' }}>Scope &amp; Type</th>
+                      <th style={{ padding: '0.75rem 1rem' }}>Status</th>
+                      <th style={{ padding: '0.75rem 1rem' }}>Version</th>
+                      <th style={{ padding: '0.75rem 1rem' }}>Active Users</th>
+                      <th style={{ padding: '0.75rem 1.25rem', textAlign: 'right' }}>Actions</th>
                     </tr>
                   </thead>
                   <tbody>
                     {filteredRoles.map((r) => {
                       const isSystem = r.owner_type === 'system';
+                      const scopeLabel = r.scope_type === 'company' ? 'Company-Wide' : 'Branch-Scoped';
+                      const ownerLabel = isSystem ? 'System' : 'Custom';
                       return (
                         <tr key={r.id} style={{ borderBottom: '1px solid #f1f5f9' }}>
-                          <td style={{ padding: '0.6rem 0.75rem' }}>
-                            <div style={{ fontWeight: 700, color: '#0f172a' }}>{r.name}</div>
-                            <div style={{ fontFamily: 'monospace', fontSize: '0.75rem', color: '#64748b' }}>{r.code}</div>
-                            {r.description && <div style={{ fontSize: '0.75rem', color: '#64748b', marginTop: '2px' }}>{r.description}</div>}
+                          <td style={{ padding: '0.85rem 1.25rem' }}>
+                            <div style={{ fontWeight: 700, color: '#0f172a', fontSize: '13.5px' }}>{r.name}</div>
+                            {r.description && <div style={{ fontSize: '12px', color: '#64748b', marginTop: '2px' }}>{r.description}</div>}
+                            {!isSystem && (
+                              <div style={{ fontFamily: 'ui-monospace, monospace', fontSize: '11px', color: '#94a3b8', marginTop: '2px' }}>{r.code}</div>
+                            )}
                           </td>
-                          <td style={{ padding: '0.6rem 0.75rem' }}>
-                            <span style={{ padding: '2px 7px', borderRadius: '999px', backgroundColor: '#f1f5f9', fontSize: '0.72rem', fontWeight: 600 }}>
-                              {r.scope_type} · {r.owner_type}
-                            </span>
+                          <td style={{ padding: '0.85rem 1rem' }}>
+                            <div style={{ display: 'flex', flexWrap: 'wrap', gap: '4px', alignItems: 'center' }}>
+                              <span style={{
+                                padding: '2px 8px',
+                                borderRadius: '999px',
+                                backgroundColor: r.scope_type === 'company' ? '#fef2f2' : '#eff6ff',
+                                color: r.scope_type === 'company' ? '#b91c1c' : '#1d4ed8',
+                                border: `1px solid ${r.scope_type === 'company' ? '#fecaca' : '#bfdbfe'}`,
+                                fontSize: '11px',
+                                fontWeight: 600,
+                              }}>
+                                {scopeLabel}
+                              </span>
+                              <span style={{
+                                padding: '2px 8px',
+                                borderRadius: '999px',
+                                backgroundColor: isSystem ? '#f1f5f9' : '#f5f3ff',
+                                color: isSystem ? '#475569' : '#6d28d9',
+                                fontSize: '11px',
+                                fontWeight: 600,
+                              }}>
+                                {ownerLabel}
+                              </span>
+                            </div>
                             {r.owner_branch_id && (
-                              <div style={{ fontSize: '0.72rem', color: '#64748b', marginTop: '2px' }}>
+                              <div style={{ fontSize: '11.5px', color: '#64748b', marginTop: '4px' }}>
                                 {branchNameById[r.owner_branch_id] || `Branch #${r.owner_branch_id}`}
                               </div>
                             )}
                           </td>
-                          <td style={{ padding: '0.6rem 0.75rem' }}>
+                          <td style={{ padding: '0.85rem 1rem' }}>
                             <span style={{
-                              padding: '2px 8px',
+                              padding: '3px 9px',
                               borderRadius: '999px',
                               backgroundColor: r.is_active ? '#dcfce7' : '#f1f5f9',
                               color: r.is_active ? '#166534' : '#475569',
-                              fontSize: '0.72rem',
-                              fontWeight: 600,
+                              fontSize: '11.5px',
+                              fontWeight: 700,
                             }}>
                               {r.is_active ? 'Active' : 'Retired'}
                             </span>
                           </td>
-                          <td style={{ padding: '0.6rem 0.75rem', fontWeight: 600 }}>v{r.version}</td>
-                          <td style={{ padding: '0.6rem 0.75rem' }}>{r.assigned_user_count}</td>
-                          <td style={{ padding: '0.6rem 0.75rem', textAlign: 'right' }}>
-                            <div style={{ display: 'inline-flex', gap: '0.4rem' }}>
-                              <button type="button" className="btn btn-secondary" onClick={() => openRoleDetail(r.id)}>
+                          <td style={{ padding: '0.85rem 1rem' }}>
+                            <span style={{ padding: '2px 7px', borderRadius: '6px', backgroundColor: '#f8fafc', border: '1px solid #e2e8f0', fontSize: '12px', fontWeight: 600, color: '#334155' }}>
+                              v{r.version}
+                            </span>
+                          </td>
+                          <td style={{ padding: '0.85rem 1rem', fontWeight: 600, color: '#334155' }}>{r.assigned_user_count}</td>
+                          <td style={{ padding: '0.85rem 1.25rem', textAlign: 'right' }}>
+                            <div style={{ display: 'inline-flex', gap: '6px' }}>
+                              <button type="button" className="btn btn-secondary" style={{ fontSize: '12px', padding: '5px 10px', borderRadius: '6px' }} onClick={() => openRoleDetail(r.id)}>
                                 Details
                               </button>
                               {!isSystem && r.is_active && (
                                 <>
-                                  <button type="button" className="btn btn-secondary" onClick={() => openEditRoleModal(r)}>
+                                  <button type="button" className="btn btn-secondary" style={{ fontSize: '12px', padding: '5px 10px', borderRadius: '6px' }} onClick={() => openEditRoleModal(r)}>
                                     Edit
                                   </button>
                                   <button
                                     type="button"
                                     className="btn btn-secondary"
-                                    style={{ color: '#b91c1c', borderColor: '#fecaca' }}
+                                    style={{ color: '#b91c1c', borderColor: '#fecaca', backgroundColor: '#fff5f5', fontSize: '12px', padding: '5px 10px', borderRadius: '6px' }}
                                     onClick={() => { setRetireTarget(r); setRetireReason(''); }}
                                   >
                                     Retire
@@ -582,60 +628,115 @@ export default function CompanyRbacView({ section = 'roles', branchesList = [], 
             )}
 
             {rolesTotal > 25 && (
-              <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '0.5rem', alignItems: 'center' }}>
+              <div style={{ padding: '0.75rem 1.25rem', borderTop: '1px solid #e2e8f0', display: 'flex', justifyContent: 'flex-end', gap: '0.5rem', alignItems: 'center' }}>
                 <button type="button" className="btn btn-secondary" disabled={rolesPage <= 1} onClick={() => setRolesPage((p) => p - 1)}>Previous</button>
-                <span style={{ fontSize: '0.8rem', color: '#64748b' }}>Page {rolesPage}</span>
+                <span style={{ fontSize: '12.5px', color: '#64748b' }}>Page {rolesPage}</span>
                 <button type="button" className="btn btn-secondary" disabled={rolesPage * 25 >= rolesTotal} onClick={() => setRolesPage((p) => p + 1)}>Next</button>
               </div>
             )}
           </div>
 
-          {/* Role Detail & Version History Drawer/Card */}
+          {/* Role Detail & Version History Modal */}
           {(detailLoading || selectedRoleDetail) && (
-            <div className="card" style={{ padding: '1.25rem', borderColor: '#cbd5e1' }}>
-              {detailLoading ? (
-                <div style={{ color: '#64748b' }}>Loading role details...</div>
-              ) : selectedRoleDetail && (
-                <div style={{ display: 'flex', flexDirection: 'column', gap: '1rem' }}>
-                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                    <div>
-                      <h3 style={{ margin: 0, fontSize: '1rem', fontWeight: 700 }}>
-                        {selectedRoleDetail.role.name} (<code>{selectedRoleDetail.role.code}</code>) — v{selectedRoleDetail.role.version}
-                      </h3>
-                      <p style={{ margin: '0.2rem 0 0', fontSize: '0.8rem', color: '#64748b' }}>
-                        Scope: {selectedRoleDetail.role.scope_type} · Owner: {selectedRoleDetail.role.owner_type} · Status: {selectedRoleDetail.role.is_active ? 'Active' : 'Retired'}
-                      </p>
+            <div
+              onClick={() => { if (!detailLoading) setSelectedRoleDetail(null); }}
+              style={{
+                position: 'fixed',
+                inset: 0,
+                backgroundColor: 'rgba(15, 23, 42, 0.55)',
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'center',
+                padding: '16px',
+                zIndex: 2000,
+              }}
+            >
+              <div
+                onClick={(e) => e.stopPropagation()}
+                style={{
+                  backgroundColor: '#ffffff',
+                  borderRadius: '12px',
+                  boxShadow: '0 20px 50px rgba(15, 23, 42, 0.25)',
+                  border: '1px solid #e2e8f0',
+                  maxWidth: '720px',
+                  width: '92vw',
+                  maxHeight: '85vh',
+                  overflowY: 'auto',
+                  padding: '1.5rem',
+                }}
+              >
+                {detailLoading ? (
+                  <div style={{ color: '#64748b', padding: '1rem 0' }}>Loading role details...</div>
+                ) : selectedRoleDetail && (
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: '1rem' }}>
+                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', borderBottom: '1px solid #e2e8f0', paddingBottom: '0.75rem' }}>
+                      <div>
+                        <h3 style={{ margin: 0, fontSize: '1.05rem', fontWeight: 700 }}>
+                          {selectedRoleDetail.role.name} (<code>{selectedRoleDetail.role.code}</code>) — v{selectedRoleDetail.role.version}
+                        </h3>
+                        <p style={{ margin: '0.25rem 0 0', fontSize: '0.8rem', color: '#64748b' }}>
+                          Scope: {selectedRoleDetail.role.scope_type} · Owner: {selectedRoleDetail.role.owner_type} · Status: {selectedRoleDetail.role.is_active ? 'Active' : 'Retired'}
+                        </p>
+                      </div>
+                      <button type="button" className="btn btn-secondary" onClick={() => setSelectedRoleDetail(null)}>
+                        Close
+                      </button>
                     </div>
-                    <button type="button" className="btn btn-secondary" onClick={() => setSelectedRoleDetail(null)}>
-                      Close Details
-                    </button>
-                  </div>
 
                   <div>
-                    <h4 style={{ margin: '0 0 0.4rem', fontSize: '0.85rem', fontWeight: 700 }}>
+                    <h4 style={{ margin: '0 0 0.5rem', fontSize: '0.85rem', fontWeight: 700, color: '#0f172a' }}>
                       Current Permissions ({selectedRoleDetail.role.permissions?.length || 0})
                     </h4>
-                    <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.35rem' }}>
-                      {(selectedRoleDetail.role.permissions || []).map((p) => (
-                        <span key={p} style={{ padding: '2px 8px', borderRadius: '6px', backgroundColor: '#f1f5f9', fontFamily: 'monospace', fontSize: '0.75rem' }}>
-                          {p}
-                        </span>
+                    <div style={{ display: 'flex', flexDirection: 'column', gap: '0.65rem' }}>
+                      {groupPermissionCodesByCategory(selectedRoleDetail.role.permissions || [], permCatalogMap).map(({ category, items }) => (
+                        <div
+                          key={category}
+                          style={{
+                            padding: '0.65rem 0.85rem',
+                            border: '1px solid #e2e8f0',
+                            borderRadius: '8px',
+                            backgroundColor: '#f8fafc',
+                          }}
+                        >
+                          <div style={{ fontSize: '0.75rem', fontWeight: 700, color: '#475569', textTransform: 'uppercase', letterSpacing: '0.4px', marginBottom: '0.4rem' }}>
+                            {category} ({items.length})
+                          </div>
+                          <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.35rem' }}>
+                            {items.map((item) => (
+                              <span
+                                key={item.code}
+                                style={{
+                                  padding: '3px 9px',
+                                  borderRadius: '6px',
+                                  backgroundColor: '#ffffff',
+                                  border: '1px solid #e2e8f0',
+                                  color: '#1e293b',
+                                  fontSize: '0.78rem',
+                                  lineHeight: 1.35,
+                                }}
+                              >
+                                {item.label}
+                              </span>
+                            ))}
+                          </div>
+                        </div>
                       ))}
                     </div>
                   </div>
 
                   <div>
-                    <h4 style={{ margin: '0 0 0.4rem', fontSize: '0.85rem', fontWeight: 700 }}>
+                    <h4 style={{ margin: '0 0 0.5rem', fontSize: '0.85rem', fontWeight: 700, color: '#0f172a' }}>
                       Immutable Version History ({selectedRoleDetail.versions?.length || 0})
                     </h4>
                     <div style={{ display: 'flex', flexDirection: 'column', gap: '0.5rem' }}>
                       {(selectedRoleDetail.versions || []).map((v) => (
-                        <div key={v.version} style={{ padding: '0.6rem 0.8rem', border: '1px solid #e2e8f0', borderRadius: '6px', backgroundColor: '#f8fafc', fontSize: '0.8rem' }}>
-                          <div style={{ fontWeight: 700 }}>
+                        <div key={v.version} style={{ padding: '0.65rem 0.85rem', border: '1px solid #e2e8f0', borderRadius: '8px', backgroundColor: '#f8fafc', fontSize: '0.8rem' }}>
+                          <div style={{ fontWeight: 700, color: '#0f172a' }}>
                             Version v{v.version} — {v.change_reason || 'Snapshot'}
                           </div>
-                          <div style={{ fontSize: '0.75rem', color: '#64748b', marginTop: '2px' }}>
-                            Permissions ({v.permissions?.length || 0}): {(v.permissions || []).join(', ')}
+                          <div style={{ fontSize: '0.76rem', color: '#475569', marginTop: '4px', lineHeight: 1.45 }}>
+                            {(v.permissions || []).length} permissions:{' '}
+                            {(v.permissions || []).map((code) => getReadablePermission(code, permCatalogMap).label).join(' · ')}
                           </div>
                         </div>
                       ))}
@@ -643,6 +744,7 @@ export default function CompanyRbacView({ section = 'roles', branchesList = [], 
                   </div>
                 </div>
               )}
+              </div>
             </div>
           )}
         </>
@@ -650,147 +752,157 @@ export default function CompanyRbacView({ section = 'roles', branchesList = [], 
 
       {/* ── SECTION: USER ROLE ASSIGNMENTS ──────────────────────────────── */}
       {section === 'assignments' && (
-        <div className="card" style={{ padding: '1rem 1.25rem', display: 'flex', flexDirection: 'column', gap: '0.9rem' }}>
-          <div>
-            <h2 style={{ margin: 0, fontSize: '1.125rem', fontWeight: 700 }}>User Role Assignments</h2>
-            <p style={{ margin: '0.2rem 0 0', fontSize: '0.8125rem', color: '#64748b' }}>
-              Each user holds at most one active Dynamic RBAC role. Missing, expired, or revoked states are shown explicitly.
-            </p>
+        <>
+          <div style={{ borderBottom: '1px solid #e2e8f0', paddingBottom: '14px' }}>
+            <h2 style={{ margin: 0, fontSize: '20px', fontWeight: 700, color: '#0f172a', letterSpacing: '-0.01em' }}>User Role Assignments</h2>
           </div>
 
-          <div style={{ display: 'flex', gap: '0.65rem', flexWrap: 'wrap', alignItems: 'center' }}>
-            <input
-              type="search"
-              value={userSearch}
-              onChange={(e) => { setUserSearch(e.target.value); setUsersPage(1); }}
-              placeholder="Search name or email..."
-              aria-label="Search company users"
-              style={{ padding: '0.45rem 0.7rem', border: '1px solid #cbd5e1', borderRadius: '6px', minWidth: '200px' }}
-            />
-            <select value={userStatusFilter} onChange={(e) => { setUserStatusFilter(e.target.value); setUsersPage(1); }} aria-label="Filter by user status" style={{ padding: '0.45rem 0.6rem', border: '1px solid #cbd5e1', borderRadius: '6px' }}>
-              <option value="">All User Statuses</option>
-              <option value="active">Active</option>
-              <option value="inactive">Inactive</option>
-            </select>
-            <select value={userBranchFilter} onChange={(e) => { setUserBranchFilter(e.target.value); setUsersPage(1); }} aria-label="Filter by branch" style={{ padding: '0.45rem 0.6rem', border: '1px solid #cbd5e1', borderRadius: '6px' }}>
-              <option value="">All Branches</option>
-              {(branchesList || []).map((b) => (
-                <option key={b.id} value={b.id}>{b.name}</option>
-              ))}
-            </select>
-            <select value={userRoleFilter} onChange={(e) => { setUserRoleFilter(e.target.value); setUsersPage(1); }} aria-label="Filter by role" style={{ padding: '0.45rem 0.6rem', border: '1px solid #cbd5e1', borderRadius: '6px' }}>
-              <option value="">All Roles</option>
-              {roles.map((r) => (
-                <option key={r.id} value={r.id}>{r.name} ({r.code})</option>
-              ))}
-            </select>
-            <label style={{ display: 'flex', alignItems: 'center', gap: '0.35rem', fontSize: '0.8rem', cursor: 'pointer' }}>
+          <div style={{ backgroundColor: '#ffffff', border: '1px solid #e2e8f0', borderRadius: '12px', overflow: 'hidden', boxShadow: '0 1px 3px rgba(15, 23, 42, 0.05)' }}>
+            <div style={{ padding: '0.9rem 1.25rem', backgroundColor: '#f8fafc', borderBottom: '1px solid #e2e8f0', display: 'flex', gap: '0.65rem', flexWrap: 'wrap', alignItems: 'center' }}>
               <input
-                type="checkbox"
-                checked={missingOnly}
-                onChange={(e) => { setMissingOnly(e.target.checked); setUsersPage(1); }}
+                type="search"
+                value={userSearch}
+                onChange={(e) => { setUserSearch(e.target.value); setUsersPage(1); }}
+                placeholder="Search name or email..."
+                aria-label="Search company users"
+                style={{ padding: '0.5rem 0.85rem', border: '1px solid #cbd5e1', borderRadius: '8px', backgroundColor: '#ffffff', fontSize: '13px', flex: '1 1 220px', maxWidth: '280px' }}
               />
-              Missing assignment only
-            </label>
-          </div>
-
-          {usersLoading ? (
-            <div style={{ padding: '2rem', textAlign: 'center', color: '#64748b' }}>Loading company users...</div>
-          ) : usersError ? (
-            <div style={{ padding: '1rem', color: '#991b1b' }}>
-              {usersError} <button type="button" className="btn btn-secondary" onClick={loadUsers}>Retry</button>
+              <select value={userStatusFilter} onChange={(e) => { setUserStatusFilter(e.target.value); setUsersPage(1); }} aria-label="Filter by user status" style={{ padding: '0.5rem 0.75rem', border: '1px solid #cbd5e1', borderRadius: '8px', backgroundColor: '#ffffff', fontSize: '13px' }}>
+                <option value="">All User Statuses</option>
+                <option value="active">Active</option>
+                <option value="inactive">Inactive</option>
+              </select>
+              <select value={userBranchFilter} onChange={(e) => { setUserBranchFilter(e.target.value); setUsersPage(1); }} aria-label="Filter by branch" style={{ padding: '0.5rem 0.75rem', border: '1px solid #cbd5e1', borderRadius: '8px', backgroundColor: '#ffffff', fontSize: '13px' }}>
+                <option value="">All Branches</option>
+                {(branchesList || []).map((b) => (
+                  <option key={b.id} value={b.id}>{b.name}</option>
+                ))}
+              </select>
+              <select value={userRoleFilter} onChange={(e) => { setUserRoleFilter(e.target.value); setUsersPage(1); }} aria-label="Filter by role" style={{ padding: '0.5rem 0.75rem', border: '1px solid #cbd5e1', borderRadius: '8px', backgroundColor: '#ffffff', fontSize: '13px', maxWidth: '220px' }}>
+                <option value="">All Roles</option>
+                {roles.map((r) => (
+                  <option key={r.id} value={r.id}>{r.name} ({r.code})</option>
+                ))}
+              </select>
+              <label style={{ display: 'flex', alignItems: 'center', gap: '0.4rem', fontSize: '13px', fontWeight: 500, color: '#334155', cursor: 'pointer', marginLeft: 'auto' }}>
+                <input
+                  type="checkbox"
+                  checked={missingOnly}
+                  onChange={(e) => { setMissingOnly(e.target.checked); setUsersPage(1); }}
+                />
+                Missing assignment only
+              </label>
             </div>
-          ) : users.length === 0 ? (
-            <div style={{ padding: '2rem', textAlign: 'center', color: '#64748b' }}>No users match your filters.</div>
-          ) : (
-            <div style={{ overflowX: 'auto' }}>
-              <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '0.8125rem' }}>
-                <thead>
-                  <tr style={{ textAlign: 'left', borderBottom: '1px solid #e2e8f0', color: '#64748b' }}>
-                    <th style={{ padding: '0.55rem 0.75rem' }}>User</th>
-                    <th style={{ padding: '0.55rem 0.75rem' }}>Dynamic RBAC Role</th>
-                    <th style={{ padding: '0.55rem 0.75rem' }}>Assignment Status</th>
-                    <th style={{ padding: '0.55rem 0.75rem' }}>Branch Memberships</th>
-                    <th style={{ padding: '0.55rem 0.75rem' }}>Expiry</th>
-                    <th style={{ padding: '0.55rem 0.75rem', textAlign: 'right' }}>Actions</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {users.map((u) => {
-                    const badge = ASSIGNMENT_STATUS_BADGE[u.assignment_status] || ASSIGNMENT_STATUS_BADGE.missing;
-                    const isSelf = u.user_id === user?.id;
-                    const isGa = u.role_code === 'GLOBAL_ADMIN' && u.assignment_status === 'active';
-                    return (
-                      <tr key={u.user_id} style={{ borderBottom: '1px solid #f1f5f9' }}>
-                        <td style={{ padding: '0.6rem 0.75rem' }}>
-                          <div style={{ fontWeight: 700 }}>{u.name}</div>
-                          <div style={{ fontSize: '0.75rem', color: '#64748b' }}>{u.email} · {u.status}</div>
-                        </td>
-                        <td style={{ padding: '0.6rem 0.75rem' }}>
-                          {u.role_code ? (
-                            <>
-                              <div style={{ fontWeight: 600 }}>{u.role_name}</div>
-                              <div style={{ fontFamily: 'monospace', fontSize: '0.72rem', color: '#64748b' }}>{u.role_code}</div>
-                            </>
-                          ) : (
-                            <span style={{ color: '#94a3b8', fontStyle: 'italic' }}>No role assigned</span>
-                          )}
-                        </td>
-                        <td style={{ padding: '0.6rem 0.75rem' }}>
-                          <span style={{ padding: '2px 8px', borderRadius: '999px', backgroundColor: badge.bg, color: badge.color, fontSize: '0.72rem', fontWeight: 600 }}>
-                            {badge.label}
-                          </span>
-                        </td>
-                        <td style={{ padding: '0.6rem 0.75rem', fontSize: '0.75rem', color: '#334155' }}>
-                          {(u.branch_ids || []).map((bid) => (
-                            <span key={bid} style={{ display: 'inline-block', marginRight: '0.35rem', padding: '1px 6px', borderRadius: '4px', backgroundColor: bid === u.primary_branch_id ? '#e0f2fe' : '#f1f5f9' }}>
-                              {branchNameById[bid] || `Branch #${bid}`}{bid === u.primary_branch_id ? ' (Primary)' : ''}
+
+            {usersLoading ? (
+              <div style={{ padding: '2.5rem', textAlign: 'center', color: '#64748b', fontSize: '13px' }}>Loading company users...</div>
+            ) : usersError ? (
+              <div style={{ padding: '1.25rem', color: '#991b1b', fontSize: '13px' }}>
+                {usersError} <button type="button" className="btn btn-secondary" onClick={loadUsers}>Retry</button>
+              </div>
+            ) : users.length === 0 ? (
+              <div style={{ padding: '2.5rem', textAlign: 'center', color: '#64748b', fontSize: '13px' }}>No users match your filters.</div>
+            ) : (
+              <div style={{ overflowX: 'auto' }}>
+                <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '13px' }}>
+                  <thead>
+                    <tr style={{ textAlign: 'left', backgroundColor: '#f8fafc', borderBottom: '1px solid #e2e8f0', color: '#64748b', fontSize: '11px', textTransform: 'uppercase', letterSpacing: '0.4px' }}>
+                      <th style={{ padding: '0.75rem 1.25rem' }}>User</th>
+                      <th style={{ padding: '0.75rem 1rem' }}>Role</th>
+                      <th style={{ padding: '0.75rem 1rem' }}>Assignment Status</th>
+                      <th style={{ padding: '0.75rem 1rem' }}>Branch Memberships</th>
+                      <th style={{ padding: '0.75rem 1rem' }}>Expiry</th>
+                      <th style={{ padding: '0.75rem 1.25rem', textAlign: 'right' }}>Actions</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {users.map((u) => {
+                      const badge = ASSIGNMENT_STATUS_BADGE[u.assignment_status] || ASSIGNMENT_STATUS_BADGE.missing;
+                      const isSelf = u.user_id === user?.id;
+                      const isGa = u.role_code === 'GLOBAL_ADMIN' && u.assignment_status === 'active';
+                      return (
+                        <tr key={u.user_id} style={{ borderBottom: '1px solid #f1f5f9' }}>
+                          <td style={{ padding: '0.85rem 1.25rem' }}>
+                            <div style={{ fontWeight: 700, color: '#0f172a', fontSize: '13.5px' }}>{u.name}</div>
+                            <div style={{ fontSize: '12px', color: '#64748b', marginTop: '2px' }}>{u.email} · {u.status}</div>
+                          </td>
+                          <td style={{ padding: '0.85rem 1rem' }}>
+                            {u.role_code ? (
+                              <span style={{
+                                display: 'inline-block',
+                                padding: '3px 9px',
+                                borderRadius: '6px',
+                                fontSize: '12px',
+                                fontWeight: 600,
+                                backgroundColor: u.role_code === 'GLOBAL_ADMIN' ? '#fef2f2' : u.role_code === 'ADMIN' ? '#eff6ff' : '#f1f5f9',
+                                color: u.role_code === 'GLOBAL_ADMIN' ? '#b91c1c' : u.role_code === 'ADMIN' ? '#1d4ed8' : '#334155',
+                                border: `1px solid ${u.role_code === 'GLOBAL_ADMIN' ? '#fecaca' : u.role_code === 'ADMIN' ? '#bfdbfe' : '#e2e8f0'}`,
+                              }}>
+                                {u.role_name || u.role_code}
+                              </span>
+                            ) : (
+                              <span style={{ color: '#94a3b8', fontStyle: 'italic', fontSize: '12px' }}>No role assigned</span>
+                            )}
+                          </td>
+                          <td style={{ padding: '0.85rem 1rem' }}>
+                            <span style={{ padding: '3px 9px', borderRadius: '999px', backgroundColor: badge.bg, color: badge.color, fontSize: '11.5px', fontWeight: 700 }}>
+                              {badge.label}
                             </span>
-                          ))}
-                        </td>
-                        <td style={{ padding: '0.6rem 0.75rem', fontSize: '0.75rem', color: '#64748b' }}>
-                          {u.expires_at ? new Date(u.expires_at).toLocaleString() : 'Permanent'}
-                        </td>
-                        <td style={{ padding: '0.6rem 0.75rem', textAlign: 'right' }}>
-                          <div style={{ display: 'inline-flex', gap: '0.4rem' }}>
-                            <button
-                              type="button"
-                              className="btn btn-secondary"
-                              disabled={isSelf || isGa}
-                              title={isGa ? 'GLOBAL_ADMIN changes require a 4-eyes role request.' : 'Assign or replace role'}
-                              onClick={() => openAssignModal(u)}
-                            >
-                              {u.assignment_status === 'active' ? 'Replace Role' : 'Assign Role'}
-                            </button>
-                            {u.assignment_status === 'active' && (
+                          </td>
+                          <td style={{ padding: '0.85rem 1rem', fontSize: '12px', color: '#334155' }}>
+                            <div style={{ display: 'flex', flexWrap: 'wrap', gap: '4px' }}>
+                              {(u.branch_ids || []).map((bid) => (
+                                <span key={bid} style={{ padding: '2px 7px', borderRadius: '6px', backgroundColor: bid === u.primary_branch_id ? '#e0f2fe' : '#f1f5f9', color: bid === u.primary_branch_id ? '#0369a1' : '#334155', fontWeight: 600 }}>
+                                  {branchNameById[bid] || `Branch #${bid}`}{bid === u.primary_branch_id ? ' (Primary)' : ''}
+                                </span>
+                              ))}
+                            </div>
+                          </td>
+                          <td style={{ padding: '0.85rem 1rem', fontSize: '12.5px', color: '#64748b' }}>
+                            {u.expires_at ? new Date(u.expires_at).toLocaleString() : 'Permanent'}
+                          </td>
+                          <td style={{ padding: '0.85rem 1.25rem', textAlign: 'right' }}>
+                            <div style={{ display: 'inline-flex', gap: '6px' }}>
                               <button
                                 type="button"
                                 className="btn btn-secondary"
-                                disabled={isSelf}
-                                style={{ color: '#b91c1c', borderColor: '#fecaca' }}
-                                onClick={() => { setRevokeTarget(u); setRevokeReason(''); }}
+                                style={{ fontSize: '12px', padding: '5px 10px', borderRadius: '6px' }}
+                                disabled={isSelf || isGa}
+                                title={isGa ? 'GLOBAL_ADMIN changes require a 4-eyes role request.' : 'Assign or replace role'}
+                                onClick={() => openAssignModal(u)}
                               >
-                                Revoke
+                                {u.assignment_status === 'active' ? 'Replace Role' : 'Assign Role'}
                               </button>
-                            )}
-                          </div>
-                        </td>
-                      </tr>
-                    );
-                  })}
-                </tbody>
-              </table>
-            </div>
-          )}
+                              {u.assignment_status === 'active' && (
+                                <button
+                                  type="button"
+                                  className="btn btn-secondary"
+                                  disabled={isSelf}
+                                  style={{ color: '#b91c1c', borderColor: '#fecaca', backgroundColor: '#fff5f5', fontSize: '12px', padding: '5px 10px', borderRadius: '6px' }}
+                                  onClick={() => { setRevokeTarget(u); setRevokeReason(''); }}
+                                >
+                                  Revoke
+                                </button>
+                              )}
+                            </div>
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            )}
 
-          {usersTotal > 25 && (
-            <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '0.5rem', alignItems: 'center' }}>
-              <button type="button" className="btn btn-secondary" disabled={usersPage <= 1} onClick={() => setUsersPage((p) => p - 1)}>Previous</button>
-              <span style={{ fontSize: '0.8rem', color: '#64748b' }}>Page {usersPage}</span>
-              <button type="button" className="btn btn-secondary" disabled={usersPage * 25 >= usersTotal} onClick={() => setUsersPage((p) => p + 1)}>Next</button>
-            </div>
-          )}
-        </div>
+            {usersTotal > 25 && (
+              <div style={{ padding: '0.75rem 1.25rem', borderTop: '1px solid #e2e8f0', display: 'flex', justifyContent: 'flex-end', gap: '0.5rem', alignItems: 'center' }}>
+                <button type="button" className="btn btn-secondary" disabled={usersPage <= 1} onClick={() => setUsersPage((p) => p - 1)}>Previous</button>
+                <span style={{ fontSize: '12.5px', color: '#64748b' }}>Page {usersPage}</span>
+                <button type="button" className="btn btn-secondary" disabled={usersPage * 25 >= usersTotal} onClick={() => setUsersPage((p) => p + 1)}>Next</button>
+              </div>
+            )}
+          </div>
+        </>
       )}
 
       {/* ── SECTION: ROLE CHANGE REQUESTS ───────────────────────────────── */}
@@ -799,9 +911,6 @@ export default function CompanyRbacView({ section = 'roles', branchesList = [], 
           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '0.75rem' }}>
             <div>
               <h2 style={{ margin: 0, fontSize: '1.125rem', fontWeight: 700 }}>Role Change Request Queue</h2>
-              <p style={{ margin: '0.2rem 0 0', fontSize: '0.8125rem', color: '#64748b' }}>
-                Review, approve, or reject Branch Admin role proposals and four-eyes requests. Pending requests do not grant permissions.
-              </p>
             </div>
             <select
               value={requestStatusFilter}
@@ -810,7 +919,7 @@ export default function CompanyRbacView({ section = 'roles', branchesList = [], 
               style={{ padding: '0.45rem 0.7rem', border: '1px solid #cbd5e1', borderRadius: '6px' }}
             >
               <option value="pending_review">Pending Review</option>
-              <option value="approved">Approved</option>
+              <option value="applied">Approved</option>
               <option value="rejected">Rejected</option>
               <option value="withdrawn">Withdrawn</option>
               <option value="">All Statuses</option>
@@ -826,82 +935,173 @@ export default function CompanyRbacView({ section = 'roles', branchesList = [], 
           ) : requests.length === 0 ? (
             <div style={{ padding: '2rem', textAlign: 'center', color: '#64748b' }}>No role change requests in this status.</div>
           ) : (
-            <div style={{ overflowX: 'auto' }}>
-              <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '0.8125rem' }}>
-                <thead>
-                  <tr style={{ textAlign: 'left', borderBottom: '1px solid #e2e8f0', color: '#64748b' }}>
-                    <th style={{ padding: '0.55rem 0.75rem' }}>Request</th>
-                    <th style={{ padding: '0.55rem 0.75rem' }}>Scope / Target</th>
-                    <th style={{ padding: '0.55rem 0.75rem' }}>Proposed Permissions & Reason</th>
-                    <th style={{ padding: '0.55rem 0.75rem' }}>Status</th>
-                    <th style={{ padding: '0.55rem 0.75rem', textAlign: 'right' }}>Actions</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {requests.map((req) => {
-                    const badge = REQUEST_STATUS_BADGE[req.status] || REQUEST_STATUS_BADGE.pending_review;
-                    const isSelfRequest = req.requester_id === user?.id;
-                    const isPending = req.status === 'pending_review';
-                    return (
-                      <tr key={req.id} style={{ borderBottom: '1px solid #f1f5f9' }}>
-                        <td style={{ padding: '0.6rem 0.75rem' }}>
-                          <div style={{ fontWeight: 700 }}>#{req.id} · {req.request_type}</div>
-                          <div style={{ fontSize: '0.75rem', color: '#64748b' }}>
-                            Requester #{req.requester_id} · {req.created_at ? new Date(req.created_at).toLocaleString() : ''}
-                          </div>
-                        </td>
-                        <td style={{ padding: '0.6rem 0.75rem', fontSize: '0.75rem' }}>
-                          {req.branch_id && <div>Branch: {branchNameById[req.branch_id] || `#${req.branch_id}`}</div>}
-                          {req.target_role_id && <div>Target Role ID: #{req.target_role_id} (v{req.expected_role_version || '?'})</div>}
-                          {req.target_user_id && <div>Target User ID: #{req.target_user_id}</div>}
-                          {req.proposed_name && <div>Proposed Name: <strong>{req.proposed_name}</strong></div>}
-                        </td>
-                        <td style={{ padding: '0.6rem 0.75rem', fontSize: '0.75rem' }}>
-                          <div><strong>Reason:</strong> {req.reason}</div>
-                          {Array.isArray(req.requested_permissions) && req.requested_permissions.length > 0 && (
-                            <div style={{ marginTop: '3px', color: '#475569' }}>
-                              <strong>Permissions:</strong> {req.requested_permissions.join(', ')}
-                            </div>
-                          )}
-                          {req.decision_reason && (
-                            <div style={{ marginTop: '3px', color: '#334155' }}>
-                              <strong>Decision:</strong> {req.decision_reason}
-                            </div>
-                          )}
-                        </td>
-                        <td style={{ padding: '0.6rem 0.75rem' }}>
-                          <span style={{ padding: '2px 8px', borderRadius: '999px', backgroundColor: badge.bg, color: badge.color, fontSize: '0.72rem', fontWeight: 600 }}>
+            <div style={{ display: 'flex', flexDirection: 'column', gap: '0.85rem' }}>
+              {requests.map((req) => {
+                const badge = REQUEST_STATUS_BADGE[req.status] || REQUEST_STATUS_BADGE.pending_review;
+                const isSelfRequest = req.requester_id === user?.id;
+                const isPending = req.status === 'pending_review';
+                const permList = Array.isArray(req.requested_permissions) ? req.requested_permissions : [];
+                const isExpanded = Boolean(expandedReqIds[req.id]);
+                const groupedPerms = groupPermissionCodesByCategory(permList, permCatalogMap);
+
+                return (
+                  <div
+                    key={req.id}
+                    style={{
+                      border: '1px solid #e2e8f0',
+                      borderRadius: '10px',
+                      backgroundColor: '#ffffff',
+                      padding: '1rem 1.15rem',
+                      display: 'flex',
+                      flexDirection: 'column',
+                      gap: '0.75rem',
+                    }}
+                  >
+                    {/* Header row: Title, Status, Metadata, Actions */}
+                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: '1rem', flexWrap: 'wrap' }}>
+                      <div style={{ display: 'flex', flexDirection: 'column', gap: '0.35rem', minWidth: 0 }}>
+                        <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', flexWrap: 'wrap' }}>
+                          <span style={{ fontWeight: 700, fontSize: '0.92rem', color: '#0f172a' }}>
+                            #{req.id} · {formatRequestType(req.request_type)}
+                          </span>
+                          <span
+                            style={{
+                              padding: '2px 9px',
+                              borderRadius: '999px',
+                              backgroundColor: badge.bg,
+                              color: badge.color,
+                              fontSize: '0.72rem',
+                              fontWeight: 700,
+                              whiteSpace: 'nowrap',
+                            }}
+                          >
                             {badge.label}
                           </span>
-                        </td>
-                        <td style={{ padding: '0.6rem 0.75rem', textAlign: 'right' }}>
-                          {isPending && (
-                            <div style={{ display: 'inline-flex', gap: '0.4rem' }}>
-                              <button
-                                type="button"
-                                className="btn btn-primary"
-                                disabled={isSelfRequest}
-                                title={isSelfRequest ? 'Four-eyes rule: you cannot approve your own request.' : 'Approve request'}
-                                onClick={() => { setDecisionModal({ mode: 'approve', req }); setDecisionReason(''); setDecisionTotp(''); }}
-                              >
-                                Approve
-                              </button>
-                              <button
-                                type="button"
-                                className="btn btn-secondary"
-                                style={{ color: '#b91c1c', borderColor: '#fecaca' }}
-                                onClick={() => { setDecisionModal({ mode: 'reject', req }); setDecisionReason(''); setDecisionTotp(''); }}
-                              >
-                                Reject
-                              </button>
-                            </div>
+                          {req.proposed_name && (
+                            <span style={{ padding: '2px 8px', borderRadius: '6px', backgroundColor: '#f1f5f9', color: '#0f172a', fontSize: '0.75rem', fontWeight: 600 }}>
+                              Role: {req.proposed_name}
+                            </span>
                           )}
-                        </td>
-                      </tr>
-                    );
-                  })}
-                </tbody>
-              </table>
+                          {req.branch_id && (
+                            <span style={{ padding: '2px 8px', borderRadius: '6px', backgroundColor: '#eff6ff', color: '#1d4ed8', fontSize: '0.75rem', fontWeight: 600 }}>
+                              {branchNameById[req.branch_id] || `Branch #${req.branch_id}`}
+                            </span>
+                          )}
+                        </div>
+                        <div style={{ fontSize: '0.76rem', color: '#64748b', display: 'flex', gap: '0.75rem', flexWrap: 'wrap' }}>
+                          <span>Requester #{req.requester_id}</span>
+                          {req.created_at && <span>Submitted {new Date(req.created_at).toLocaleString()}</span>}
+                          {req.target_role_id && <span>Target Role #{req.target_role_id} (v{req.expected_role_version || '?'})</span>}
+                          {req.target_user_id && <span>Target User #{req.target_user_id}</span>}
+                        </div>
+                      </div>
+
+                      {isPending && (
+                        <div style={{ display: 'flex', gap: '0.5rem', flexShrink: 0 }}>
+                          <button
+                            type="button"
+                            className="btn btn-primary"
+                            disabled={isSelfRequest}
+                            title={isSelfRequest ? 'Four-eyes rule: you cannot approve your own request.' : 'Approve request'}
+                            onClick={() => { setDecisionModal({ mode: 'approve', req }); setDecisionReason(''); setDecisionTotp(''); }}
+                          >
+                            Approve
+                          </button>
+                          <button
+                            type="button"
+                            className="btn btn-secondary"
+                            style={{ color: '#b91c1c', borderColor: '#fecaca' }}
+                            onClick={() => { setDecisionModal({ mode: 'reject', req }); setDecisionReason(''); setDecisionTotp(''); }}
+                          >
+                            Reject
+                          </button>
+                        </div>
+                      )}
+                    </div>
+
+                    {/* Reason */}
+                    <div style={{ fontSize: '0.82rem', color: '#334155', backgroundColor: '#f8fafc', padding: '0.55rem 0.75rem', borderRadius: '6px', border: '1px solid #f1f5f9' }}>
+                      <strong style={{ color: '#0f172a' }}>Reason:</strong> {req.reason}
+                    </div>
+
+                    {/* Requested Permissions (Categorized, expandable) */}
+                    {permList.length > 0 && (
+                      <div style={{ display: 'flex', flexDirection: 'column', gap: '0.45rem' }}>
+                        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '0.5rem' }}>
+                          <span style={{ fontSize: '0.78rem', fontWeight: 700, color: '#475569' }}>
+                            Requested Permissions ({permList.length} across {groupedPerms.length} {groupedPerms.length === 1 ? 'category' : 'categories'})
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => setExpandedReqIds((prev) => ({ ...prev, [req.id]: !prev[req.id] }))}
+                            style={{
+                              background: 'none',
+                              border: 'none',
+                              color: '#ef233c',
+                              fontSize: '0.76rem',
+                              fontWeight: 600,
+                              cursor: 'pointer',
+                              padding: 0,
+                              textDecoration: 'underline',
+                            }}
+                          >
+                            {isExpanded ? 'Hide permissions' : 'View permissions'}
+                          </button>
+                        </div>
+
+                        {!isExpanded ? (
+                          <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.35rem' }}>
+                            {groupedPerms.map(({ category, items }) => (
+                              <span
+                                key={category}
+                                style={{
+                                  padding: '3px 9px',
+                                  borderRadius: '6px',
+                                  backgroundColor: '#f8fafc',
+                                  border: '1px solid #e2e8f0',
+                                  fontSize: '0.74rem',
+                                  color: '#334155',
+                                }}
+                              >
+                                <strong>{category}</strong> ({items.length})
+                              </span>
+                            ))}
+                          </div>
+                        ) : (
+                          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(240px, 1fr))', gap: '0.5rem' }}>
+                            {groupedPerms.map(({ category, items }) => (
+                              <div
+                                key={category}
+                                style={{
+                                  padding: '0.55rem 0.7rem',
+                                  borderRadius: '6px',
+                                  backgroundColor: '#f8fafc',
+                                  border: '1px solid #e2e8f0',
+                                }}
+                              >
+                                <div style={{ fontSize: '0.72rem', fontWeight: 700, color: '#475569', textTransform: 'uppercase', marginBottom: '0.3rem' }}>
+                                  {category} ({items.length})
+                                </div>
+                                <ul style={{ margin: 0, paddingLeft: '1rem', fontSize: '0.75rem', color: '#1e293b', lineHeight: 1.45 }}>
+                                  {items.map((it) => (
+                                    <li key={it.code}>{it.label}</li>
+                                  ))}
+                                </ul>
+                              </div>
+                            ))}
+                          </div>
+                        )}
+                      </div>
+                    )}
+
+                    {req.decision_reason && (
+                      <div style={{ fontSize: '0.78rem', color: '#334155', borderTop: '1px solid #f1f5f9', paddingTop: '0.5rem' }}>
+                        <strong>Decision Note:</strong> {req.decision_reason}
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
             </div>
           )}
         </div>
@@ -1001,6 +1201,7 @@ export default function CompanyRbacView({ section = 'roles', branchesList = [], 
                   <input
                     type="text"
                     required
+                    placeholder="Reason for creating a new role version"
                     minLength={3}
                     maxLength={500}
                     value={roleForm.reason}
@@ -1052,8 +1253,7 @@ export default function CompanyRbacView({ section = 'roles', branchesList = [], 
                               onChange={() => toggleRolePermission(item.code, item)}
                             />
                             <div>
-                              <span style={{ fontFamily: 'monospace', fontWeight: 600 }}>{item.code}</span>
-                              <span style={{ color: '#64748b' }}> — {item.description}</span>
+                              <span style={{ fontWeight: 600, color: '#0f172a' }}>{getReadablePermission(item.code, permCatalogMap).label}</span>
                               {unavailReason && <div style={{ fontSize: '0.72rem', color: '#b91c1c' }}>{unavailReason}</div>}
                             </div>
                           </label>
@@ -1063,6 +1263,18 @@ export default function CompanyRbacView({ section = 'roles', branchesList = [], 
                   ))}
                 </div>
               </div>
+
+              {roleModalError && (
+                <div style={{ padding: '0.6rem 0.85rem', borderRadius: '6px', backgroundColor: '#fef2f2', border: '1px solid #fecaca', color: '#991b1b', fontSize: '0.82rem' }}>
+                  {roleModalError}
+                </div>
+              )}
+
+              {roleModalMode === 'edit' && roleForm.reason.trim().length < 3 && (
+                <div style={{ fontSize: '0.78rem', color: '#b45309', textAlign: 'right' }}>
+                  Enter a Change Reason (at least 3 characters) to enable saving.
+                </div>
+              )}
 
               <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '0.5rem' }}>
                 <button type="button" className="btn btn-secondary" onClick={() => setRoleModalMode(null)}>Cancel</button>
@@ -1180,6 +1392,18 @@ export default function CompanyRbacView({ section = 'roles', branchesList = [], 
                 />
               </label>
 
+              {roleModalError && (
+                <div style={{ padding: '0.6rem 0.85rem', borderRadius: '6px', backgroundColor: '#fef2f2', border: '1px solid #fecaca', color: '#991b1b', fontSize: '0.82rem' }}>
+                  {roleModalError}
+                </div>
+              )}
+
+              {roleModalMode === 'edit' && roleForm.reason.trim().length < 3 && (
+                <div style={{ fontSize: '0.78rem', color: '#b45309', textAlign: 'right' }}>
+                  Enter a Change Reason (at least 3 characters) to enable saving.
+                </div>
+              )}
+
               <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '0.5rem' }}>
                 <button type="button" className="btn btn-secondary" onClick={() => setAssignTarget(null)}>Cancel</button>
                 <button
@@ -1238,7 +1462,8 @@ export default function CompanyRbacView({ section = 'roles', branchesList = [], 
         }
         confirmText={revoking ? 'Revoking...' : 'Revoke Role'}
         variant="danger"
-        loading={revoking || revokeReason.trim().length < 3}
+        loading={revoking}
+        disabled={revokeReason.trim().length < 3}
         onConfirm={handleRevokeRole}
         onCancel={() => setRevokeTarget(null)}
       />
@@ -1247,36 +1472,45 @@ export default function CompanyRbacView({ section = 'roles', branchesList = [], 
       <ConfirmModal
         isOpen={Boolean(decisionModal)}
         title={`${decisionModal?.mode === 'approve' ? 'Approve' : 'Reject'} Request #${decisionModal?.req?.id || ''}`}
-        message={`Type: ${decisionModal?.req?.request_type || ''}. Reason: ${decisionModal?.req?.reason || ''}`}
+        message={
+          decisionModal?.mode === 'approve'
+            ? `Are you sure you want to approve this ${formatRequestType(decisionModal?.req?.request_type || '')} request?`
+            : `Type: ${formatRequestType(decisionModal?.req?.request_type || '')}. Reason: ${decisionModal?.req?.reason || ''}`
+        }
         details={
-          <div style={{ display: 'flex', flexDirection: 'column', gap: '0.6rem' }}>
-            <label style={{ display: 'flex', flexDirection: 'column', gap: '0.25rem', fontSize: '0.8rem', fontWeight: 600 }}>
-              Decision Reason * (min 3 characters)
-              <input
-                type="text"
-                value={decisionReason}
-                onChange={(e) => setDecisionReason(e.target.value)}
-                placeholder="Enter approval or rejection rationale..."
-                style={{ padding: '0.45rem 0.65rem', border: '1px solid #cbd5e1', borderRadius: '6px' }}
-              />
-            </label>
-            {decisionModal?.mode === 'approve' && decisionModal?.req?.request_type === 'grant_global_admin' && (
-              <label style={{ display: 'flex', flexDirection: 'column', gap: '0.25rem', fontSize: '0.8rem', fontWeight: 600 }}>
-                MFA TOTP Code (required for GLOBAL_ADMIN grants)
-                <input
-                  type="text"
-                  value={decisionTotp}
-                  onChange={(e) => setDecisionTotp(e.target.value)}
-                  placeholder="6-digit authenticator code"
-                  style={{ padding: '0.45rem 0.65rem', border: '1px solid #cbd5e1', borderRadius: '6px' }}
-                />
-              </label>
-            )}
-          </div>
+          (decisionModal?.mode === 'reject' || (decisionModal?.mode === 'approve' && decisionModal?.req?.request_type === 'grant_global_admin')) ? (
+            <div style={{ display: 'flex', flexDirection: 'column', gap: '0.6rem' }}>
+              {decisionModal?.mode === 'reject' && (
+                <label style={{ display: 'flex', flexDirection: 'column', gap: '0.25rem', fontSize: '0.8rem', fontWeight: 600 }}>
+                  Rejection Reason * (min 3 characters)
+                  <input
+                    type="text"
+                    value={decisionReason}
+                    onChange={(e) => setDecisionReason(e.target.value)}
+                    placeholder="Enter reason for rejecting this request..."
+                    style={{ padding: '0.45rem 0.65rem', border: '1px solid #cbd5e1', borderRadius: '6px' }}
+                  />
+                </label>
+              )}
+              {decisionModal?.mode === 'approve' && decisionModal?.req?.request_type === 'grant_global_admin' && (
+                <label style={{ display: 'flex', flexDirection: 'column', gap: '0.25rem', fontSize: '0.8rem', fontWeight: 600 }}>
+                  MFA TOTP Code (required for GLOBAL_ADMIN grants)
+                  <input
+                    type="text"
+                    value={decisionTotp}
+                    onChange={(e) => setDecisionTotp(e.target.value)}
+                    placeholder="6-digit authenticator code"
+                    style={{ padding: '0.45rem 0.65rem', border: '1px solid #cbd5e1', borderRadius: '6px' }}
+                  />
+                </label>
+              )}
+            </div>
+          ) : null
         }
         confirmText={deciding ? 'Submitting...' : decisionModal?.mode === 'approve' ? 'Confirm Approval' : 'Confirm Rejection'}
         variant={decisionModal?.mode === 'approve' ? 'primary' : 'danger'}
-        loading={deciding || decisionReason.trim().length < 3}
+        loading={deciding}
+        disabled={decisionModal?.mode === 'reject' && decisionReason.trim().length < 3}
         onConfirm={handleRequestDecision}
         onCancel={() => setDecisionModal(null)}
       />

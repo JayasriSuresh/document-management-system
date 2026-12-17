@@ -629,18 +629,11 @@ def update_branch_user(
 
     if payload.email is not None:
         email_val = payload.email.strip().lower()
-        if not email_val:
-            raise HTTPException(status_code=http_status.HTTP_400_BAD_REQUEST, detail="Email cannot be empty.")
-        if email_val != target_user.email:
-            dup = db.query(User).filter(User.email == email_val, User.id != target_user.id).first()
-            if dup:
-                raise HTTPException(
-                    status_code=http_status.HTTP_400_BAD_REQUEST,
-                    detail=f"Email '{email_val}' is already in use by another user.",
-                )
-            changes["old_email"] = target_user.email
-            target_user.email = email_val
-            changes["new_email"] = email_val
+        if email_val and email_val != (target_user.email or "").strip().lower():
+            raise HTTPException(
+                status_code=http_status.HTTP_403_FORBIDDEN,
+                detail="Branch Administrators cannot modify user email addresses.",
+            )
 
     audit.record_event(
         db=db,

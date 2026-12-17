@@ -130,11 +130,8 @@ class DocumentWorker:
         doc.ocr_status = OcrStatus.PROCESSING
         db.commit()
 
-        storage = get_storage_adapter()
-        resolved_key = doc.storage_key
-        if not storage.exists(resolved_key):
-            from app.services.storage_manager import StorageManager
-            storage, resolved_key = StorageManager.resolve_document_adapter(db, doc)
+        from app.services.storage_manager import StorageManager
+        storage, resolved_key = StorageManager.resolve_document_adapter(db, doc)
 
         if not storage.exists(resolved_key):
             err_msg = f"Original file '{doc.storage_key}' not found in storage."
@@ -193,11 +190,8 @@ class DocumentWorker:
 
     def _execute_pipeline(self, db: Session, doc: Document, company: Optional[Company], job: Optional[ProcessingJob] = None):
         """Run multi-provider AI document extraction pipeline."""
-        storage = get_storage_adapter()
-        resolved_key = doc.storage_key
-        if not storage.exists(resolved_key):
-            from app.services.storage_manager import StorageManager
-            storage, resolved_key = StorageManager.resolve_document_adapter(db, doc)
+        from app.services.storage_manager import StorageManager
+        storage, resolved_key = StorageManager.resolve_document_adapter(db, doc)
         file_bytes = storage.read(resolved_key)
 
         target_bytes = file_bytes
@@ -373,6 +367,11 @@ class DocumentWorker:
 
         last_hourly_cleanup = 0.0
         last_fast_maintenance = 0.0
+        last_daily_retention = 0.0
+        retention_interval = max(
+            60,
+            int(os.getenv("RETENTION_JOB_INTERVAL_SECONDS", "86400") or 86400),
+        )
         while self.running:
             db = SessionLocal()
             try:
@@ -400,9 +399,35 @@ class DocumentWorker:
                         purged_trash = StorageManager.purge_expired_trash(db)
                         if purged_trash > 0:
                             logger.info(f"Auto-purged {purged_trash} expired Trash documents")
+                        from app.services.pending_upload_service import PendingUploadService
+                        expired_subs = PendingUploadService.cleanup_expired_submissions(db)
+                        if expired_subs > 0:
+                            logger.info(f"Cleaned up {expired_subs} expired pending upload submissions")
+                        retried_temp = PendingUploadService.retry_pending_temp_cleanups(db)
+                        if retried_temp > 0:
+                            logger.info(f"Retried cleanup of {retried_temp} pending upload temp files")
                         last_hourly_cleanup = now
                     except Exception as err:
                         logger.warning(f"Error during hourly storage cleanup: {err}")
+
+                # Daily document retention sweep (every 24h by default)
+                if now - last_daily_retention > retention_interval:
+                    try:
+                        from app.services.retention_service import RetentionService
+                        summary = RetentionService.run_retention_sweep(
+                            db,
+                            dry_run=False,
+                            triggered_by="scheduler",
+                        )
+                        logger.info(
+                            "Daily retention sweep finished: status=%s deleted=%s failed=%s",
+                            summary.get("status"),
+                            summary.get("deleted_count"),
+                            summary.get("failed_count"),
+                        )
+                        last_daily_retention = now
+                    except Exception as err:
+                        logger.warning(f"Error during daily document retention sweep: {err}")
 
                 job = JobQueueService.claim_next_job(db, self.worker_id)
                 if job:

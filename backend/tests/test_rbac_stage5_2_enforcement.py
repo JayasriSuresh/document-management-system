@@ -582,12 +582,12 @@ def test_document_folder_scope_and_user_admin_enforced(db):
 
 
 def test_company_24_40_v3_parity_and_isolated_rollback(db, tmp_path: Path):
-    # Verify Company 24 & 40 remain legacy and have v3 with INVOICE_SALES_MANAGE_ALL_DRAFTS
+    # Verify Company 24 & 40 are not enforced (24 may be legacy or shadow during pilot) and have v3 with INVOICE_SALES_MANAGE_ALL_DRAFTS
     for cid, role_ids in [(24, (51, 52)), (40, (55, 56))]:
         comp = db.query(Company).filter(Company.id == cid).first()
         if not comp:
             continue
-        assert comp.rbac_mode == "legacy"
+        assert comp.rbac_mode in ("legacy", "shadow")
         pol = (
             db.query(CompanyAdminPolicy)
             .filter(

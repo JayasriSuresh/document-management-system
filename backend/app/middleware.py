@@ -159,6 +159,72 @@ def configure_logging(level: str = "INFO") -> None:
     if not any(isinstance(h, logging.StreamHandler) for h in root.handlers):
         root.addHandler(handler)
 
+    # Persistent rotating file handler for Dynamic RBAC shadow comparison events
+    # NOTE: Single-process rotating handler (safe for local single-process Uvicorn).
+    # Multi-worker deployments must ship stdout/logs to a centralized collector or per-worker files.
+    try:
+        import os
+        from logging.handlers import RotatingFileHandler
+        from pathlib import Path
+        from app.logging_redactor import ShadowSafeRedactingFormatter
+
+        class _SecureShadowRotatingFileHandler(RotatingFileHandler):
+            """RotatingFileHandler that enforces 0600 POSIX permissions on active and rotated files."""
+
+            def _apply_file_mode(self, path_str: str) -> None:
+                if os.name != "posix":
+                    return
+                p = Path(path_str)
+                if p.exists() and not p.is_symlink():
+                    os.chmod(p, 0o600)
+
+            def _open(self):
+                stream = super()._open()
+                self._apply_file_mode(self.baseFilename)
+                return stream
+
+            def doRollover(self) -> None:
+                super().doRollover()
+                self._apply_file_mode(self.baseFilename)
+                for idx in range(1, self.backupCount + 1):
+                    self._apply_file_mode(f"{self.baseFilename}.{idx}")
+
+        default_shadow_log = Path(__file__).resolve().parent.parent / "logs" / "rbac_shadow.log"
+        shadow_log_path = Path(os.getenv("RBAC_SHADOW_LOG_PATH", str(default_shadow_log)))
+
+        if os.name == "posix":
+            if shadow_log_path.parent.is_symlink():
+                raise PermissionError("Refusing to chmod symlink shadow log directory.")
+            shadow_log_path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+            os.chmod(shadow_log_path.parent, 0o700)
+            if shadow_log_path.exists():
+                if shadow_log_path.is_symlink():
+                    raise PermissionError("Refusing to use symlink shadow log file.")
+                os.chmod(shadow_log_path, 0o600)
+        else:
+            shadow_log_path.parent.mkdir(parents=True, exist_ok=True)
+
+        shadow_logger = logging.getLogger("dms.rbac.shadow")
+        shadow_logger.setLevel(logging.INFO)
+        if not any(isinstance(h, RotatingFileHandler) for h in shadow_logger.handlers):
+            shadow_handler = _SecureShadowRotatingFileHandler(
+                str(shadow_log_path),
+                maxBytes=10 * 1024 * 1024,
+                backupCount=10,
+                encoding="utf-8",
+            )
+            shadow_handler.setLevel(logging.INFO)
+            shadow_handler.addFilter(_RequestIdFilter())
+            shadow_handler.setFormatter(ShadowSafeRedactingFormatter(fmt, datefmt="%Y-%m-%dT%H:%M:%S"))
+            shadow_logger.addHandler(shadow_handler)
+        if int(os.getenv("WEB_CONCURRENCY", "1") or "1") > 1:
+            shadow_logger.warning(
+                "RBAC_SHADOW_MULTIPROCESS_WARNING WEB_CONCURRENCY>1 detected; standard RotatingFileHandler is single-process only."
+            )
+    except Exception:
+        # Logging setup failure must never block application startup or requests
+        pass
+
     # Apply redaction filters and formatters across root, Uvicorn, and app loggers
     apply_redaction_filters()
 

@@ -13,7 +13,7 @@ import logging
 from datetime import date, datetime, time, timedelta, timezone
 from typing import Any, Dict, List, Optional, Union
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, status
+from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request, Response, status
 from fastapi.responses import StreamingResponse
 from sqlalchemy import (
     BigInteger,
@@ -26,6 +26,7 @@ from sqlalchemy import (
     desc,
     func,
     or_,
+    select,
 )
 from sqlalchemy.orm import Session
 
@@ -401,12 +402,38 @@ def get_company_dashboard(
         jobs_map[j_key] = j_count
         total_jobs += j_count
 
+    latest_job_ids_select = (
+        select(func.max(ProcessingJob.id))
+        .where(ProcessingJob.company_id == auth_ctx.company_id)
+        .group_by(ProcessingJob.document_id)
+    )
+    unresolved_failed_query = (
+        db.query(func.count(ProcessingJob.id))
+        .outerjoin(Document, ProcessingJob.document_id == Document.id)
+        .filter(
+            ProcessingJob.company_id == auth_ctx.company_id,
+            ProcessingJob.id.in_(latest_job_ids_select),
+            ProcessingJob.status == "failed",
+            Document.id.isnot(None),
+            Document.deleted_at.is_(None),
+            Document.ocr_status != OcrStatus.COMPLETED,
+        )
+    )
+    if branch_id is not None:
+        unresolved_failed_query = unresolved_failed_query.filter(ProcessingJob.branch_id == branch_id)
+    if start_dt:
+        unresolved_failed_query = unresolved_failed_query.filter(ProcessingJob.created_at >= start_dt)
+    if end_dt:
+        unresolved_failed_query = unresolved_failed_query.filter(ProcessingJob.created_at <= end_dt)
+    unresolved_failed_count = unresolved_failed_query.scalar() or 0
+
     jobs_summary = {
         "total_jobs": total_jobs,
         "pending": jobs_map.get("pending", 0),
         "running": jobs_map.get("running", 0),
         "completed": jobs_map.get("completed", 0),
-        "failed": jobs_map.get("failed", 0),
+        "failed": unresolved_failed_count,
+        "historical_failed": jobs_map.get("failed", 0),
     }
 
     return {
@@ -673,22 +700,30 @@ def get_branch_dashboard(
         jobs_map[j_key] = j_count
         total_jobs += j_count
 
-    # Count unresolved failed jobs (where document is currently in FAILED status)
-    unresolved_failed_count = (
+    # Count unresolved failed jobs (latest job for active non-completed documents)
+    latest_job_ids_select = (
+        select(func.max(ProcessingJob.id))
+        .where(ProcessingJob.company_id == auth_ctx.company_id)
+        .group_by(ProcessingJob.document_id)
+    )
+    unresolved_failed_q = (
         db.query(func.count(func.distinct(ProcessingJob.id)))
         .outerjoin(Document, ProcessingJob.document_id == Document.id)
         .filter(
             ProcessingJob.company_id == auth_ctx.company_id,
             ProcessingJob.branch_id == target_branch_id,
+            ProcessingJob.id.in_(latest_job_ids_select),
             ProcessingJob.status == "failed",
-            or_(
-                Document.id.is_(None),
-                Document.ocr_status == OcrStatus.FAILED,
-            ),
+            Document.id.isnot(None),
+            Document.deleted_at.is_(None),
+            Document.ocr_status != OcrStatus.COMPLETED,
         )
-        .scalar()
-        or 0
     )
+    if start_dt:
+        unresolved_failed_q = unresolved_failed_q.filter(ProcessingJob.created_at >= start_dt)
+    if end_dt:
+        unresolved_failed_q = unresolved_failed_q.filter(ProcessingJob.created_at <= end_dt)
+    unresolved_failed_count = unresolved_failed_q.scalar() or 0
 
     jobs_summary = {
         "total_jobs": total_jobs,
@@ -706,11 +741,11 @@ def get_branch_dashboard(
         .filter(
             ProcessingJob.company_id == auth_ctx.company_id,
             ProcessingJob.branch_id == target_branch_id,
+            ProcessingJob.id.in_(latest_job_ids_select),
             ProcessingJob.status == "failed",
-            or_(
-                Document.id.is_(None),
-                Document.ocr_status == OcrStatus.FAILED,
-            ),
+            Document.id.isnot(None),
+            Document.deleted_at.is_(None),
+            Document.ocr_status != OcrStatus.COMPLETED,
         )
         .order_by(ProcessingJob.created_at.desc())
         .limit(5)
@@ -1051,6 +1086,10 @@ def get_dashboard_jobs(
         alias="status",
         description="Filter by job status: failed, pending, running, completed, all",
     ),
+    scope: str = Query(
+        default="all",
+        description="Scope filter: all, actionable (latest non-completed active doc jobs), history",
+    ),
     branch_id: Optional[int] = Query(default=None, description="Optional branch ID filter"),
     page: int = Query(default=1, ge=1, description="Page number"),
     page_size: int = Query(default=50, ge=1, le=200, description="Items per page"),
@@ -1098,6 +1137,28 @@ def get_dashboard_jobs(
                 )
             query = query.filter(ProcessingJob.branch_id == branch_id)
 
+    # Scope filter (actionable vs history)
+    latest_job_ids_select = (
+        select(func.max(ProcessingJob.id))
+        .where(ProcessingJob.company_id == auth_ctx.company_id)
+        .group_by(ProcessingJob.document_id)
+    )
+    actionable_cond = and_(
+        ProcessingJob.id.in_(latest_job_ids_select),
+        Document.id.isnot(None),
+        Document.deleted_at.is_(None),
+        Document.ocr_status != OcrStatus.COMPLETED,
+    )
+
+    actionable_count = query.filter(actionable_cond).with_entities(func.count(ProcessingJob.id)).scalar() or 0
+    history_count = query.filter(~actionable_cond).with_entities(func.count(ProcessingJob.id)).scalar() or 0
+
+    clean_scope = (scope or "all").lower().strip()
+    if clean_scope == "actionable":
+        query = query.filter(actionable_cond)
+    elif clean_scope == "history":
+        query = query.filter(~actionable_cond)
+
     # Status filter
     clean_st = (status_filter or "all").lower().strip()
     if clean_st != "all":
@@ -1130,6 +1191,7 @@ def get_dashboard_jobs(
             "document_id": job.document_id,
             "document_filename": doc_filename,
             "document_status": doc_status,
+            "document_completed": bool(doc and doc.ocr_status == OcrStatus.COMPLETED),
             "document_deleted": is_doc_deleted,
             "branch_id": job.branch_id,
             "branch_name": br.name if br else f"Branch #{job.branch_id}",
@@ -1148,6 +1210,10 @@ def get_dashboard_jobs(
 
     return {
         "jobs": results,
+        "counts": {
+            "actionable": actionable_count,
+            "history": history_count,
+        },
         "pagination": {
             "page": page,
             "page_size": page_size,
@@ -1172,6 +1238,7 @@ def export_dashboard_csv(
     branch_id: Optional[int] = Query(default=None, description="Optional branch ID filter"),
     folder_id: Optional[int] = Query(default=None, description="Optional folder ID filter"),
     unfiled_only: bool = Query(default=False, description="Export only Unfiled documents (folder_id IS NULL)"),
+    x_totp_code: Optional[str] = Header(default=None, alias="X-TOTP-Code"),
     auth_ctx: AuthContext = Depends(require_permission(BRANCH_VIEW)),
     db: Session = Depends(get_db),
 ):
@@ -1180,6 +1247,21 @@ def export_dashboard_csv(
     Enforces multi-tenant isolation, branch validation, and streaming I/O.
     """
     auth_ctx.assert_active_company()
+
+    from app.services.mfa_service import MfaService
+    current_user = db.query(User).filter(User.id == auth_ctx.user_id).first()
+    if current_user and MfaService.is_mfa_mandatory_for_user(db, current_user):
+        if not x_totp_code or not x_totp_code.strip():
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="MFA_STEPUP_REQUIRED: Enter your authenticator 2FA code to export CSV reports.",
+            )
+        totp_ok, totp_err = MfaService.verify_totp_code(db, "user", current_user.id, x_totp_code.strip())
+        if not totp_ok:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail=totp_err or "Invalid authenticator 2FA code.",
+            )
 
     valid_types = ("documents", "ai-usage", "failed-jobs", "invoices")
     clean_type = export_type.lower().strip()

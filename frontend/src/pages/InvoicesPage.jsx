@@ -87,7 +87,7 @@ const IconArrowUp = () => (
 );
 const IconThisPC = () => (
   <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="#0284c7" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" style={{ flexShrink: 0 }}>
-    <rect x="2" y="3" width="20" height="14" rx="2"/><line x1="8" y1="21" x2="16" y2="21"/><line x1="12" y1="17" x2="12" y2="21"/>
+    <path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z" />
   </svg>
 );
 const IconFolderPlus = () => (
@@ -684,8 +684,8 @@ export default function InvoicesPage() {
       {/* Page Header Bar */}
       <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 10, marginBottom: 10 }}>
         <div style={{ display: 'flex', alignItems: 'center', gap: 12, flexWrap: 'wrap' }}>
-          <h2 className="page-title" style={{ fontSize: '19px', fontWeight: 700, margin: 0, color: '#0f172a', letterSpacing: '-0.01em' }}>
-            This PC — Generated Invoices
+          <h2 className="page-title" style={{ fontSize: '20px', fontWeight: 700, margin: 0, color: '#0f172a', letterSpacing: '-0.01em' }}>
+            Generated Invoices
           </h2>
           <div style={{ display: 'inline-flex', background: '#f1f5f9', padding: 3, borderRadius: 7, border: '1px solid #e2e8f0', gap: 2 }}>
             <button
@@ -743,24 +743,16 @@ export default function InvoicesPage() {
         </div>
 
         <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
-          <div style={{ fontSize: 11.5, color: '#475569', backgroundColor: '#f8fafc', border: '1px solid #e2e8f0', borderRadius: 6, padding: '4px 10px' }}>
+          <div style={{ fontSize: 12, color: '#475569', backgroundColor: '#ffffff', border: '1px solid #e2e8f0', borderRadius: 8, padding: '5px 11px' }}>
             Billed Value: <strong style={{ color: '#ef233c' }}>{formatCurrency(totalBilledValue)}</strong>
             {pendingCount > 0 && <span style={{ marginLeft: 8, color: '#d97706', fontWeight: 600 }}>· {pendingCount} Pending</span>}
           </div>
-          <button
-            type="button"
-            className="btn btn-secondary btn-sm"
-            onClick={() => navigate('/documents')}
-            style={{ fontSize: 12, padding: '5px 10px' }}
-          >
-            View Documents
-          </button>
           {hasPermission('invoice.sales_create') && (
             <button
               type="button"
               className="btn btn-primary btn-sm"
               onClick={() => navigate(createInvoiceTargetUrl)}
-              style={{ fontSize: 12, padding: '5px 12px', fontWeight: 600 }}
+              style={{ fontSize: 12.5, padding: '6px 13px', fontWeight: 600, borderRadius: 8 }}
             >
               + Create Sales Invoice
             </button>
@@ -771,14 +763,14 @@ export default function InvoicesPage() {
       {actionSuccess && <div className="alert alert-success" style={{ marginBottom: 10 }}>{actionSuccess}</div>}
       {error && <div className="alert alert-error" style={{ marginBottom: 10 }}>{error}</div>}
 
-      {/* Windows "My Computer" Explorer Window */}
+      {/* Invoice Workspace */}
       <div className="win-explorer-window">
         {/* 1. Navigation & Address Bar */}
-        <div className="win-title-bar">
+        <div className="win-address-bar">
           <div className="win-nav-btns">
             <button
               type="button"
-              className="win-nav-btn"
+              className="win-icon-btn"
               disabled={navIndex <= 0}
               onClick={handleHistoryBack}
               title="Back"
@@ -788,7 +780,7 @@ export default function InvoicesPage() {
             </button>
             <button
               type="button"
-              className="win-nav-btn"
+              className="win-icon-btn"
               disabled={navIndex >= navHistory.length - 1}
               onClick={handleHistoryForward}
               title="Forward"
@@ -798,7 +790,7 @@ export default function InvoicesPage() {
             </button>
             <button
               type="button"
-              className="win-nav-btn"
+              className="win-icon-btn"
               disabled={folderMode === 'all'}
               onClick={() => {
                 if (folderMode === 'folder' && selectedFolderDetail?.parent_folder_id) {
@@ -923,17 +915,6 @@ export default function InvoicesPage() {
               </button>
             )}
 
-            {hasPermission('invoice.sales_create') && (
-              <button
-                type="button"
-                className="win-cmd-btn"
-                style={{ borderColor: '#cbd5e1', background: '#ffffff' }}
-                onClick={() => navigate(createInvoiceTargetUrl)}
-              >
-                <span>+ Sales Invoice{folderMode === 'folder' && selectedFolderDetail ? ' here' : ''}</span>
-              </button>
-            )}
-
             {allowMoveInvoices && selectedInvoiceObjects.length > 0 ? (
               <>
                 <span className="win-cmd-sep" />
@@ -952,7 +933,7 @@ export default function InvoicesPage() {
                   className="win-cmd-btn"
                   onClick={() => setSelectedInvoiceIds(new Set())}
                 >
-                  Clear selection
+                  Clear
                 </button>
               </>
             ) : (
@@ -966,12 +947,12 @@ export default function InvoicesPage() {
                   )}
                   {canManageSpecificFolder(user, hasPermission, selectedFolderDetail) && (
                     <button type="button" className="win-cmd-btn" onClick={() => setMoveFolderTarget(selectedFolderDetail)}>
-                      Move folder
+                      Move
                     </button>
                   )}
                   {canCopySpecificFolder(user, hasPermission, selectedFolderDetail) && (
                     <button type="button" className="win-cmd-btn" onClick={() => setCopyFolderTarget(selectedFolderDetail)}>
-                      Copy folder
+                      Copy
                     </button>
                   )}
                   {canManageSpecificFolder(user, hasPermission, selectedFolderDetail) && (() => {
@@ -1003,8 +984,17 @@ export default function InvoicesPage() {
             <select
               value={statusFilter}
               onChange={(e) => setStatusFilter(e.target.value)}
-              className="win-cmd-btn"
-              style={{ cursor: 'pointer', padding: '4px 8px' }}
+              style={{
+                height: 28,
+                padding: '0 8px',
+                borderRadius: 6,
+                border: '1px solid #cbd5e1',
+                backgroundColor: '#ffffff',
+                color: '#334155',
+                fontSize: 12,
+                fontWeight: 500,
+                cursor: 'pointer',
+              }}
               aria-label="Filter by invoice status"
             >
               <option value="all">All Statuses</option>
@@ -1018,8 +1008,17 @@ export default function InvoicesPage() {
             <select
               value={invoiceTypeFilter}
               onChange={(e) => setInvoiceTypeFilter(e.target.value)}
-              className="win-cmd-btn"
-              style={{ cursor: 'pointer', padding: '4px 8px' }}
+              style={{
+                height: 28,
+                padding: '0 8px',
+                borderRadius: 6,
+                border: '1px solid #cbd5e1',
+                backgroundColor: '#ffffff',
+                color: '#334155',
+                fontSize: 12,
+                fontWeight: 500,
+                cursor: 'pointer',
+              }}
               aria-label="Filter by invoice type"
             >
               <option value="all">All Types</option>
@@ -1032,11 +1031,12 @@ export default function InvoicesPage() {
               <button
                 type="button"
                 className={`win-cmd-btn${showFolderTree ? ' win-cmd-btn-active' : ''}`}
+                style={{ border: '1px solid #cbd5e1', borderRadius: 6 }}
                 onClick={() => setShowFolderTree((v) => !v)}
-                title="Toggle Left Navigation Pane"
+                title="Toggle Folder Tree Sidebar"
               >
                 <IconSidebar />
-                <span>Navigation pane</span>
+                <span>Folders</span>
               </button>
             )}
 
@@ -1410,11 +1410,11 @@ export default function InvoicesPage() {
                       return (
                         <div key={`inv-tile-${inv.id}`} className="win-item-tile" style={{ padding: 12, display: 'flex', flexDirection: 'column', gap: 6 }}>
                           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 6 }}>
-                            <span style={{ fontFamily: 'monospace', fontWeight: 700, fontSize: 11.5, color: inv.invoice_number ? '#ef233c' : '#64748b', backgroundColor: inv.invoice_number ? '#fff1f2' : '#f8fafc', padding: '1px 6px', borderRadius: 4, border: inv.invoice_number ? '1px solid #fecdd3' : '1px solid #e2e8f0' }}>
+                            <span style={{ fontFamily: 'monospace', fontWeight: 700, fontSize: 11.5, color: inv.invoice_number ? '#ef233c' : '#64748b', backgroundColor: inv.invoice_number ? '#fff1f2' : '#f8fafc', padding: '2px 7px', borderRadius: 4, border: inv.invoice_number ? '1px solid #fecdd3' : '1px solid #e2e8f0', whiteSpace: 'nowrap' }} title={inv.invoice_number || `Draft #${inv.id}`}>
                               {inv.invoice_number || `(Draft #${inv.id})`}
                             </span>
-                            <span style={{ fontSize: 10, fontWeight: 700, color: isCopy ? '#0284c7' : '#16a34a' }}>
-                              {isCopy ? 'Standardised' : 'Sales Invoice'}
+                            <span style={{ fontSize: 10.5, fontWeight: 700, color: isCopy ? '#0284c7' : '#16a34a', whiteSpace: 'nowrap' }}>
+                              {isCopy ? 'Standardised' : 'Sales'}
                             </span>
                           </div>
                           <div style={{ fontSize: 12, fontWeight: 600, color: '#0f172a', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
@@ -1588,7 +1588,7 @@ export default function InvoicesPage() {
           </div>
         </div>
 
-        {/* 4. Explorer Status Bar */}
+        {/* 4. Status Bar */}
         <div className="win-status-bar">
           <div>
             {showRootFoldersOnly ? (
@@ -1599,14 +1599,6 @@ export default function InvoicesPage() {
                 {invoices.length} invoice{invoices.length === 1 ? '' : 's'}
               </span>
             )}
-          </div>
-          <div className="win-view-switch">
-            <button type="button" className={`win-view-btn${explorerViewMode === 'list' ? ' active' : ''}`} onClick={() => handleViewModeChange('list')} title="Details">
-              <IconDetailsView />
-            </button>
-            <button type="button" className={`win-view-btn${explorerViewMode === 'grid' ? ' active' : ''}`} onClick={() => handleViewModeChange('grid')} title="Icons">
-              <IconGridView />
-            </button>
           </div>
         </div>
       </div>

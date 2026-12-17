@@ -6,6 +6,7 @@ import ConfirmModal from '../components/ConfirmModal';
 import { MoveDocumentsModal, CopyDocumentModal } from '../components/DocumentOrganizeModals';
 import { INVOICE_TYPES } from '../constants/invoiceTypes';
 import { canInitiateDocumentMove, canInitiateDocumentCopy, isDocumentCopyReady } from '../utils/folderPermissions';
+import { getRetentionWarning } from '../utils/retentionWarning';
 
 const STATUS_INFO = {
   UPLOADED:   { label: 'Uploaded',       cls: 'status-uploaded' },
@@ -781,7 +782,14 @@ export default function DocumentViewPage() {
               <h1 className="doc-header-title">{displayTitle}</h1>
 
               {/* Status Badge */}
-              {isApproved ? (
+              {doc?.storage_status === 'automatically_deleted' ? (
+                <span
+                  className="status-badge"
+                  style={{ backgroundColor: '#fef2f2', color: '#991b1b', border: '1px solid #fecaca' }}
+                >
+                  Automatically Deleted
+                </span>
+              ) : isApproved ? (
                 <span className="status-badge status-completed">
                   Approved
                 </span>
@@ -1114,24 +1122,35 @@ export default function DocumentViewPage() {
 
               {/* Download button */}
               {viewMode === 'original' ? (
-                <a
-                  href={fileUrl}
-                  target="_blank"
-                  rel="noreferrer"
-                  download={doc.original_filename}
-                  onClick={async (e) => {
-                    e.preventDefault();
-                    try {
-                      await api.downloadDocumentOriginal(id, doc.original_filename);
-                    } catch {
-                      window.open(fileUrl, '_blank');
-                    }
-                  }}
-                  style={{ fontSize: '0.75rem', color: 'var(--brand)', textDecoration: 'none', fontWeight: 600, padding: '0.2rem 0.45rem', borderRadius: '4px', backgroundColor: '#fff1f2', cursor: 'pointer' }}
-                  title="Download original uploaded file"
-                >
-                  Download Original
-                </a>
+                doc?.storage_status === 'automatically_deleted' ? (
+                  <button
+                    type="button"
+                    disabled
+                    style={{ fontSize: '0.75rem', color: '#94a3b8', fontWeight: 600, padding: '0.2rem 0.45rem', borderRadius: '4px', backgroundColor: '#f1f5f9', border: '1px solid #e2e8f0', cursor: 'not-allowed' }}
+                    title={doc.storage_deletion_reason || 'Original file unavailable'}
+                  >
+                    File Unavailable
+                  </button>
+                ) : (
+                  <a
+                    href={fileUrl}
+                    target="_blank"
+                    rel="noreferrer"
+                    download={doc.original_filename}
+                    onClick={async (e) => {
+                      e.preventDefault();
+                      try {
+                        await api.downloadDocumentOriginal(id, doc.original_filename);
+                      } catch {
+                        window.open(fileUrl, '_blank');
+                      }
+                    }}
+                    style={{ fontSize: '0.75rem', color: 'var(--brand)', textDecoration: 'none', fontWeight: 600, padding: '0.2rem 0.45rem', borderRadius: '4px', backgroundColor: '#fff1f2', cursor: 'pointer' }}
+                    title="Download original uploaded file"
+                  >
+                    Download Original
+                  </a>
+                )
               ) : (
                 <a
                   href={selectedCopyVersion ? api.getDocumentCopyPdfUrl(id, selectedCopyVersion, true) : `${api.getInvoiceUrl(id)}&download=true`}
@@ -1215,6 +1234,24 @@ export default function DocumentViewPage() {
           </div>
 
           {/* Document Viewport */}
+          {(() => {
+            const rw = getRetentionWarning(doc);
+            if (!rw) return null;
+            return (
+              <div
+                style={{
+                  padding: '6px 12px',
+                  fontSize: '12px',
+                  fontWeight: 600,
+                  backgroundColor: rw.urgent ? '#fef2f2' : '#fffbeb',
+                  color: rw.urgent ? '#b91c1c' : '#b45309',
+                  borderBottom: `1px solid ${rw.urgent ? '#fecaca' : '#fde68a'}`,
+                }}
+              >
+                {rw.text}
+              </div>
+            );
+          })()}
           <div
             ref={imageContainerRef}
             onMouseDown={(e) => handleMouseDown(e, imageContainerRef)}
@@ -1228,7 +1265,44 @@ export default function DocumentViewPage() {
             }}
           >
             {viewMode === 'original' ? (
-              isPdf ? (
+              doc?.storage_status === 'automatically_deleted' ? (
+                <div
+                  style={{
+                    width: '100%',
+                    minHeight: '360px',
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                    padding: '32px',
+                  }}
+                >
+                  <div
+                    style={{
+                      maxWidth: '500px',
+                      backgroundColor: '#fef2f2',
+                      border: '1px solid #fecaca',
+                      borderRadius: '10px',
+                      padding: '24px',
+                      textAlign: 'center',
+                    }}
+                  >
+                    <div style={{ fontSize: '15px', fontWeight: 700, color: '#991b1b', marginBottom: '8px' }}>
+                      Original File Automatically Deleted
+                    </div>
+                    <p style={{ fontSize: '13.5px', color: '#7f1d1d', margin: '0 0 12px', lineHeight: 1.5 }}>
+                      {doc.storage_deletion_reason || "This file was automatically deleted because the company's document retention period had expired."}
+                    </p>
+                    {doc.storage_deleted_at && (
+                      <div style={{ fontSize: '12px', color: '#991b1b', marginBottom: '10px' }}>
+                        Deleted on: <strong>{new Date(doc.storage_deleted_at).toLocaleString()}</strong>
+                      </div>
+                    )}
+                    <div style={{ fontSize: '12px', color: '#64748b' }}>
+                      Document metadata and extracted records remain retained for audit and search purposes.
+                    </div>
+                  </div>
+                </div>
+              ) : isPdf ? (
                 <div style={{ width: '100%', height: '100%', minHeight: '520px' }}>
                   <iframe src={`${fileUrl}#toolbar=0`} title={doc.original_filename} className="pdf-iframe" style={{ width: '100%', height: '100%', border: 'none', borderRadius: '6px', backgroundColor: '#ffffff' }} />
                 </div>

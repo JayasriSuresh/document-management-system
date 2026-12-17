@@ -203,3 +203,63 @@ def test_delete_company_logo(client: TestClient, test_setup):
     me_resp = client.get("/api/auth/me", headers=headers)
     assert me_resp.status_code == 200
     assert me_resp.json()["company_logo_url"] is None
+
+
+def test_user_optional_profile_avatar_lifecycle(client: TestClient, test_setup):
+    """Verify optional user profile picture upload, replacement, retrieval, validation, and removal."""
+    headers = {"Authorization": f"Bearer {test_setup['token']}"}
+    user_id = test_setup["admin"].id
+
+    # Initially optional (None)
+    me_initial = client.get("/api/auth/me", headers=headers)
+    assert me_initial.status_code == 200
+    assert me_initial.json()["avatar_url"] is None
+
+    # Reject SVG
+    svg_resp = client.post(
+        "/api/auth/me/avatar",
+        files={"file": ("avatar.svg", io.BytesIO(b"<svg xmlns='http://www.w3.org/2000/svg'></svg>"), "image/svg+xml")},
+        headers=headers,
+    )
+    assert svg_resp.status_code == 400
+
+    # Upload PNG avatar
+    png_buf = io.BytesIO()
+    Image.new("RGBA", (8, 8), (220, 38, 38, 255)).save(png_buf, format="PNG")
+    up_png = client.post(
+        "/api/auth/me/avatar",
+        files={"file": ("avatar.png", io.BytesIO(png_buf.getvalue()), "image/png")},
+        headers=headers,
+    )
+    assert up_png.status_code == 200, up_png.text
+    avatar_url = up_png.json()["avatar_url"]
+    assert f"/api/auth/avatar/user/{user_id}" in avatar_url
+
+    me_after = client.get("/api/auth/me", headers=headers)
+    assert me_after.status_code == 200
+    assert me_after.json()["avatar_url"] == avatar_url
+
+    img_resp = client.get(avatar_url)
+    assert img_resp.status_code == 200
+    assert img_resp.headers["content-type"] == "image/png"
+    assert img_resp.headers.get("x-content-type-options") == "nosniff"
+
+    # Replace with JPEG avatar
+    jpg_buf = io.BytesIO()
+    Image.new("RGB", (8, 8), (15, 23, 42)).save(jpg_buf, format="JPEG")
+    up_jpg = client.post(
+        "/api/auth/me/avatar",
+        files={"file": ("avatar.jpg", io.BytesIO(jpg_buf.getvalue()), "image/jpeg")},
+        headers=headers,
+    )
+    assert up_jpg.status_code == 200, up_jpg.text
+    jpg_resp = client.get(up_jpg.json()["avatar_url"])
+    assert jpg_resp.status_code == 200
+    assert jpg_resp.headers["content-type"] == "image/jpeg"
+
+    # Remove avatar -> returns to None & 404 on endpoint
+    del_resp = client.delete("/api/auth/me/avatar", headers=headers)
+    assert del_resp.status_code == 200
+    assert del_resp.json()["avatar_url"] is None
+    assert client.get("/api/auth/me", headers=headers).json()["avatar_url"] is None
+    assert client.get(f"/api/auth/avatar/user/{user_id}").status_code == 404

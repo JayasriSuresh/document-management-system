@@ -9,9 +9,9 @@ Covers:
 """
 
 from datetime import datetime, timezone
-from typing import Any, Dict, List, Optional, Union
+from typing import Any, Dict, List, Literal, Optional, Union
 
-from fastapi import APIRouter, Depends, HTTPException, Query, status
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from pydantic import BaseModel, Field
 from sqlalchemy import or_
 from sqlalchemy.orm import Session
@@ -157,6 +157,13 @@ class BranchUploaderAssignRequest(BaseModel):
     reason: str = Field(..., min_length=3, max_length=500)
 
 
+class BranchStandardRoleAssignRequest(BaseModel):
+    branch_id: int = Field(..., ge=1)
+    role: Literal["STAFF", "UPLOADER"]
+    expires_at: Optional[datetime] = None
+    reason: str = Field(..., min_length=3, max_length=500)
+
+
 class RoleChangeRequestCreate(BaseModel):
     request_type: str = Field(..., pattern="^(create_branch_role|update_branch_role|assign_user_role|grant_global_admin)$")
     branch_id: Optional[int] = None
@@ -172,6 +179,18 @@ class RoleChangeRequestCreate(BaseModel):
 class RoleRequestDecision(BaseModel):
     decision_reason: str = Field(..., min_length=3, max_length=500)
     totp_code: Optional[str] = Field(default=None, min_length=6, max_length=12)
+
+
+class PlatformCreateRolePayload(BaseModel):
+    code: str = Field(..., min_length=2, max_length=64, pattern=r"^[A-Za-z0-9_]+$")
+    name: str = Field(..., min_length=2, max_length=128)
+    description: Optional[str] = Field(default=None, max_length=500)
+    scope_type: Literal["company", "branch"]
+    apply_to_all_companies: bool = False
+    company_id: Optional[int] = None
+    branch_id: Optional[int] = None
+    requires_single_branch: bool = False
+    permissions: List[str] = Field(..., min_length=1)
 
 
 # ── 1. Master Admin Endpoints ─────────────────────────────────────────────────
@@ -214,6 +233,234 @@ def list_code_owned_permissions(
         "permissions": codes,
         "items": [_build_permission_catalogue_item(c) for c in codes],
     }
+
+
+@router.get("/api/admin/rbac/companies/{company_id}/roles")
+@requires(PERMISSION_POLICY_MANAGE)
+def list_company_roles_for_platform(
+    company_id: int,
+    admin_ctx: MasterAdminContext = Depends(require_permission(PERMISSION_POLICY_MANAGE)),
+    db: Session = Depends(get_db),
+):
+    """Master Admin: inspect a company's roles and active branches for role creation."""
+    _ensure_platform_ctx(admin_ctx)
+    from app.models import Branch, Company, CompanyRole, CompanyRoleVersion
+
+    company = db.query(Company).filter(Company.id == company_id).first()
+    if not company:
+        raise HTTPException(status_code=404, detail="Company not found.")
+
+    RbacService.ensure_company_system_roles(db, company_id)
+    db.flush()
+
+    roles = (
+        db.query(CompanyRole)
+        .filter(CompanyRole.company_id == company_id)
+        .order_by(CompanyRole.owner_type.asc(), CompanyRole.name.asc())
+        .all()
+    )
+    versions = {
+        (v.role_id, v.version): v.permissions_json
+        for v in db.query(CompanyRoleVersion)
+        .filter(CompanyRoleVersion.company_id == company_id)
+        .all()
+    }
+    branches = (
+        db.query(Branch)
+        .filter(Branch.company_id == company_id)
+        .order_by(Branch.name.asc())
+        .all()
+    )
+    branch_map = {b.id: b for b in branches}
+
+    return {
+        "company_id": company.id,
+        "company_name": company.name,
+        "branches": [
+            {"id": b.id, "name": b.name, "code": b.code, "status": b.status}
+            for b in branches
+        ],
+        "roles": [
+            {
+                "id": r.id,
+                "code": r.code,
+                "name": r.name,
+                "description": r.description,
+                "scope_type": r.scope_type,
+                "owner_type": r.owner_type,
+                "owner_branch_id": r.owner_branch_id,
+                "owner_branch_name": branch_map[r.owner_branch_id].name if r.owner_branch_id in branch_map else None,
+                "requires_single_branch": r.requires_single_branch,
+                "is_active": r.is_active,
+                "version": r.version,
+                "permissions": versions.get((r.id, r.version), []),
+            }
+            for r in roles
+        ],
+    }
+
+
+@router.post("/api/admin/rbac/roles", status_code=status.HTTP_201_CREATED)
+@requires(PERMISSION_POLICY_MANAGE)
+def create_platform_managed_role(
+    payload: PlatformCreateRolePayload,
+    request: Request,
+    admin_ctx: MasterAdminContext = Depends(require_permission(PERMISSION_POLICY_MANAGE)),
+    db: Session = Depends(get_db),
+):
+    """
+    Master Admin: create custom roles for:
+      - All active companies (apply_to_all_companies=True, scope_type='company' or 'branch')
+      - A specific company (apply_to_all_companies=False, company_id=X, scope_type='company' or 'branch')
+      - A specific branch (apply_to_all_companies=False, company_id=X, branch_id=Y, scope_type='branch')
+    """
+    _ensure_platform_ctx(admin_ctx)
+    from app.audit import audit, events
+    from app.audit.events import ObjectType
+    from app.models import Branch, Company, CompanyRole, CompanyRoleVersion, CompanyStatus
+
+    norm_code = payload.code.strip().upper()
+    if norm_code in ("GLOBAL_ADMIN", "ADMIN", "STAFF", "UPLOADER", "MASTER_ADMIN"):
+        raise HTTPException(status_code=400, detail=f"Role code '{norm_code}' is reserved.")
+    if payload.scope_type == "company" and payload.requires_single_branch:
+        raise HTTPException(status_code=400, detail="Company-scoped roles cannot require a single branch.")
+    if payload.branch_id is not None and (payload.apply_to_all_companies or payload.scope_type != "branch"):
+        raise HTTPException(status_code=400, detail="A specific branch can only be targeted for a single company with branch scope.")
+
+    valid_perms = RbacService._validate_permissions_against_catalogue(
+        payload.permissions,
+        scope_type=payload.scope_type,
+    )
+
+    if payload.apply_to_all_companies:
+        companies = (
+            db.query(Company)
+            .filter(Company.status == CompanyStatus.ACTIVE)
+            .order_by(Company.id.asc())
+            .all()
+        )
+        if not companies:
+            raise HTTPException(status_code=400, detail="No active companies found.")
+    else:
+        if not payload.company_id:
+            raise HTTPException(status_code=400, detail="company_id is required unless applying to all companies.")
+        comp = db.query(Company).filter(Company.id == payload.company_id).first()
+        if not comp:
+            raise HTTPException(status_code=404, detail="Company not found.")
+        companies = [comp]
+
+    owner_type = "company"
+    owner_branch_id: Optional[int] = None
+    if payload.branch_id is not None:
+        br = (
+            db.query(Branch)
+            .filter(Branch.id == payload.branch_id, Branch.company_id == companies[0].id)
+            .first()
+        )
+        if not br:
+            raise HTTPException(status_code=404, detail="Branch not found in the selected company.")
+        owner_type = "branch"
+        owner_branch_id = br.id
+
+    created_companies: List[int] = []
+    skipped_companies: List[int] = []
+    created_role_ids: List[int] = []
+
+    for comp in companies:
+        RbacService.ensure_company_system_roles(db, comp.id)
+        dup = (
+            db.query(CompanyRole.id)
+            .filter(CompanyRole.company_id == comp.id, CompanyRole.code == norm_code)
+            .first()
+        )
+        if dup:
+            if not payload.apply_to_all_companies:
+                raise HTTPException(
+                    status_code=409,
+                    detail=f"Role code '{norm_code}' already exists in {comp.name}.",
+                )
+            skipped_companies.append(comp.id)
+            continue
+
+        cr = CompanyRole(
+            company_id=comp.id,
+            code=norm_code,
+            name=payload.name.strip(),
+            description=(payload.description or "").strip() or None,
+            scope_type=payload.scope_type,
+            owner_type=owner_type,
+            owner_branch_id=owner_branch_id,
+            requires_single_branch=bool(payload.requires_single_branch) if payload.scope_type == "branch" else False,
+            is_active=True,
+            version=1,
+            created_by=None,
+        )
+        db.add(cr)
+        db.flush()
+        db.add(
+            CompanyRoleVersion(
+                company_id=comp.id,
+                role_id=cr.id,
+                version=1,
+                permissions_json=sorted(valid_perms),
+                change_reason="Created by Master Admin",
+            )
+        )
+        audit.record_event(
+            db=db,
+            action=events.ROLE_CREATE,
+            request=request,
+            auth_context=admin_ctx,
+            object_type=ObjectType.ROLE,
+            object_id=cr.id,
+            metadata={
+                "company_id": comp.id,
+                "role_code": cr.code,
+                "scope_type": cr.scope_type,
+                "owner_type": cr.owner_type,
+                "owner_branch_id": cr.owner_branch_id,
+                "permissions_count": len(valid_perms),
+            },
+        )
+        created_companies.append(comp.id)
+        created_role_ids.append(cr.id)
+
+    db.commit()
+    return {
+        "code": norm_code,
+        "name": payload.name.strip(),
+        "scope_type": payload.scope_type,
+        "apply_to_all_companies": payload.apply_to_all_companies,
+        "created_companies": created_companies,
+        "skipped_companies": skipped_companies,
+        "created_role_ids": created_role_ids,
+        "permissions": sorted(valid_perms),
+    }
+
+
+@router.get("/api/admin/rbac/shadow-summary")
+@requires(PERMISSION_POLICY_MANAGE)
+def get_shadow_monitoring_summary(
+    company_id: Optional[int] = Query(default=None),
+    admin_ctx: MasterAdminContext = Depends(require_permission(PERMISSION_POLICY_MANAGE)),
+):
+    """Master Admin read-only summary of in-process Dynamic RBAC shadow comparisons."""
+    _ensure_platform_ctx(admin_ctx)
+    from app.auth.dynamic_rbac import shadow_stats
+    return shadow_stats.snapshot(company_id=company_id)
+
+
+@router.get("/api/admin/rbac/companies/{company_id}/readiness")
+@requires(PERMISSION_POLICY_MANAGE)
+def get_company_pilot_readiness(
+    company_id: int,
+    admin_ctx: MasterAdminContext = Depends(require_permission(PERMISSION_POLICY_MANAGE)),
+    db: Session = Depends(get_db),
+):
+    """Master Admin read-only Dynamic RBAC pilot readiness assessment for a company."""
+    _ensure_platform_ctx(admin_ctx)
+    from app.cli.rbac_shadow_report import assess_company_readiness
+    return assess_company_readiness(db, company_id)
 
 
 @router.get("/api/admin/rbac/companies/{company_id}/admin-policy", response_model=CompanyAdminPolicyOut)
@@ -1034,6 +1281,28 @@ def branch_assign_uploader(
         ctx,
         target_user_id=user_id,
         branch_id=payload.branch_id,
+        expires_at=payload.expires_at,
+        reason=payload.reason,
+    )
+    return {"assignment_id": ura.id, "user_id": ura.user_id, "role": ura.role, "status": ura.status}
+
+
+@router.put("/api/branch/rbac/users/{user_id}/standard-role")
+@requires(ROLE_ASSIGN)
+def branch_assign_standard_role(
+    user_id: int,
+    payload: BranchStandardRoleAssignRequest,
+    db: Session = Depends(get_db),
+    ctx: AuthContext = Depends(require_permission(ROLE_ASSIGN)),
+):
+    if isinstance(ctx, MasterAdminContext):
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Not accessible to Master Admin.")
+    ura = RbacService.branch_assign_standard_role(
+        db,
+        ctx,
+        target_user_id=user_id,
+        branch_id=payload.branch_id,
+        role_code=payload.role,
         expires_at=payload.expires_at,
         reason=payload.reason,
     )

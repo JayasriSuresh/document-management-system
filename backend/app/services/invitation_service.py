@@ -277,14 +277,51 @@ class InvitationService:
             db.flush()
 
         # ── Module 4 / Dynamic RBAC: Activate single role + branch membership ─
-        from app.models import UserBranchAssignment, UserRoleAssignment
+        from app.models import CompanyRole, UserBranchAssignment, UserRoleAssignment
         from app.services.rbac_service import RbacService
 
         sys_roles = RbacService.ensure_company_system_roles(db, invitation.company_id)
-        scope_type = "company" if invitation.invited_role == UserRole.GLOBAL_ADMIN else "branch"
+        pending_assignment = (
+            db.query(UserRoleAssignment)
+            .filter(
+                UserRoleAssignment.user_id == user.id,
+                UserRoleAssignment.status == "revoked",
+                UserRoleAssignment.revoke_reason == "pending_invitation",
+                UserRoleAssignment.role_id.isnot(None),
+            )
+            .order_by(UserRoleAssignment.id.desc())
+            .first()
+        )
+        target_role_obj = None
+        if pending_assignment and pending_assignment.role_id:
+            candidate = (
+                db.query(CompanyRole)
+                .filter(
+                    CompanyRole.id == pending_assignment.role_id,
+                    CompanyRole.company_id == invitation.company_id,
+                    CompanyRole.is_active.is_(True),
+                )
+                .first()
+            )
+            if candidate:
+                target_role_obj = candidate
+
+        if target_role_obj is None:
+            role_str = invitation.invited_role.value
+            target_role_obj = sys_roles[role_str]
+        else:
+            role_str = target_role_obj.code
+
+        scope_type = target_role_obj.scope_type
         scope_id = invitation.company_id if scope_type == "company" else invitation.branch_id
-        role_str = invitation.invited_role.value
-        target_role_obj = sys_roles[role_str]
+        if role_str in ("GLOBAL_ADMIN", "ADMIN", "STAFF", "UPLOADER"):
+            user.role = UserRole(role_str)
+        elif scope_type == "company":
+            user.role = UserRole.GLOBAL_ADMIN
+        elif target_role_obj.requires_single_branch:
+            user.role = UserRole.STAFF
+        else:
+            user.role = UserRole.ADMIN
 
         # Ensure primary branch membership
         existing_uba = db.query(UserBranchAssignment).filter(

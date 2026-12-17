@@ -383,3 +383,44 @@ def test_phase3_legacy_lifecycle_paths_never_create_null_role_id_or_dual_roles(c
     db.add(orphan_u)
     db.commit()
     assert client.post(f"/api/company/users/{orphan_u.id}/activate", headers=ga_h).status_code == 400
+
+
+def test_branch_standard_role_switch_staff_and_uploader(client, db):
+    """Branch Admin can switch a single-branch non-admin user between STAFF and UPLOADER."""
+    s = uuid.uuid4().hex[:6]
+    env = _seed_p3(db, s)
+    ad1_h = _login(client, env["u_ad1"].email, env["pwd"], portal="app")
+
+    # STAFF -> UPLOADER
+    r1 = client.put(
+        f"/api/branch/rbac/users/{env['u_st1'].id}/standard-role",
+        headers=ad1_h,
+        json={"branch_id": env["b1"].id, "role": "UPLOADER", "reason": "Move to uploader duty"},
+    )
+    assert r1.status_code == 200
+    assert r1.json()["role"] == "UPLOADER"
+
+    # UPLOADER -> STAFF
+    r2 = client.put(
+        f"/api/branch/rbac/users/{env['u_st1'].id}/standard-role",
+        headers=ad1_h,
+        json={"branch_id": env["b1"].id, "role": "STAFF", "reason": "Restore standard staff access"},
+    )
+    assert r2.status_code == 200
+    assert r2.json()["role"] == "STAFF"
+
+    # Cannot assign ADMIN via standard-role
+    r_bad = client.put(
+        f"/api/branch/rbac/users/{env['u_st1'].id}/standard-role",
+        headers=ad1_h,
+        json={"branch_id": env["b1"].id, "role": "ADMIN", "reason": "Escalate"},
+    )
+    assert r_bad.status_code == 422
+
+    # Cannot alter an ADMIN user's role
+    r_adm = client.put(
+        f"/api/branch/rbac/users/{env['u_ad1'].id}/standard-role",
+        headers=ad1_h,
+        json={"branch_id": env["b1"].id, "role": "UPLOADER", "reason": "Downgrade admin"},
+    )
+    assert r_adm.status_code == 403

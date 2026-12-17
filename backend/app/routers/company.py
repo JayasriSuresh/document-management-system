@@ -77,6 +77,8 @@ from app.models import (
     Branch,
     Company,
     CompanyOnboarding,
+    CompanyRole,
+    CompanyRoleVersion,
     CompanyStatus,
     Document,
     Invitation,
@@ -93,6 +95,8 @@ from app.schemas import (
     CompanyInvitationItem,
     CompanyProfileOut,
     CompanyProfileUpdate,
+    CompanyRetentionOut,
+    CompanyRetentionUpdate,
     CompanyUserInviteRequest,
     CompanyUserItem,
     CompanyUserUpdateRequest,
@@ -628,11 +632,38 @@ def update_company_profile(
     return get_company_profile(auth_ctx=auth_ctx, db=db)
 
 
-_LOGO_FORMAT_MAP = {
-    "PNG": (".png", "image/png"),
-    "JPEG": (".jpg", "image/jpeg"),
-    "WEBP": (".webp", "image/webp"),
-}
+@router.get("/retention", response_model=CompanyRetentionOut)
+@requires(COMPANY_VIEW)
+def get_company_retention(
+    auth_ctx: AuthContext = Depends(require_permission(COMPANY_VIEW)),
+    db: Session = Depends(get_db),
+):
+    """Get the company's document retention policy and platform default."""
+    from app.services.retention_service import RetentionService
+    return RetentionService.get_company_retention_policy(db, auth_ctx.company_id)
+
+
+@router.put("/retention", response_model=CompanyRetentionOut)
+@requires(COMPANY_MANAGE)
+def update_company_retention(
+    payload: CompanyRetentionUpdate,
+    auth_ctx: AuthContext = Depends(require_permission(COMPANY_MANAGE)),
+    db: Session = Depends(get_db),
+):
+    """Update the company's document retention period in days (Company Admin only)."""
+    from app.services.retention_service import RetentionService
+    return RetentionService.update_company_retention_policy(
+        db,
+        auth_ctx,
+        payload.document_retention_days,
+    )
+
+
+from app.services.image_utils import (
+    RASTER_FORMAT_MAP as _LOGO_FORMAT_MAP,
+    detect_raster_magic_format as _detect_raster_magic_format,
+    validate_and_reencode_raster_image,
+)
 
 
 def _validate_company_logo_url(raw_url: str, company_id: int) -> Optional[str]:
@@ -648,90 +679,15 @@ def _validate_company_logo_url(raw_url: str, company_id: int) -> Optional[str]:
     )
 
 
-def _detect_raster_magic_format(contents: bytes) -> Optional[str]:
-    """Detect PNG, JPEG, or WebP from leading magic bytes."""
-    if contents.startswith(b"\x89PNG\r\n\x1a\n"):
-        return "PNG"
-    if contents.startswith(b"\xff\xd8\xff"):
-        return "JPEG"
-    if len(contents) >= 12 and contents[:4] == b"RIFF" and contents[8:12] == b"WEBP":
-        return "WEBP"
-    return None
-
-
 def _validate_and_reencode_logo(contents: bytes) -> Tuple[bytes, str, str]:
     """Validate raster image bytes with magic-byte + Pillow checks and re-encode cleanly."""
-    head_lower = contents[:4096].lower()
-    if b"<svg" in head_lower or b"<?xml" in head_lower:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="SVG format is not supported for company logos. Upload PNG, JPEG, or WebP.",
-        )
-
-    expected_format = _detect_raster_magic_format(contents)
-    if not expected_format:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="Unsupported image format. Allowed formats: PNG, JPEG, WEBP.",
-        )
-
-    Image.MAX_IMAGE_PIXELS = settings.MAX_IMAGE_PIXELS
-    try:
-        with Image.open(io.BytesIO(contents)) as probe:
-            if probe.format != expected_format:
-                raise HTTPException(
-                    status_code=status.HTTP_400_BAD_REQUEST,
-                    detail="Image content does not match a supported PNG, JPEG, or WebP format.",
-                )
-            width, height = probe.size
-            if width <= 0 or height <= 0:
-                raise HTTPException(
-                    status_code=status.HTTP_400_BAD_REQUEST,
-                    detail="Invalid image dimensions.",
-                )
-            if width > settings.MAX_IMAGE_WIDTH or height > settings.MAX_IMAGE_HEIGHT or (width * height) > settings.MAX_IMAGE_PIXELS:
-                raise HTTPException(
-                    status_code=status.HTTP_400_BAD_REQUEST,
-                    detail="Logo image dimensions exceed maximum allowed size.",
-                )
-            probe.verify()
-
-        with Image.open(io.BytesIO(contents)) as img:
-            try:
-                img = ImageOps.exif_transpose(img)
-            except Exception:
-                pass
-
-            if expected_format == "JPEG" and img.mode not in ("RGB", "L"):
-                img = img.convert("RGB")
-            elif expected_format in ("PNG", "WEBP") and img.mode not in ("RGB", "RGBA", "L", "LA"):
-                img = img.convert("RGBA")
-
-            out_buf = io.BytesIO()
-            save_kwargs: Dict[str, Any] = {}
-            if expected_format == "JPEG":
-                save_kwargs = {"quality": 92, "optimize": True}
-            elif expected_format == "PNG":
-                save_kwargs = {"optimize": True}
-            elif expected_format == "WEBP":
-                save_kwargs = {"quality": 90}
-            img.save(out_buf, format=expected_format, **save_kwargs)
-            clean_bytes = out_buf.getvalue()
-    except HTTPException:
-        raise
-    except Image.DecompressionBombError:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="Logo image exceeds safe pixel limits.",
-        )
-    except Exception:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="Corrupted or invalid image file.",
-        )
-
-    ext, canonical_mime = _LOGO_FORMAT_MAP[expected_format]
-    return clean_bytes, ext, canonical_mime
+    return validate_and_reencode_raster_image(
+        contents,
+        label="Logo",
+        max_width=settings.MAX_IMAGE_WIDTH,
+        max_height=settings.MAX_IMAGE_HEIGHT,
+        max_pixels=settings.MAX_IMAGE_PIXELS,
+    )
 
 
 @router.post("/logo")
@@ -1444,7 +1400,35 @@ def list_company_users(
     query = db.query(User).filter(User.company_id == auth_ctx.company_id)
 
     if role:
-        query = query.filter(User.role == role.upper())
+        role_upper = role.strip().upper()
+        if role_upper in ("GLOBAL_ADMIN", "ADMIN", "STAFF", "UPLOADER"):
+            assigned_user_ids = (
+                db.query(UserRoleAssignment.user_id)
+                .filter(
+                    UserRoleAssignment.company_id == auth_ctx.company_id,
+                    UserRoleAssignment.role == role_upper,
+                    or_(
+                        UserRoleAssignment.status == "active",
+                        UserRoleAssignment.revoke_reason == "pending_invitation",
+                    ),
+                )
+                .subquery()
+            )
+            query = query.filter(or_(User.role == role_upper, User.id.in_(assigned_user_ids)))
+        else:
+            assigned_user_ids = (
+                db.query(UserRoleAssignment.user_id)
+                .filter(
+                    UserRoleAssignment.company_id == auth_ctx.company_id,
+                    UserRoleAssignment.role == role_upper,
+                    or_(
+                        UserRoleAssignment.status == "active",
+                        UserRoleAssignment.revoke_reason == "pending_invitation",
+                    ),
+                )
+                .subquery()
+            )
+            query = query.filter(User.id.in_(assigned_user_ids))
 
     if status:
         query = query.filter(User.status == status.lower())
@@ -1478,19 +1462,46 @@ def list_company_users(
         .all()
     )
 
-    # Prefetch branches and batch-load assignments (avoids N+1 per user)
+    # Prefetch branches, company roles, and batch-load assignments (avoids N+1 per user)
     company_branches = {b.id: b for b in db.query(Branch).filter(Branch.company_id == auth_ctx.company_id).all()}
+    company_roles_by_id = {
+        cr.id: cr
+        for cr in db.query(CompanyRole).filter(CompanyRole.company_id == auth_ctx.company_id).all()
+    }
+    company_roles_by_code = {cr.code.upper(): cr for cr in company_roles_by_id.values()}
     page_user_ids = [u.id for u in users]
     assignments_by_uid: Dict[int, list] = {uid: [] for uid in page_user_ids}
     if page_user_ids:
-        for a in db.query(UserRoleAssignment).filter(UserRoleAssignment.user_id.in_(page_user_ids)).all():
+        for a in (
+            db.query(UserRoleAssignment)
+            .filter(UserRoleAssignment.user_id.in_(page_user_ids))
+            .order_by(UserRoleAssignment.id.desc())
+            .all()
+        ):
             assignments_by_uid.setdefault(a.user_id, []).append(a)
 
     items = []
     for u in users:
         assignments = assignments_by_uid.get(u.id, [])
+        active_assignments = [a for a in assignments if a.status == "active"]
+        pending_assignments = [
+            a for a in assignments if a.status == "revoked" and a.revoke_reason == "pending_invitation"
+        ]
+        effective_assignment = (
+            active_assignments[0]
+            if active_assignments
+            else (pending_assignments[0] if pending_assignments else None)
+        )
+        effective_cr = None
+        if effective_assignment:
+            if effective_assignment.role_id and effective_assignment.role_id in company_roles_by_id:
+                effective_cr = company_roles_by_id[effective_assignment.role_id]
+            elif effective_assignment.role:
+                effective_cr = company_roles_by_code.get(str(effective_assignment.role).upper())
+
         assigned_branches = []
-        for a in assignments:
+        branch_source = active_assignments if active_assignments else pending_assignments
+        for a in branch_source:
             if a.scope_type == "branch" and a.scope_id in company_branches:
                 br = company_branches[a.scope_id]
                 assigned_branches.append({
@@ -1510,6 +1521,7 @@ def list_company_users(
         # Check MFA enrollment
         mfa_enabled = MfaService.is_mfa_enabled(db, "user", u.id)
         primary_br = company_branches.get(u.branch_id)
+        base_role_str = u.role.value if hasattr(u.role, "value") else str(u.role)
 
         items.append(
             CompanyUserItem(
@@ -1517,7 +1529,10 @@ def list_company_users(
                 name=u.name,
                 email=u.email,
                 mobile=u.mobile,
-                role=u.role.value if hasattr(u.role, "value") else str(u.role),
+                role=base_role_str,
+                role_code=effective_cr.code if effective_cr else base_role_str,
+                role_name=effective_cr.name if effective_cr else None,
+                is_custom_role=bool(effective_cr and effective_cr.owner_type != "system"),
                 status=u.status.value if hasattr(u.status, "value") else str(u.status),
                 branch_id=u.branch_id,
                 branch_name=primary_br.name if primary_br else "Unknown",
@@ -1540,6 +1555,73 @@ def list_company_users(
     )
 
 
+def _resolve_company_assignable_role(
+    db: Session,
+    auth_ctx: AuthContext,
+    company_id: int,
+    raw_role_input: str,
+) -> Tuple[CompanyRole, UserRole, bool]:
+    """
+    Resolve either a system role code (GLOBAL_ADMIN, ADMIN, STAFF, UPLOADER)
+    or an active custom CompanyRole belonging to this company.
+    """
+    from app.services.rbac_service import RbacService
+
+    raw_role = (raw_role_input or "").strip().upper()
+    if raw_role in ("MASTER_ADMIN", "ROOT") or "MASTER" in raw_role:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Privilege escalation prohibited: Company Admin cannot assign platform Master Admin roles.",
+        )
+
+    sys_roles = RbacService.ensure_company_system_roles(db, company_id)
+    valid_system_roles = {
+        "GLOBAL_ADMIN": UserRole.GLOBAL_ADMIN,
+        "ADMIN": UserRole.ADMIN,
+        "STAFF": UserRole.STAFF,
+        "UPLOADER": UserRole.UPLOADER,
+    }
+    if raw_role in valid_system_roles:
+        return sys_roles[raw_role], valid_system_roles[raw_role], False
+
+    custom_role = (
+        db.query(CompanyRole)
+        .filter(
+            CompanyRole.company_id == company_id,
+            CompanyRole.code == raw_role,
+            CompanyRole.is_active.is_(True),
+        )
+        .first()
+    )
+    if not custom_role:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"Invalid or inactive role '{raw_role_input}'.",
+        )
+
+    crv = (
+        db.query(CompanyRoleVersion)
+        .filter(CompanyRoleVersion.role_id == custom_role.id, CompanyRoleVersion.version == custom_role.version)
+        .first()
+    )
+    if crv:
+        RbacService._assert_delegation_ceiling(
+            db,
+            company_id,
+            crv.permissions_json,
+            scope_type=custom_role.scope_type,
+            actor_permissions=auth_ctx.permissions,
+        )
+
+    if custom_role.scope_type == "company":
+        legacy_fallback = UserRole.GLOBAL_ADMIN
+    elif custom_role.requires_single_branch:
+        legacy_fallback = UserRole.STAFF
+    else:
+        legacy_fallback = UserRole.ADMIN
+    return custom_role, legacy_fallback, True
+
+
 @router.post("/users/invite", response_model=GenericMessageResponse)
 @requires(USER_INVITE)
 def invite_company_user(
@@ -1551,7 +1633,7 @@ def invite_company_user(
     """
     Invite a new user to the company.
     Reuses Module 3 Invitation Service and enforces Module 7 user quota.
-    Supports multi-branch assignments for eligible roles (ADMIN).
+    Supports both system roles and active custom CompanyRoles.
     Prevents privilege escalation (cannot invite Master Admin).
     """
     auth_ctx.assert_active_company()
@@ -1560,26 +1642,14 @@ def invite_company_user(
     if not company:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Company not found.")
 
-    # 1. Privilege & Role Escalation Check
-    raw_role = payload.role.strip().upper()
-    if raw_role in ("MASTER_ADMIN", "ROOT") or "MASTER" in raw_role:
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail="Privilege escalation prohibited: Company Admin cannot assign platform Master Admin roles.",
-        )
-
-    valid_roles = {
-        "GLOBAL_ADMIN": UserRole.GLOBAL_ADMIN,
-        "ADMIN": UserRole.ADMIN,
-        "STAFF": UserRole.STAFF,
-        "UPLOADER": UserRole.UPLOADER,
-    }
-    if raw_role not in valid_roles:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail=f"Invalid role '{payload.role}'. Must be one of: {list(valid_roles.keys())}",
-        )
-    target_role = valid_roles[raw_role]
+    # 1. Privilege & Role Escalation Check (system roles + custom company roles)
+    company_role_obj, target_role, is_custom_role = _resolve_company_assignable_role(
+        db,
+        auth_ctx,
+        company.id,
+        payload.role,
+    )
+    raw_role = company_role_obj.code
 
     # 2. Module 7 Quota Enforcement
     active_count = db.query(func.count(User.id)).filter(User.company_id == company.id, User.status == AccountStatus.ACTIVE).scalar() or 0
@@ -1625,10 +1695,14 @@ def invite_company_user(
     # Multi-branch assignment validation
     extra_branch_ids = payload.additional_branch_ids or []
     if extra_branch_ids:
-        if target_role == UserRole.STAFF:
+        if (
+            target_role in (UserRole.STAFF, UserRole.UPLOADER)
+            or company_role_obj.requires_single_branch
+            or company_role_obj.owner_type == "branch"
+        ):
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
-                detail="Uploader and Staff roles are restricted to a single branch.",
+                detail=f"Role '{company_role_obj.name}' is restricted to a single branch.",
             )
         for b_id in extra_branch_ids:
             br = db.query(Branch).filter(Branch.id == b_id, Branch.company_id == company.id).first()
@@ -1642,6 +1716,14 @@ def invite_company_user(
                     status_code=status.HTTP_400_BAD_REQUEST,
                     detail=f"Additional branch '{br.name}' is deactivated.",
                 )
+
+    all_assigned_branch_ids = [primary_branch.id] + [b for b in extra_branch_ids if b != primary_branch.id]
+    if company_role_obj.owner_type == "branch" and company_role_obj.owner_branch_id is not None:
+        if company_role_obj.owner_branch_id not in all_assigned_branch_ids:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=f"Role '{company_role_obj.name}' is scoped to a specific branch and requires assignment to that branch.",
+            )
 
     email = payload.email.strip().lower()
     existing_user = db.query(User).filter(User.email == email).first()
@@ -1679,14 +1761,11 @@ def invite_company_user(
 
     # Provision single Dynamic RBAC UserRoleAssignment + UserBranchAssignment
     from app.models import UserBranchAssignment
-    from app.services.rbac_service import RbacService
 
-    sys_roles = RbacService.ensure_company_system_roles(db, company.id)
-    all_assigned_branch_ids = [primary_branch.id] + [b for b in extra_branch_ids if b != primary_branch.id]
-    if target_role in (UserRole.STAFF, UserRole.UPLOADER) and len(all_assigned_branch_ids) != 1:
+    if (target_role in (UserRole.STAFF, UserRole.UPLOADER) or company_role_obj.requires_single_branch) and len(all_assigned_branch_ids) != 1:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
-            detail=f"{raw_role} users can only be assigned to a single branch.",
+            detail=f"Role '{company_role_obj.name}' can only be assigned to a single branch.",
         )
 
     db.query(UserRoleAssignment).filter(UserRoleAssignment.user_id == new_user.id).delete(synchronize_session=False)
@@ -1702,10 +1781,10 @@ def invite_company_user(
     db.add(UserRoleAssignment(
         company_id=company.id,
         user_id=new_user.id,
-        role_id=sys_roles[raw_role].id,
-        role=raw_role,
-        scope_type="company" if target_role == UserRole.GLOBAL_ADMIN else "branch",
-        scope_id=company.id if target_role == UserRole.GLOBAL_ADMIN else primary_branch.id,
+        role_id=company_role_obj.id,
+        role=company_role_obj.code,
+        scope_type=company_role_obj.scope_type,
+        scope_id=company.id if company_role_obj.scope_type == "company" else primary_branch.id,
         status="revoked",
         revoked_at=datetime.utcnow(),
         revoked_by=auth_ctx.user_id,
@@ -1790,13 +1869,30 @@ def list_company_invitations(
     )
 
     company_branches = {b.id: b for b in db.query(Branch).filter(Branch.company_id == auth_ctx.company_id).all()}
-    inviters = {u.id: u.name for u in db.query(User).filter(User.company_id == auth_ctx.company_id).all()}
+    company_roles_by_id = {
+        cr.id: cr
+        for cr in db.query(CompanyRole).filter(CompanyRole.company_id == auth_ctx.company_id).all()
+    }
+    company_users = db.query(User).filter(User.company_id == auth_ctx.company_id).all()
+    inviters = {u.id: u.name for u in company_users}
+    users_by_email = {u.email.lower(): u for u in company_users}
     active_user_emails = {
         u.email.lower(): u
-        for u in db.query(User)
-        .filter(User.company_id == auth_ctx.company_id, User.status == AccountStatus.ACTIVE)
-        .all()
+        for u in company_users
+        if u.status == AccountStatus.ACTIVE
     }
+    user_ids_all = [u.id for u in company_users]
+    effective_cr_by_uid: Dict[int, CompanyRole] = {}
+    if user_ids_all:
+        for a in (
+            db.query(UserRoleAssignment)
+            .filter(UserRoleAssignment.user_id.in_(user_ids_all))
+            .order_by(UserRoleAssignment.id.desc())
+            .all()
+        ):
+            if a.user_id not in effective_cr_by_uid and a.role_id in company_roles_by_id:
+                if a.status == "active" or a.revoke_reason == "pending_invitation":
+                    effective_cr_by_uid[a.user_id] = company_roles_by_id[a.role_id]
 
     items = []
     now = datetime.utcnow()
@@ -1823,7 +1919,9 @@ def list_company_invitations(
             status_str = "pending"
 
         br = company_branches.get(inv.branch_id)
-        role_str = inv.invited_role.value if hasattr(inv.invited_role, "value") else str(inv.invited_role)
+        base_role_str = inv.invited_role.value if hasattr(inv.invited_role, "value") else str(inv.invited_role)
+        inv_user = users_by_email.get(inv.email.lower())
+        eff_cr = effective_cr_by_uid.get(inv_user.id) if inv_user else None
 
         items.append(
             CompanyInvitationItem(
@@ -1832,8 +1930,10 @@ def list_company_invitations(
                 branch_id=inv.branch_id,
                 branch_name=br.name if br else "Unknown",
                 branch_code=br.code if br else None,
-                invited_role=role_str,
-                role=role_str,
+                invited_role=base_role_str,
+                role=eff_cr.code if eff_cr else base_role_str,
+                role_name=eff_cr.name if eff_cr else None,
+                is_custom_role=bool(eff_cr and eff_cr.owner_type != "system"),
                 invited_by_name=inviters.get(inv.invited_by),
                 expires_at=inv.expires_at,
                 accepted_at=inv.accepted_at,
@@ -1952,28 +2052,51 @@ def _sync_user_role_assignments(
     actor_user_id: int,
     target_user: User,
     target_branch_ids: List[int],
+    target_role_id: Optional[int] = None,
+    actor_permissions: Optional[set] = None,
 ) -> None:
     """Replace a user's single Dynamic RBAC role assignment and branch memberships cleanly."""
     from app.services.rbac_service import RbacService
 
-    sys_roles = RbacService.ensure_company_system_roles(db, company_id)
-    role_val = target_user.role.value if hasattr(target_user.role, "value") else str(target_user.role)
-    role_obj = sys_roles.get(role_val)
-    if not role_obj:
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=f"Unsupported role '{role_val}'.")
+    resolved_role_id = target_role_id
+    if resolved_role_id is None:
+        existing_ura = (
+            db.query(UserRoleAssignment)
+            .filter(
+                UserRoleAssignment.user_id == target_user.id,
+                or_(
+                    UserRoleAssignment.status == "active",
+                    UserRoleAssignment.revoke_reason == "pending_invitation",
+                ),
+                UserRoleAssignment.role_id.isnot(None),
+            )
+            .order_by(UserRoleAssignment.id.desc())
+            .first()
+        )
+        if existing_ura and existing_ura.role_id:
+            resolved_role_id = existing_ura.role_id
+
+    if resolved_role_id is None:
+        sys_roles = RbacService.ensure_company_system_roles(db, company_id)
+        role_val = target_user.role.value if hasattr(target_user.role, "value") else str(target_user.role)
+        role_obj = sys_roles.get(role_val)
+        if not role_obj:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=f"Unsupported role '{role_val}'.")
+        resolved_role_id = role_obj.id
 
     RbacService.assign_or_replace_user_role(
         db,
         company_id=company_id,
         actor_user_id=actor_user_id,
         target_user_id=target_user.id,
-        role_id=role_obj.id,
+        role_id=resolved_role_id,
         branch_ids=target_branch_ids or [target_user.branch_id],
         primary_branch_id=target_user.branch_id,
         reason="updated_by_company_admin",
         allow_inactive_user=(target_user.status != AccountStatus.ACTIVE),
         allow_global_admin_grant=True,
         revoke_sessions=False,
+        actor_permissions=actor_permissions,
         auto_commit=False,
     )
 
@@ -1989,6 +2112,7 @@ def update_company_user(
 ):
     """
     Update permitted user details, role assignment, and multi-branch scopes.
+    Supports both system roles and active custom CompanyRoles.
     Enforces Last Active Company Admin protection and privilege escalation prevention.
     """
     auth_ctx.assert_active_company()
@@ -2003,31 +2127,20 @@ def update_company_user(
     was_mfa_mandatory = MfaService.is_mfa_mandatory_for_user(db, target_user)
     old_branch_id = target_user.branch_id
 
-    # 1. Privilege Escalation Check
+    # 1. Privilege Escalation Check & Role Resolution
     new_role = target_user.role
+    resolved_role_obj: Optional[CompanyRole] = None
     if payload.role:
-        raw_role = payload.role.strip().upper()
-        if raw_role in ("MASTER_ADMIN", "ROOT") or "MASTER" in raw_role:
-            raise HTTPException(
-                status_code=status.HTTP_403_FORBIDDEN,
-                detail="Privilege escalation prohibited: Cannot assign platform Master Admin.",
-            )
-        valid_roles = {
-        "GLOBAL_ADMIN": UserRole.GLOBAL_ADMIN,
-        "ADMIN": UserRole.ADMIN,
-        "STAFF": UserRole.STAFF,
-        "UPLOADER": UserRole.UPLOADER,
-    }
-        if raw_role not in valid_roles:
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail=f"Invalid role. Must be one of: {list(valid_roles.keys())}",
-            )
-        new_role = valid_roles[raw_role]
+        resolved_role_obj, new_role, _ = _resolve_company_assignable_role(
+            db,
+            auth_ctx,
+            auth_ctx.company_id,
+            payload.role,
+        )
 
         # ── 2. LAST ACTIVE COMPANY ADMIN PROTECTION ────────────────────────────
         # If removing GLOBAL_ADMIN role from an active administrator, verify another active GLOBAL_ADMIN exists
-        if target_user.role == UserRole.GLOBAL_ADMIN and new_role != UserRole.GLOBAL_ADMIN and target_user.status == AccountStatus.ACTIVE:
+        if target_user.role == UserRole.GLOBAL_ADMIN and resolved_role_obj.code != "GLOBAL_ADMIN" and target_user.status == AccountStatus.ACTIVE:
             # Acquire pessimistic lock on Company row to serialize concurrent demotions
             db.query(Company).filter(Company.id == auth_ctx.company_id).with_for_update().first()
             other_admins = (
@@ -2081,10 +2194,19 @@ def update_company_user(
             ]
             extra_ids = [bid for bid in existing_branch_ids if bid != old_branch_id and bid != next_primary_branch_id]
 
-        if extra_ids and new_role in (UserRole.STAFF, UserRole.UPLOADER):
-            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Staff and Uploader roles can only be assigned to a single branch.")
+        single_branch_required = (
+            new_role in (UserRole.STAFF, UserRole.UPLOADER)
+            or (
+                resolved_role_obj is not None
+                and (resolved_role_obj.requires_single_branch or resolved_role_obj.owner_type == "branch")
+            )
+        )
+        if extra_ids and single_branch_required:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Selected role can only be assigned to a single branch.")
 
-        if new_role != UserRole.GLOBAL_ADMIN:
+        if resolved_role_obj is not None and resolved_role_obj.scope_type == "company":
+            validated_branch_ids = [next_primary_branch_id]
+        else:
             for b_id in extra_ids:
                 br = db.query(Branch).filter(Branch.id == b_id, Branch.company_id == auth_ctx.company_id).first()
                 if not br:
@@ -2092,6 +2214,13 @@ def update_company_user(
                 if (br.status or "active").lower() == "inactive":
                     raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=f"Additional branch '{br.name}' is inactive.")
             validated_branch_ids = list(dict.fromkeys([next_primary_branch_id] + [b for b in extra_ids if b != next_primary_branch_id]))
+
+        if resolved_role_obj is not None and resolved_role_obj.owner_type == "branch" and resolved_role_obj.owner_branch_id is not None:
+            if resolved_role_obj.owner_branch_id not in validated_branch_ids:
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail=f"Role '{resolved_role_obj.name}' is scoped to a specific branch and requires assignment to that branch.",
+                )
 
     # 4. Apply validated mutations
     target_user.role = new_role
@@ -2111,6 +2240,8 @@ def update_company_user(
             actor_user_id=auth_ctx.user_id,
             target_user=target_user,
             target_branch_ids=validated_branch_ids,
+            target_role_id=resolved_role_obj.id if resolved_role_obj else None,
+            actor_permissions=auth_ctx.permissions,
         )
 
     # Invalidate active sessions immediately on role or branch scope modifications

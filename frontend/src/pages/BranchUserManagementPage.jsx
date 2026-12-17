@@ -55,7 +55,7 @@ export default function BranchUserManagementPage() {
   // State: Edit Modal
   const [isEditModalOpen, setIsEditModalOpen] = useState(false);
   const [editingUser, setEditingUser] = useState(null);
-  const [editForm, setEditForm] = useState({ name: '', email: '', mobile: '' });
+  const [editForm, setEditForm] = useState({ name: '', email: '', mobile: '', role: 'STAFF', originalRole: 'STAFF', roleReason: '' });
   const [submittingEdit, setSubmittingEdit] = useState(false);
   const [editError, setEditError] = useState('');
 
@@ -232,11 +232,15 @@ export default function BranchUserManagementPage() {
 
   // 5. Handle Edit Modal Open
   const handleOpenEditModal = (targetUser) => {
+    const currentRole = (targetUser.role || 'STAFF').toUpperCase();
     setEditingUser(targetUser);
     setEditForm({
       name: targetUser.name || '',
       email: targetUser.email || '',
       mobile: targetUser.mobile || '',
+      role: currentRole,
+      originalRole: currentRole,
+      roleReason: '',
     });
     setEditError('');
     setIsEditModalOpen(true);
@@ -245,8 +249,14 @@ export default function BranchUserManagementPage() {
   // Handle Edit Submit
   const handleEditSubmit = async (e) => {
     e.preventDefault();
-    if (!editForm.name.trim() || !editForm.email.trim()) {
-      setEditError('Name and email are required.');
+    if (!editForm.name.trim()) {
+      setEditError('Name is required.');
+      return;
+    }
+
+    const roleChanged = editForm.role !== editForm.originalRole;
+    if (roleChanged && editForm.roleReason.trim().length < 3) {
+      setEditError('Please enter a reason (at least 3 characters) for changing the role.');
       return;
     }
 
@@ -255,9 +265,15 @@ export default function BranchUserManagementPage() {
       setEditError('');
       await api.updateBranchUser(editingUser.id, {
         name: editForm.name.trim(),
-        email: editForm.email.trim().toLowerCase(),
         mobile: editForm.mobile.trim() || null,
       });
+      if (roleChanged) {
+        await api.assignBranchStandardRole(editingUser.id, {
+          branch_id: editingUser.branch_id,
+          role: editForm.role,
+          reason: editForm.roleReason.trim(),
+        });
+      }
       setIsEditModalOpen(false);
       showFeedback(`User ${editForm.email} updated successfully.`);
       loadUsers();
@@ -519,7 +535,7 @@ export default function BranchUserManagementPage() {
             }}
           >
             <option value="">All Roles</option>
-            <option value="STAFF">Staff</option>
+            <option value="STAFF">Branch Staff</option>
             <option value="UPLOADER">Uploader</option>
           </select>
         )}
@@ -607,7 +623,7 @@ export default function BranchUserManagementPage() {
                             color: u.role === 'ADMIN' ? '#1d4ed8' : u.role === 'UPLOADER' ? '#a21caf' : '#334155',
                             border: `1px solid ${u.role === 'ADMIN' ? '#bfdbfe' : u.role === 'UPLOADER' ? '#f5d0fe' : '#e2e8f0'}`,
                           }}>
-                            {u.role === 'ADMIN' ? 'Branch Admin' : u.role === 'UPLOADER' ? 'Uploader' : 'Staff'}
+                            {u.role === 'ADMIN' ? 'Branch Admin' : u.role === 'UPLOADER' ? 'Uploader' : 'Branch Staff'}
                           </span>
                         </td>
 
@@ -1007,7 +1023,7 @@ export default function BranchUserManagementPage() {
                   onChange={(e) => setInviteForm({ ...inviteForm, role: e.target.value })}
                   style={{ width: '100%', padding: '9px 12px', borderRadius: '8px', border: '1px solid #cbd5e1', fontSize: '13px', backgroundColor: '#ffffff' }}
                 >
-                  <option value="STAFF">Staff (Documents, Invoices, Reviews)</option>
+                  <option value="STAFF">Branch Staff (Documents, Invoices, Reviews)</option>
                   <option value="UPLOADER">Uploader (Document Ingestion Only)</option>
                 </select>
                 <div style={{ fontSize: '11px', color: '#64748b', marginTop: '4px' }}>
@@ -1139,18 +1155,30 @@ export default function BranchUserManagementPage() {
 
               <div style={{ marginBottom: '16px' }}>
                 <label style={{ display: 'block', fontSize: '13px', fontWeight: 600, color: '#334155', marginBottom: '6px' }}>
-                  Email Address *
+                  Email Address
                 </label>
                 <input
                   type="email"
-                  required
                   value={editForm.email}
-                  onChange={(e) => setEditForm({ ...editForm, email: e.target.value })}
-                  style={{ width: '100%', padding: '9px 12px', borderRadius: '8px', border: '1px solid #cbd5e1', fontSize: '13px' }}
+                  disabled
+                  readOnly
+                  style={{
+                    width: '100%',
+                    padding: '9px 12px',
+                    borderRadius: '8px',
+                    border: '1px solid #e2e8f0',
+                    backgroundColor: '#f8fafc',
+                    color: '#64748b',
+                    fontSize: '13px',
+                    cursor: 'not-allowed',
+                  }}
                 />
+                <div style={{ marginTop: '4px', fontSize: '11.5px', color: '#64748b' }}>
+                  Email address cannot be changed by a Branch Administrator.
+                </div>
               </div>
 
-              <div style={{ marginBottom: '24px' }}>
+              <div style={{ marginBottom: '16px' }}>
                 <label style={{ display: 'block', fontSize: '13px', fontWeight: 600, color: '#334155', marginBottom: '6px' }}>
                   Mobile Number
                 </label>
@@ -1161,6 +1189,61 @@ export default function BranchUserManagementPage() {
                   style={{ width: '100%', padding: '9px 12px', borderRadius: '8px', border: '1px solid #cbd5e1', fontSize: '13px' }}
                 />
               </div>
+
+              {(() => {
+                const branchCount = Array.isArray(editingUser?.assigned_branches)
+                  ? new Set(editingUser.assigned_branches.map((a) => a.branch_id).filter(Boolean)).size
+                  : 1;
+                const canSwitchStandardRole = ['STAFF', 'UPLOADER'].includes(editForm.originalRole) && branchCount <= 1;
+                return (
+                  <div style={{ marginBottom: '20px' }}>
+                    <label style={{ display: 'block', fontSize: '13px', fontWeight: 600, color: '#334155', marginBottom: '6px' }}>
+                      Role
+                    </label>
+                    <select
+                      value={editForm.role}
+                      disabled={!canSwitchStandardRole}
+                      onChange={(e) => setEditForm({ ...editForm, role: e.target.value })}
+                      style={{
+                        width: '100%',
+                        padding: '9px 12px',
+                        borderRadius: '8px',
+                        border: '1px solid #cbd5e1',
+                        backgroundColor: canSwitchStandardRole ? '#ffffff' : '#f8fafc',
+                        color: canSwitchStandardRole ? '#0f172a' : '#64748b',
+                        fontSize: '13px',
+                        cursor: canSwitchStandardRole ? 'pointer' : 'not-allowed',
+                      }}
+                    >
+                      <option value="STAFF">Branch Staff</option>
+                      <option value="UPLOADER">Uploader</option>
+                      {!['STAFF', 'UPLOADER'].includes(editForm.originalRole) && (
+                        <option value={editForm.originalRole}>{editForm.originalRole}</option>
+                      )}
+                    </select>
+                    {!canSwitchStandardRole && (
+                      <div style={{ marginTop: '4px', fontSize: '11.5px', color: '#64748b' }}>
+                        Role can only be switched between Staff and Uploader for single-branch users.
+                      </div>
+                    )}
+                    {canSwitchStandardRole && editForm.role !== editForm.originalRole && (
+                      <div style={{ marginTop: '12px' }}>
+                        <label style={{ display: 'block', fontSize: '13px', fontWeight: 600, color: '#334155', marginBottom: '6px' }}>
+                          Reason for Role Change *
+                        </label>
+                        <input
+                          type="text"
+                          required
+                          placeholder="e.g., Assigned to document upload duties"
+                          value={editForm.roleReason}
+                          onChange={(e) => setEditForm({ ...editForm, roleReason: e.target.value })}
+                          style={{ width: '100%', padding: '9px 12px', borderRadius: '8px', border: '1px solid #cbd5e1', fontSize: '13px' }}
+                        />
+                      </div>
+                    )}
+                  </div>
+                );
+              })()}
 
               <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '10px' }}>
                 <button

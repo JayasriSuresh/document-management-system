@@ -39,6 +39,7 @@ class ObjectType(str, Enum):
     ROLE = "role"
     PERMISSION_POLICY = "permission_policy"
     ROLE_REQUEST = "role_request"
+    UPLOAD_SUBMISSION = "upload_submission"
 
 
 # ── Audit Event Types ──────────────────────────────────────────────────────────
@@ -122,6 +123,11 @@ STORAGE_RECONCILE = "storage.reconcile"
 STORAGE_MISSING_RESTORE = "storage.missing.restore"
 STORAGE_LEGACY_CLEANUP = "storage.legacy.cleanup"
 STORAGE_TRASH_PURGE = "storage.trash.purge"
+STORAGE_CONFIG_UPDATE = "storage.config.update"
+STORAGE_CONNECTION_TEST = "storage.connection.test"
+STORAGE_BACKEND_SWITCH = "storage.backend.switch"
+STORAGE_CONFIG_REMOVE = "storage.config.remove"
+STORAGE_UPLOAD_FAILED = "storage.upload.failed"
 
 # E. AI Configuration
 AI_CONFIG_UPDATE = "ai.config.update"
@@ -211,5 +217,23 @@ FOLDER_DELETE = "folder.delete"
 FOLDER_COPY = "folder.copy"
 DOCUMENT_MOVE = "document.move"
 DOCUMENT_COPY = "document.copy"
+
+# M. Document Retention & Automatic Physical Deletion
+COMPANY_RETENTION_UPDATE = "company.retention.update"
+PLATFORM_RETENTION_DEFAULT_UPDATE = "platform.retention.default_update"
+DOCUMENT_RETENTION_DELETE_ATTEMPT = "document.retention.delete_attempt"
+DOCUMENT_RETENTION_DELETE_SUCCESS = "document.retention.delete_success"
+DOCUMENT_RETENTION_DELETE_FAILED = "document.retention.delete_failed"
+DOCUMENT_RETENTION_DELETE_RETRY = "document.retention.delete_retry"
+DOCUMENT_RETENTION_MISSING_STORAGE = "document.retention.missing_storage"
+DOCUMENT_RETENTION_INVALID_TIMESTAMP = "document.retention.invalid_timestamp"
+
+# N. Pending Upload Submissions (UPLOADER -> Branch Admin Approval)
+UPLOAD_SUBMISSION_CREATED = "upload_submission.created"
+UPLOAD_SUBMISSION_FAILED = "upload_submission.failed"
+UPLOAD_SUBMISSION_APPROVED = "upload_submission.approved"
+UPLOAD_SUBMISSION_REJECTED = "upload_submission.rejected"
+UPLOAD_TEMP_FILE_DELETED = "upload_submission.temp_file_deleted"
+DOCUMENT_CREATED_FROM_SUBMISSION = "upload_submission.document_created"
 
 

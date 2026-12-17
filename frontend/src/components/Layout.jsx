@@ -2,6 +2,7 @@ import React, { useState, useEffect } from 'react';
 import { useAuth } from '../context/AuthContext';
 import { useNavigate, NavLink, Outlet, useLocation } from 'react-router-dom';
 import { api } from '../api';
+import { ProfileAvatarModal, UserAvatarBadge } from './ProfileAvatarControl';
 
 // Professional SVG Icons
 const IconDashboard = () => (
@@ -107,9 +108,10 @@ const IconSignOut = () => (
 );
 
 export default function Layout() {
-  const { user, logout, hasPermission } = useAuth();
+  const { user, logout, hasPermission, refreshUser } = useAuth();
   const navigate = useNavigate();
   const location = useLocation();
+  const [avatarModalOpen, setAvatarModalOpen] = useState(false);
 
   // Sidebar responsive state
   const [sidebarOpen, setSidebarOpen] = useState(() => (typeof window !== 'undefined' ? window.innerWidth >= 1024 : true));
@@ -118,6 +120,8 @@ export default function Layout() {
   const [branchesCount, setBranchesCount] = useState(0);
   const [failedJobsCount, setFailedJobsCount] = useState(0);
   const [pendingMfaResetsCount, setPendingMfaResetsCount] = useState(0);
+  const [pendingRoleRequestsCount, setPendingRoleRequestsCount] = useState(0);
+  const [pendingUploadsCount, setPendingUploadsCount] = useState(0);
 
   // Resize listener
   useEffect(() => {
@@ -162,6 +166,25 @@ export default function Layout() {
         .catch(() => {});
     };
 
+    const loadPendingRoleRequests = () => {
+      if (!isCompany) return;
+      api.listCompanyRoleRequests({ status: 'pending_review', pageSize: 1 })
+        .then(r => {
+          if (!cancelled) setPendingRoleRequestsCount(Number(r?.total || 0));
+        })
+        .catch(() => {});
+    };
+
+    const loadFailedJobsBadge = () => {
+      if (!isCompany) return;
+      api.getDashboardJobs({ scope: 'actionable', status: 'failed', page_size: 1 })
+        .then(j => {
+          const count = j?.pagination?.total_items ?? j?.total;
+          if (!cancelled && count !== undefined) setFailedJobsCount(count);
+        })
+        .catch(() => {});
+    };
+
     if (isCompany) {
       api.listCompanyBranches()
         .then(b => {
@@ -169,28 +192,57 @@ export default function Layout() {
         })
         .catch(() => {});
 
-      api.getDashboardJobs({ status: 'failed', page_size: 1 })
-        .then(j => {
-          if (!cancelled && j?.total !== undefined) setFailedJobsCount(j.total);
-        })
-        .catch(() => {});
+      loadFailedJobsBadge();
+      loadPendingRoleRequests();
     }
 
+    const loadPendingUploadsBadge = () => {
+      if (!(user?.role === 'ADMIN' || user?.role === 'GLOBAL_ADMIN' || hasPermission('document.approve_submission'))) return;
+      api.listPendingUploadSubmissions('PENDING_APPROVAL')
+        .then(res => {
+          if (!cancelled) setPendingUploadsCount(Number(res?.total ?? (res?.items || []).length));
+        })
+        .catch(() => {});
+    };
+
     loadMfaResetBadge();
+    loadPendingUploadsBadge();
 
     const onUpdated = () => loadMfaResetBadge();
+    const onRbacUpdated = () => loadPendingRoleRequests();
+    const onJobsUpdated = () => loadFailedJobsBadge();
+    const onPendingUploadsUpdated = () => loadPendingUploadsBadge();
     const onVisibility = () => {
-      if (document.visibilityState === 'visible') loadMfaResetBadge();
+      if (document.visibilityState === 'visible') {
+        loadMfaResetBadge();
+        loadPendingRoleRequests();
+        loadFailedJobsBadge();
+        loadPendingUploadsBadge();
+      }
     };
     window.addEventListener('mfa-reset-requests-updated', onUpdated);
+    window.addEventListener('rbac-requests-updated', onRbacUpdated);
+    window.addEventListener('dashboard-jobs-updated', onJobsUpdated);
+    window.addEventListener('pending-uploads-updated', onPendingUploadsUpdated);
     window.addEventListener('focus', onUpdated);
+    window.addEventListener('focus', onJobsUpdated);
+    window.addEventListener('focus', onPendingUploadsUpdated);
     document.addEventListener('visibilitychange', onVisibility);
-    const intervalId = setInterval(loadMfaResetBadge, 30000);
+    const intervalId = setInterval(() => {
+      loadMfaResetBadge();
+      loadFailedJobsBadge();
+      loadPendingUploadsBadge();
+    }, 30000);
 
     return () => {
       cancelled = true;
       window.removeEventListener('mfa-reset-requests-updated', onUpdated);
+      window.removeEventListener('rbac-requests-updated', onRbacUpdated);
+      window.removeEventListener('dashboard-jobs-updated', onJobsUpdated);
+      window.removeEventListener('pending-uploads-updated', onPendingUploadsUpdated);
       window.removeEventListener('focus', onUpdated);
+      window.removeEventListener('focus', onJobsUpdated);
+      window.removeEventListener('focus', onPendingUploadsUpdated);
       document.removeEventListener('visibilitychange', onVisibility);
       clearInterval(intervalId);
     };
@@ -237,16 +289,12 @@ export default function Layout() {
                 {isCompanyAdmin ? 'Company Administrator' : `${user?.role?.replace('_', ' ')} · ${user?.tenant_name || user?.branch_name || 'Branch'}`}
               </div>
             </div>
-            <div
-              className="topnav-avatar"
-              style={{
-                backgroundColor: isCompanyAdmin ? '#fee2e2' : 'var(--red-primary)',
-                color: isCompanyAdmin ? '#b91c1c' : '#fff',
-              }}
-              title={user?.name}
-            >
-              {user?.name?.[0]?.toUpperCase()}
-            </div>
+            <UserAvatarBadge
+              user={user}
+              backgroundColor={isCompanyAdmin ? '#fee2e2' : 'var(--red-primary)'}
+              color={isCompanyAdmin ? '#b91c1c' : '#fff'}
+              onClick={() => setAvatarModalOpen(true)}
+            />
           </div>
 
           <div className="topnav-divider" />
@@ -355,21 +403,51 @@ export default function Layout() {
             OPERATIONS
           </span>
 
-          <NavLink
-            to="/documents"
-            className={() => `nav-link${(location.pathname === '/documents' || location.pathname === '/') ? ' active' : ''}`}
-          >
-            <span className="nav-icon"><IconDocuments /></span>
-            Documents
-          </NavLink>
+          {(hasPermission('document.view_own') || hasPermission('document.view_branch') || hasPermission('document.view_company')) && (
+            <NavLink
+              to="/documents"
+              className={() => `nav-link${(location.pathname === '/documents' || location.pathname === '/') ? ' active' : ''}`}
+            >
+              <span className="nav-icon"><IconDocuments /></span>
+              Documents
+            </NavLink>
+          )}
 
-          {hasPermission('document.upload') && (
+          {(hasPermission('document.upload') || hasPermission('document.upload_submit')) && (
             <NavLink
               to="/upload"
               className={({ isActive }) => `nav-link${isActive ? ' active' : ''}`}
             >
               <span className="nav-icon"><IconUpload /></span>
               Upload Document
+            </NavLink>
+          )}
+
+          {(isBranchAdmin || hasPermission('document.approve_submission')) && (
+            <NavLink
+              to="/branch/pending-uploads"
+              className={({ isActive }) => `nav-link${isActive ? ' active' : ''}`}
+              style={{ justifyContent: 'space-between' }}
+            >
+              <div style={{ display: 'flex', alignItems: 'center', gap: '0.625rem' }}>
+                <span className="nav-icon"><IconDocuments /></span>
+                Pending Uploads
+              </div>
+              {pendingUploadsCount > 0 && (
+                <span
+                  style={{
+                    backgroundColor: '#dc2626',
+                    color: '#ffffff',
+                    fontSize: '11px',
+                    fontWeight: 700,
+                    padding: '1px 7px',
+                    borderRadius: '10px',
+                    lineHeight: '16px',
+                  }}
+                >
+                  {pendingUploadsCount > 9 ? '9+' : pendingUploadsCount}
+                </span>
+              )}
             </NavLink>
           )}
 
@@ -385,6 +463,7 @@ export default function Layout() {
 
           {isBranchAdmin && (
             <>
+              <span className="nav-section-label" style={{ marginTop: '8px' }}>ACCESS MANAGEMENT</span>
               <NavLink
                 to="/branch/users"
                 className={({ isActive }) => `nav-link${isActive ? ' active' : ''}`}
@@ -411,13 +490,6 @@ export default function Layout() {
                 )}
               </NavLink>
               <NavLink
-                to="/branch/uploaders"
-                className={({ isActive }) => `nav-link${isActive ? ' active' : ''}`}
-              >
-                <span className="nav-icon"><IconPersonalSecurity /></span>
-                Uploader Access
-              </NavLink>
-              <NavLink
                 to="/branch/role-requests"
                 className={({ isActive }) => `nav-link${isActive ? ' active' : ''}`}
               >
@@ -427,10 +499,10 @@ export default function Layout() {
             </>
           )}
 
-          {/* 3. COMPANY MANAGEMENT SECTION (Company Admin Only) */}
+          {/* 3. COMPANY MANAGEMENT SECTIONS (Company Admin Only) */}
           {isCompanyAdmin && (
             <>
-              <span className="nav-section-label" style={{ marginTop: '8px' }}>COMPANY MANAGEMENT</span>
+              <span className="nav-section-label" style={{ marginTop: '8px' }}>ORGANIZATION</span>
 
               <NavLink
                 to="/company/profile"
@@ -465,6 +537,8 @@ export default function Layout() {
                 )}
               </NavLink>
 
+              <span className="nav-section-label" style={{ marginTop: '8px' }}>ACCESS MANAGEMENT</span>
+
               <NavLink
                 to="/company/users"
                 className={({ isActive }) => `nav-link${isActive ? ' active' : ''}`}
@@ -492,89 +566,6 @@ export default function Layout() {
               </NavLink>
 
               <NavLink
-                to="/company/documents"
-                className={({ isActive }) => `nav-link${isActive ? ' active' : ''}`}
-              >
-                <span className="nav-icon"><IconArchive /></span>
-                Document Archive
-              </NavLink>
-
-              <NavLink
-                to="/company/templates"
-                className={({ isActive }) => `nav-link${isActive ? ' active' : ''}`}
-              >
-                <span className="nav-icon"><IconTemplates /></span>
-                Extraction Templates
-              </NavLink>
-
-              <NavLink
-                to="/company/document-types"
-                className={({ isActive }) => `nav-link${isActive ? ' active' : ''}`}
-              >
-                <span className="nav-icon"><IconTemplates /></span>
-                Document Types
-              </NavLink>
-
-              <NavLink
-                to="/company/ai"
-                className={({ isActive }) => `nav-link${isActive ? ' active' : ''}`}
-              >
-                <span className="nav-icon"><IconAI /></span>
-                AI & Providers
-              </NavLink>
-
-              <NavLink
-                to="/company/ai-usage"
-                className={({ isActive }) => `nav-link${isActive ? ' active' : ''}`}
-              >
-                <span className="nav-icon"><IconCost /></span>
-                AI Usage & Cost
-              </NavLink>
-
-              <NavLink
-                to="/company/jobs"
-                className={({ isActive }) => `nav-link${isActive ? ' active' : ''}`}
-                style={{ justifyContent: 'space-between' }}
-              >
-                <div style={{ display: 'flex', alignItems: 'center', gap: '0.625rem' }}>
-                  <span className="nav-icon"><IconJobs /></span>
-                  Background Jobs
-                </div>
-                {failedJobsCount > 0 && (
-                  <span
-                    style={{
-                      backgroundColor: '#ef4444',
-                      color: '#ffffff',
-                      fontSize: '11px',
-                      fontWeight: 700,
-                      padding: '2px 7px',
-                      borderRadius: '10px',
-                    }}
-                  >
-                    {failedJobsCount}
-                  </span>
-                )}
-              </NavLink>
-
-              <NavLink
-                to="/company/security"
-                className={({ isActive }) => `nav-link${isActive ? ' active' : ''}`}
-              >
-                <span className="nav-icon"><IconCompanySecurity /></span>
-                Company Security
-              </NavLink>
-
-              <NavLink
-                to="/company/audit-logs"
-                className={({ isActive }) => `nav-link${isActive ? ' active' : ''}`}
-              >
-                <span className="nav-icon"><IconAudit /></span>
-                Audit Logs
-              </NavLink>
-
-              <span className="nav-section-label" style={{ marginTop: '8px' }}>ACCESS MANAGEMENT</span>
-
-              <NavLink
                 to="/company/roles"
                 className={({ isActive }) => `nav-link${isActive ? ' active' : ''}`}
               >
@@ -593,9 +584,107 @@ export default function Layout() {
               <NavLink
                 to="/company/role-requests"
                 className={({ isActive }) => `nav-link${isActive ? ' active' : ''}`}
+                style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}
+              >
+                <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
+                  <span className="nav-icon"><IconAudit /></span>
+                  Role Requests
+                </div>
+                {pendingRoleRequestsCount > 0 && (
+                  <span
+                    style={{
+                      backgroundColor: '#ef233c',
+                      color: '#ffffff',
+                      fontSize: '11px',
+                      fontWeight: 700,
+                      padding: '2px 7px',
+                      borderRadius: '10px',
+                    }}
+                  >
+                    {pendingRoleRequestsCount}
+                  </span>
+                )}
+              </NavLink>
+
+              <span className="nav-section-label" style={{ marginTop: '8px' }}>AI &amp; TEMPLATES</span>
+
+              <NavLink
+                to="/company/document-types"
+                className={({ isActive }) => `nav-link${isActive ? ' active' : ''}`}
+              >
+                <span className="nav-icon"><IconTemplates /></span>
+                Document Types
+              </NavLink>
+
+              <NavLink
+                to="/company/templates"
+                className={({ isActive }) => `nav-link${isActive ? ' active' : ''}`}
+              >
+                <span className="nav-icon"><IconTemplates /></span>
+                Extraction Templates
+              </NavLink>
+
+              <NavLink
+                to="/company/ai"
+                className={({ isActive }) => `nav-link${isActive ? ' active' : ''}`}
+              >
+                <span className="nav-icon"><IconAI /></span>
+                AI & Providers
+              </NavLink>
+
+              <NavLink
+                to="/company/ai-usage"
+                className={({ isActive }) => `nav-link${isActive ? ' active' : ''}`}
+              >
+                <span className="nav-icon"><IconCost /></span>
+                AI Usage & Cost
+              </NavLink>
+
+              <span className="nav-section-label" style={{ marginTop: '8px' }}>SECURITY &amp; MONITORING</span>
+
+              <NavLink
+                to="/company/security"
+                className={({ isActive }) => `nav-link${isActive ? ' active' : ''}`}
+              >
+                <span className="nav-icon"><IconCompanySecurity /></span>
+                Company Security
+              </NavLink>
+
+              <NavLink
+                to="/company/jobs"
+                className={({ isActive }) => `nav-link${isActive ? ' active' : ''}`}
+                style={{ justifyContent: 'space-between' }}
+              >
+                <div style={{ display: 'flex', alignItems: 'center', gap: '0.625rem' }}>
+                  <span className="nav-icon"><IconJobs /></span>
+                  Background Jobs
+                </div>
+                {failedJobsCount > 0 && (
+                  <span
+                    title={`${failedJobsCount} failed background processing ${failedJobsCount === 1 ? 'job' : 'jobs'} remaining`}
+                    style={{
+                      backgroundColor: '#ef4444',
+                      color: '#ffffff',
+                      fontSize: '11px',
+                      fontWeight: 700,
+                      minWidth: '20px',
+                      textAlign: 'center',
+                      padding: '2px 6px',
+                      borderRadius: '999px',
+                      lineHeight: 1.2,
+                    }}
+                  >
+                    {failedJobsCount > 9 ? '9+' : failedJobsCount}
+                  </span>
+                )}
+              </NavLink>
+
+              <NavLink
+                to="/company/audit-logs"
+                className={({ isActive }) => `nav-link${isActive ? ' active' : ''}`}
               >
                 <span className="nav-icon"><IconAudit /></span>
-                Role Requests
+                Audit Logs
               </NavLink>
             </>
           )}
@@ -632,6 +721,13 @@ export default function Layout() {
       >
         <Outlet />
       </main>
+
+      <ProfileAvatarModal
+        open={avatarModalOpen}
+        onClose={() => setAvatarModalOpen(false)}
+        user={user}
+        refreshUser={refreshUser}
+      />
     </div>
   );
 }

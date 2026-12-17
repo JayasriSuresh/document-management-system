@@ -1,6 +1,274 @@
 import { useState, useEffect } from 'react';
 import { api } from '../api';
 
+function toReadableLabel(key) {
+  return String(key || '')
+    .replace(/[_-]+/g, ' ')
+    .replace(/([a-z])([A-Z])/g, '$1 $2')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .replace(/\b\w/g, (c) => c.toUpperCase());
+}
+
+function inferFieldFromValue(key, value) {
+  const label = toReadableLabel(key);
+  if (typeof value === 'boolean') {
+    return { key, type: 'boolean', label, required: false };
+  }
+  if (typeof value === 'number') {
+    return { key, type: Number.isInteger(value) ? 'integer' : 'number', label, required: false };
+  }
+  if (Array.isArray(value)) {
+    const firstObj = value.find((item) => item && typeof item === 'object' && !Array.isArray(item));
+    if (firstObj) {
+      return {
+        key,
+        type: 'array',
+        label,
+        required: false,
+        item_fields: Object.entries(firstObj).map(([k, v]) => inferFieldFromValue(k, v)),
+      };
+    }
+    return { key, type: 'array', label, required: false };
+  }
+  if (value && typeof value === 'object') {
+    return {
+      key,
+      type: 'object',
+      label,
+      required: false,
+      fields: Object.entries(value).map(([k, v]) => inferFieldFromValue(k, v)),
+    };
+  }
+  if (typeof value === 'string' && /^\d{4}-\d{2}-\d{2}/.test(value.trim())) {
+    return { key, type: 'date', label, required: false };
+  }
+  return { key, type: 'string', label, required: false };
+}
+
+function normalizeToTemplateSchema(parsed) {
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    throw new Error('JSON must be an object.');
+  }
+  if (parsed.type === 'object' && Array.isArray(parsed.fields)) {
+    if (parsed.fields.length === 0) {
+      throw new Error('Schema "fields" array cannot be empty.');
+    }
+    return parsed;
+  }
+  const entries = Object.entries(parsed);
+  if (entries.length === 0) {
+    throw new Error('Sample JSON object cannot be empty.');
+  }
+  return {
+    type: 'object',
+    fields: entries.map(([k, v]) => inferFieldFromValue(k, v)),
+  };
+}
+
+function normalizeFieldTree(f) {
+  const type = f?.type || 'string';
+  const node = {
+    key: f?.key || '',
+    label: f?.label || f?.key || '',
+    type,
+    required: Boolean(f?.required),
+  };
+  if (type === 'object') {
+    node.fields = Array.isArray(f?.fields) ? f.fields.map(normalizeFieldTree) : [];
+  } else if (type === 'array') {
+    node.item_fields = Array.isArray(f?.item_fields) ? f.item_fields.map(normalizeFieldTree) : [];
+  }
+  return node;
+}
+
+function serializeFieldTree(fieldsList) {
+  return (fieldsList || [])
+    .filter((f) => (f?.key || '').trim())
+    .map((f) => {
+      const type = f.type || 'string';
+      const out = {
+        key: f.key.trim().toLowerCase().replace(/\s+/g, '_'),
+        label: f.label || f.key,
+        type,
+        required: Boolean(f.required),
+      };
+      if (type === 'object') {
+        out.fields = serializeFieldTree(f.fields || []);
+      } else if (type === 'array') {
+        out.item_fields = serializeFieldTree(f.item_fields || []);
+      }
+      return out;
+    });
+}
+
+function buildSchemaFromFieldsTree(fieldsList) {
+  return {
+    type: 'object',
+    fields: serializeFieldTree(fieldsList),
+  };
+}
+
+function SchemaFieldsEditor({ fields, onChange, depth = 0 }) {
+  const handleFieldUpdate = (idx, prop, val) => {
+    const updated = [...fields];
+    const current = { ...updated[idx], [prop]: val };
+    if (prop === 'type') {
+      if (val === 'object') {
+        current.fields = current.fields?.length ? current.fields : [{ key: '', label: '', type: 'string', required: false }];
+        delete current.item_fields;
+      } else if (val === 'array') {
+        current.item_fields = current.item_fields?.length ? current.item_fields : [{ key: '', label: '', type: 'string', required: false }];
+        delete current.fields;
+      } else {
+        delete current.fields;
+        delete current.item_fields;
+      }
+    }
+    updated[idx] = current;
+    onChange(updated);
+  };
+
+  const handleRemove = (idx) => {
+    onChange(fields.filter((_, i) => i !== idx));
+  };
+
+  const handleNestedChange = (idx, childProp, newChildren) => {
+    const updated = [...fields];
+    updated[idx] = { ...updated[idx], [childProp]: newChildren };
+    onChange(updated);
+  };
+
+  const handleAddNested = (idx, childProp) => {
+    const updated = [...fields];
+    const existing = Array.isArray(updated[idx][childProp]) ? updated[idx][childProp] : [];
+    updated[idx] = {
+      ...updated[idx],
+      [childProp]: [...existing, { key: '', label: '', type: 'string', required: false }],
+    };
+    onChange(updated);
+  };
+
+  return (
+    <div style={{ display: 'flex', flexDirection: 'column', gap: '0.5rem' }}>
+      {fields.map((f, idx) => {
+        const isObject = f.type === 'object';
+        const isArray = f.type === 'array';
+        const childProp = isObject ? 'fields' : 'item_fields';
+        const children = Array.isArray(f[childProp]) ? f[childProp] : [];
+
+        return (
+          <div
+            key={idx}
+            style={{
+              backgroundColor: depth === 0 ? '#f8fafc' : '#ffffff',
+              padding: '0.5rem',
+              borderRadius: '6px',
+              border: '1px solid #e2e8f0',
+            }}
+          >
+            <div
+              style={{
+                display: 'grid',
+                gridTemplateColumns: '1.15fr 1.15fr 1fr auto auto',
+                gap: '0.5rem',
+                alignItems: 'center',
+              }}
+            >
+              <input
+                type="text"
+                placeholder="Field Key (e.g. seller)"
+                value={f.key}
+                onChange={(e) => handleFieldUpdate(idx, 'key', e.target.value)}
+                style={{ padding: '0.375rem', fontSize: '0.8125rem', borderRadius: '4px', border: '1px solid #cbd5e1' }}
+              />
+              <input
+                type="text"
+                placeholder="Display Label"
+                value={f.label}
+                onChange={(e) => handleFieldUpdate(idx, 'label', e.target.value)}
+                style={{ padding: '0.375rem', fontSize: '0.8125rem', borderRadius: '4px', border: '1px solid #cbd5e1' }}
+              />
+              <select
+                value={f.type}
+                onChange={(e) => handleFieldUpdate(idx, 'type', e.target.value)}
+                style={{ padding: '0.375rem', fontSize: '0.8125rem', borderRadius: '4px', border: '1px solid #cbd5e1', backgroundColor: '#fff' }}
+              >
+                <option value="string">String</option>
+                <option value="number">Number</option>
+                <option value="integer">Integer</option>
+                <option value="date">Date</option>
+                <option value="boolean">Boolean</option>
+                <option value="object">Object (Group)</option>
+                <option value="array">Array (List)</option>
+              </select>
+              <label style={{ display: 'flex', alignItems: 'center', gap: '0.25rem', fontSize: '0.75rem', color: '#475569', cursor: 'pointer' }}>
+                <input
+                  type="checkbox"
+                  checked={Boolean(f.required)}
+                  onChange={(e) => handleFieldUpdate(idx, 'required', e.target.checked)}
+                />
+                Req
+              </label>
+              <button
+                type="button"
+                onClick={() => handleRemove(idx)}
+                style={{ border: 'none', background: 'none', color: '#ef4444', cursor: 'pointer', fontWeight: 700 }}
+                title="Remove field"
+              >
+                &times;
+              </button>
+            </div>
+
+            {(isObject || isArray) && (
+              <div
+                style={{
+                  marginTop: '0.5rem',
+                  marginLeft: '0.85rem',
+                  paddingLeft: '0.75rem',
+                  borderLeft: `2px solid ${isObject ? '#93c5fd' : '#c4b5fd'}`,
+                  display: 'flex',
+                  flexDirection: 'column',
+                  gap: '0.4rem',
+                }}
+              >
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                  <span style={{ fontSize: '0.72rem', fontWeight: 700, color: isObject ? '#1d4ed8' : '#6d28d9' }}>
+                    {isObject ? 'Nested Object Fields' : 'Array Item Fields'} ({children.length})
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => handleAddNested(idx, childProp)}
+                    style={{
+                      border: 'none',
+                      backgroundColor: isObject ? '#eff6ff' : '#f5f3ff',
+                      color: isObject ? '#2563eb' : '#6d28d9',
+                      padding: '0.18rem 0.45rem',
+                      borderRadius: '4px',
+                      fontSize: '0.72rem',
+                      fontWeight: 600,
+                      cursor: 'pointer',
+                    }}
+                  >
+                    + Add {isObject ? 'Sub-field' : 'Item Field'}
+                  </button>
+                </div>
+                {children.length > 0 && (
+                  <SchemaFieldsEditor
+                    fields={children}
+                    onChange={(newChildren) => handleNestedChange(idx, childProp, newChildren)}
+                    depth={depth + 1}
+                  />
+                )}
+              </div>
+            )}
+          </div>
+        );
+      })}
+    </div>
+  );
+}
+
 export default function TemplateManagementView({ branchesList = [], showToast }) {
   const [templates, setTemplates] = useState([]);
   const [loading, setLoading] = useState(true);
@@ -23,6 +291,9 @@ export default function TemplateManagementView({ branchesList = [], showToast })
     { key: 'tax_amount', label: 'Tax Amount', type: 'number', required: false },
     { key: 'category', label: 'Expense Category', type: 'string', required: false },
   ]);
+  const [createSchemaMode, setCreateSchemaMode] = useState('visual');
+  const [createRawJson, setCreateRawJson] = useState('');
+  const [createJsonError, setCreateJsonError] = useState('');
   const [submitting, setSubmitting] = useState(false);
 
   // Edit Template state
@@ -74,28 +345,69 @@ export default function TemplateManagementView({ branchesList = [], showToast })
     setFields(updated);
   };
 
+  const handleSwitchCreateToJson = () => {
+    const serialized = serializeFieldTree(fields);
+    if (serialized.length > 0 && createSchemaMode === 'visual') {
+      setCreateRawJson(JSON.stringify({ type: 'object', fields: serialized }, null, 2));
+    }
+    setCreateJsonError('');
+    setCreateSchemaMode('json');
+  };
+
+  const handleSwitchCreateToVisual = () => {
+    try {
+      const parsed = JSON.parse(createRawJson || '{}');
+      const normalized = normalizeToTemplateSchema(parsed);
+      setFields(normalized.fields.map(normalizeFieldTree));
+      setCreateJsonError('');
+      setCreateSchemaMode('visual');
+    } catch (err) {
+      setCreateJsonError(err.message || 'Invalid JSON.');
+    }
+  };
+
+  const handleAutoConvertCreateJson = () => {
+    try {
+      const parsed = JSON.parse(createRawJson);
+      const normalized = normalizeToTemplateSchema(parsed);
+      setCreateRawJson(JSON.stringify(normalized, null, 2));
+      setCreateJsonError('');
+      showToast?.(`Schema ready (${normalized.fields.length} top-level fields).`, 'success');
+    } catch (err) {
+      setCreateJsonError(`Invalid JSON: ${err.message}`);
+    }
+  };
+
   const handleCreateTemplate = async (e) => {
     e.preventDefault();
     if (!name.trim() || !docType.trim()) {
       showToast?.('Template name and document type are required', 'error');
       return;
     }
-    // Filter empty fields
-    const validFields = fields.filter((f) => f.key.trim());
-    if (validFields.length === 0) {
-      showToast?.('At least one field must be declared in the schema', 'error');
-      return;
+
+    let schema_json;
+    if (createSchemaMode === 'json') {
+      try {
+        const parsed = JSON.parse(createRawJson);
+        schema_json = normalizeToTemplateSchema(parsed);
+        setCreateJsonError('');
+      } catch (err) {
+        setCreateJsonError(`Invalid JSON schema: ${err.message}`);
+        showToast?.(`Invalid JSON schema: ${err.message}`, 'error');
+        return;
+      }
+    } else {
+      const serialized = serializeFieldTree(fields);
+      if (serialized.length === 0) {
+        showToast?.('At least one field must be declared in the schema', 'error');
+        return;
+      }
+      schema_json = { type: 'object', fields: serialized };
     }
 
-    const schema_json = {
-      type: 'object',
-      fields: validFields.map((f) => ({
-        key: f.key.trim().toLowerCase().replace(/\s+/g, '_'),
-        label: f.label || f.key,
-        type: f.type,
-        required: !!f.required,
-      })),
-    };
+    const requiredKeys = (schema_json.fields || [])
+      .filter((f) => f.required && f.key)
+      .map((f) => f.key);
 
     const payload = {
       name: name.trim(),
@@ -107,7 +419,7 @@ export default function TemplateManagementView({ branchesList = [], showToast })
         {
           rule_id: 'required_fields',
           type: 'required',
-          fields: validFields.filter((f) => f.required).map((f) => f.key.trim().toLowerCase().replace(/\s+/g, '_')),
+          fields: requiredKeys,
           severity: 'error',
         },
       ],
@@ -124,6 +436,9 @@ export default function TemplateManagementView({ branchesList = [], showToast })
       setDocType('');
       setDescription('');
       setScopeBranchId('');
+      setCreateSchemaMode('visual');
+      setCreateRawJson('');
+      setCreateJsonError('');
       fetchTemplates();
     } catch (err) {
       showToast?.(err.message || 'Failed to create template', 'error');
@@ -194,13 +509,7 @@ export default function TemplateManagementView({ branchesList = [], showToast })
       }
 
       if (Array.isArray(schema.fields) && schema.fields.length > 0) {
-        const flatFields = schema.fields.map((f) => ({
-          key: f.key || '',
-          label: f.label || f.key || '',
-          type: f.type || 'string',
-          required: Boolean(f.required),
-        }));
-        setEditFields(flatFields);
+        setEditFields(schema.fields.map(normalizeFieldTree));
       } else {
         setEditFields([{ key: 'total_amount', label: 'Total Amount', type: 'number', required: true }]);
       }
@@ -242,13 +551,7 @@ export default function TemplateManagementView({ branchesList = [], showToast })
       }
 
       if (Array.isArray(schema.fields) && schema.fields.length > 0) {
-        const flatFields = schema.fields.map((f) => ({
-          key: f.key || '',
-          label: f.label || f.key || '',
-          type: f.type || 'string',
-          required: Boolean(f.required),
-        }));
-        setEditFields(flatFields);
+        setEditFields(schema.fields.map(normalizeFieldTree));
       } else {
         setEditFields([{ key: 'total_amount', label: 'Total Amount', type: 'number', required: true }]);
       }
@@ -278,14 +581,7 @@ export default function TemplateManagementView({ branchesList = [], showToast })
     try {
       const parsed = JSON.parse(editRawJson);
       if (Array.isArray(parsed.fields) && parsed.fields.length > 0) {
-        setEditFields(
-          parsed.fields.map((f) => ({
-            key: f.key || '',
-            label: f.label || f.key || '',
-            type: f.type || 'string',
-            required: Boolean(f.required),
-          }))
-        );
+        setEditFields(parsed.fields.map(normalizeFieldTree));
       }
       setEditSchemaMode('visual');
       setEditError('');
@@ -295,18 +591,9 @@ export default function TemplateManagementView({ branchesList = [], showToast })
   };
 
   const handleSwitchToJson = () => {
-    const validFields = editFields.filter((f) => f.key.trim());
-    if (validFields.length > 0 && editSchemaMode === 'visual') {
-      const generated = {
-        type: 'object',
-        fields: validFields.map((f) => ({
-          key: f.key.trim().toLowerCase().replace(/\s+/g, '_'),
-          label: f.label || f.key,
-          type: f.type,
-          required: Boolean(f.required),
-        })),
-      };
-      setEditRawJson(JSON.stringify(generated, null, 2));
+    const serialized = serializeFieldTree(editFields);
+    if (serialized.length > 0 && editSchemaMode === 'visual') {
+      setEditRawJson(JSON.stringify({ type: 'object', fields: serialized }, null, 2));
     }
     setEditSchemaMode('json');
     setEditError('');
@@ -332,20 +619,15 @@ export default function TemplateManagementView({ branchesList = [], showToast })
           return;
         }
       } else {
-        const validFields = editFields.filter((f) => f.key.trim());
-        if (validFields.length === 0) {
+        const serialized = serializeFieldTree(editFields);
+        if (serialized.length === 0) {
           setEditError('At least one field is required in the schema.');
           setEditSubmitting(false);
           return;
         }
         schemaJson = {
           type: 'object',
-          fields: validFields.map((f) => ({
-            key: f.key.trim().toLowerCase().replace(/\s+/g, '_'),
-            label: f.label || f.key,
-            type: f.type,
-            required: Boolean(f.required),
-          })),
+          fields: serialized,
         };
       }
 
@@ -419,9 +701,6 @@ export default function TemplateManagementView({ branchesList = [], showToast })
           <h2 style={{ fontSize: '1.25rem', fontWeight: 700, color: '#0f172a', margin: 0 }}>
             Document Extraction Templates
           </h2>
-          <p style={{ fontSize: '0.875rem', color: '#64748b', margin: '0.25rem 0 0 0' }}>
-            Configure custom extraction schemas, immutable versions, and deterministic validation rules.
-          </p>
         </div>
 
         <div style={{ display: 'flex', gap: '0.75rem', alignItems: 'center' }}>
@@ -829,90 +1108,118 @@ export default function TemplateManagementView({ branchesList = [], showToast })
 
               {/* ── Fields Definition ── */}
               <div>
-                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '0.5rem' }}>
-                  <label style={{ fontSize: '0.875rem', fontWeight: 700, color: '#0f172a' }}>
-                    Extracted Schema Fields
-                  </label>
-                  <button
-                    type="button"
-                    onClick={handleAddField}
-                    style={{
-                      border: 'none',
-                      backgroundColor: '#eff6ff',
-                      color: '#2563eb',
-                      padding: '0.25rem 0.5rem',
-                      borderRadius: '4px',
-                      fontSize: '0.75rem',
-                      fontWeight: 600,
-                      cursor: 'pointer',
-                    }}
-                  >
-                    + Add Field
-                  </button>
-                </div>
-
-                <div style={{ display: 'flex', flexDirection: 'column', gap: '0.5rem' }}>
-                  {fields.map((f, idx) => (
-                    <div
-                      key={idx}
-                      style={{
-                        display: 'grid',
-                        gridTemplateColumns: '1.2fr 1.2fr 1fr auto auto',
-                        gap: '0.5rem',
-                        alignItems: 'center',
-                        backgroundColor: '#f8fafc',
-                        padding: '0.5rem',
-                        borderRadius: '6px',
-                        border: '1px solid #e2e8f0',
-                      }}
-                    >
-                      <input
-                        type="text"
-                        placeholder="Field Key (e.g. total)"
-                        value={f.key}
-                        onChange={(e) => handleFieldChange(idx, 'key', e.target.value)}
-                        style={{ padding: '0.375rem', fontSize: '0.8125rem', borderRadius: '4px', border: '1px solid #cbd5e1' }}
-                      />
-
-                      <input
-                        type="text"
-                        placeholder="Display Label"
-                        value={f.label}
-                        onChange={(e) => handleFieldChange(idx, 'label', e.target.value)}
-                        style={{ padding: '0.375rem', fontSize: '0.8125rem', borderRadius: '4px', border: '1px solid #cbd5e1' }}
-                      />
-
-                      <select
-                        value={f.type}
-                        onChange={(e) => handleFieldChange(idx, 'type', e.target.value)}
-                        style={{ padding: '0.375rem', fontSize: '0.8125rem', borderRadius: '4px', border: '1px solid #cbd5e1', backgroundColor: '#fff' }}
-                      >
-                        <option value="string">String</option>
-                        <option value="number">Number</option>
-                        <option value="integer">Integer</option>
-                        <option value="date">Date</option>
-                        <option value="boolean">Boolean</option>
-                      </select>
-
-                      <label style={{ display: 'flex', alignItems: 'center', gap: '0.25rem', fontSize: '0.75rem', color: '#475569', cursor: 'pointer' }}>
-                        <input
-                          type="checkbox"
-                          checked={f.required}
-                          onChange={(e) => handleFieldChange(idx, 'required', e.target.checked)}
-                        />
-                        Req
-                      </label>
-
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '0.5rem', gap: '0.5rem', flexWrap: 'wrap' }}>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
+                    <label style={{ fontSize: '0.875rem', fontWeight: 700, color: '#0f172a' }}>
+                      Extracted Schema Fields
+                    </label>
+                    <div style={{ display: 'inline-flex', borderRadius: '6px', border: '1px solid #cbd5e1', overflow: 'hidden' }}>
                       <button
                         type="button"
-                        onClick={() => handleRemoveField(idx)}
-                        style={{ border: 'none', background: 'none', color: '#ef4444', cursor: 'pointer', fontWeight: 700 }}
+                        onClick={createSchemaMode === 'json' ? handleSwitchCreateToVisual : undefined}
+                        style={{
+                          border: 'none',
+                          padding: '0.2rem 0.6rem',
+                          fontSize: '0.75rem',
+                          fontWeight: 600,
+                          cursor: 'pointer',
+                          backgroundColor: createSchemaMode === 'visual' ? '#0f172a' : '#f8fafc',
+                          color: createSchemaMode === 'visual' ? '#ffffff' : '#475569',
+                        }}
                       >
-                        &times;
+                        Visual Builder
+                      </button>
+                      <button
+                        type="button"
+                        onClick={createSchemaMode === 'visual' ? handleSwitchCreateToJson : undefined}
+                        style={{
+                          border: 'none',
+                          padding: '0.2rem 0.6rem',
+                          fontSize: '0.75rem',
+                          fontWeight: 600,
+                          cursor: 'pointer',
+                          backgroundColor: createSchemaMode === 'json' ? '#0f172a' : '#f8fafc',
+                          color: createSchemaMode === 'json' ? '#ffffff' : '#475569',
+                        }}
+                      >
+                        JSON / Paste Schema
                       </button>
                     </div>
-                  ))}
+                  </div>
+
+                  {createSchemaMode === 'visual' ? (
+                    <button
+                      type="button"
+                      onClick={handleAddField}
+                      style={{
+                        border: 'none',
+                        backgroundColor: '#eff6ff',
+                        color: '#2563eb',
+                        padding: '0.25rem 0.5rem',
+                        borderRadius: '4px',
+                        fontSize: '0.75rem',
+                        fontWeight: 600,
+                        cursor: 'pointer',
+                      }}
+                    >
+                      + Add Field
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={handleAutoConvertCreateJson}
+                      style={{
+                        border: '1px solid #bfdbfe',
+                        backgroundColor: '#eff6ff',
+                        color: '#1d4ed8',
+                        padding: '0.25rem 0.6rem',
+                        borderRadius: '4px',
+                        fontSize: '0.75rem',
+                        fontWeight: 600,
+                        cursor: 'pointer',
+                      }}
+                    >
+                      Format / Convert Sample JSON
+                    </button>
+                  )}
                 </div>
+
+                {createJsonError && (
+                  <div style={{ marginBottom: '0.5rem', padding: '0.5rem 0.75rem', borderRadius: '6px', backgroundColor: '#fef2f2', border: '1px solid #fecaca', color: '#b91c1c', fontSize: '0.78rem' }}>
+                    {createJsonError}
+                  </div>
+                )}
+
+                {createSchemaMode === 'json' ? (
+                  <div>
+                    <textarea
+                      rows={12}
+                      value={createRawJson}
+                      onChange={(e) => {
+                        setCreateRawJson(e.target.value);
+                        if (createJsonError) setCreateJsonError('');
+                      }}
+                      placeholder={'Paste a full schema JSON ({ "type": "object", "fields": [...] }) OR a sample JSON object ({ "invoice_no": "INV-01", "total": 500 }) and click "Format / Convert Sample JSON"...'}
+                      style={{
+                        width: '100%',
+                        padding: '0.65rem',
+                        borderRadius: '6px',
+                        border: '1px solid #cbd5e1',
+                        fontFamily: 'ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace',
+                        fontSize: '0.78rem',
+                        lineHeight: 1.45,
+                        backgroundColor: '#f8fafc',
+                        color: '#0f172a',
+                        resize: 'vertical',
+                      }}
+                    />
+                    <div style={{ marginTop: '0.35rem', fontSize: '0.74rem', color: '#64748b' }}>
+                      Supports nested <code>object</code> (<code>fields</code>) and <code>array</code> (<code>item_fields</code>) schemas, or paste any sample JSON object and click <strong>Format / Convert Sample JSON</strong>.
+                    </div>
+                  </div>
+                ) : (
+                  <SchemaFieldsEditor fields={fields} onChange={setFields} />
+                )}
               </div>
 
               {/* Modal Footer Actions */}
@@ -1165,68 +1472,7 @@ export default function TemplateManagementView({ branchesList = [], showToast })
                 </div>
 
                 {editSchemaMode === 'visual' ? (
-                  <div style={{ display: 'flex', flexDirection: 'column', gap: '0.5rem' }}>
-                    {editFields.map((f, idx) => (
-                      <div
-                        key={idx}
-                        style={{
-                          display: 'grid',
-                          gridTemplateColumns: '1.2fr 1.2fr 1fr auto auto',
-                          gap: '0.5rem',
-                          alignItems: 'center',
-                          backgroundColor: '#f8fafc',
-                          padding: '0.5rem',
-                          borderRadius: '6px',
-                          border: '1px solid #e2e8f0',
-                        }}
-                      >
-                        <input
-                          type="text"
-                          placeholder="Field Key (e.g. total)"
-                          value={f.key}
-                          onChange={(e) => handleEditFieldChange(idx, 'key', e.target.value)}
-                          style={{ padding: '0.375rem', fontSize: '0.8125rem', borderRadius: '4px', border: '1px solid #cbd5e1' }}
-                        />
-
-                        <input
-                          type="text"
-                          placeholder="Display Label"
-                          value={f.label}
-                          onChange={(e) => handleEditFieldChange(idx, 'label', e.target.value)}
-                          style={{ padding: '0.375rem', fontSize: '0.8125rem', borderRadius: '4px', border: '1px solid #cbd5e1' }}
-                        />
-
-                        <select
-                          value={f.type}
-                          onChange={(e) => handleEditFieldChange(idx, 'type', e.target.value)}
-                          style={{ padding: '0.375rem', fontSize: '0.8125rem', borderRadius: '4px', border: '1px solid #cbd5e1', backgroundColor: '#fff' }}
-                        >
-                          <option value="string">String</option>
-                          <option value="number">Number</option>
-                          <option value="integer">Integer</option>
-                          <option value="date">Date</option>
-                          <option value="boolean">Boolean</option>
-                        </select>
-
-                        <label style={{ display: 'flex', alignItems: 'center', gap: '0.25rem', fontSize: '0.75rem', color: '#475569', cursor: 'pointer' }}>
-                          <input
-                            type="checkbox"
-                            checked={f.required}
-                            onChange={(e) => handleEditFieldChange(idx, 'required', e.target.checked)}
-                          />
-                          Req
-                        </label>
-
-                        <button
-                          type="button"
-                          onClick={() => handleRemoveEditField(idx)}
-                          style={{ border: 'none', background: 'none', color: '#ef4444', cursor: 'pointer', fontWeight: 700 }}
-                        >
-                          &times;
-                        </button>
-                      </div>
-                    ))}
-                  </div>
+                  <SchemaFieldsEditor fields={editFields} onChange={setEditFields} />
                 ) : (
                   <div>
                     <textarea

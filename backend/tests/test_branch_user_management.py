@@ -79,6 +79,29 @@ def _login(email: str, password: str = "Pasword@123", portal: str = None) -> tup
 @pytest.fixture(autouse=True)
 def ensure_clean_test_state(db: Session):
     """Reset known test users and ensure test branches exist."""
+    # Clean synthetic test users accumulated from prior runs in Company 40 (preserve real users)
+    from sqlalchemy import or_
+    synthetic_users = (
+        db.query(User.id)
+        .filter(
+            User.company_id == 40,
+            or_(
+                User.email.like("audit_inv_%@example.com"),
+                User.email.like("up_%@example.com"),
+                User.email.like("staff_inv_%@example.com"),
+                User.email.like("uploader_inv_%@example.com"),
+            ),
+        )
+        .all()
+    )
+    syn_ids = [uid for (uid,) in synthetic_users]
+    if syn_ids:
+        db.query(UserSession).filter(UserSession.user_id.in_(syn_ids)).delete(synchronize_session=False)
+        db.query(UserRoleAssignment).filter(UserRoleAssignment.user_id.in_(syn_ids)).delete(synchronize_session=False)
+        db.query(UserBranchAssignment).filter(UserBranchAssignment.user_id.in_(syn_ids)).delete(synchronize_session=False)
+        db.query(User).filter(User.id.in_(syn_ids)).delete(synchronize_session=False)
+        db.commit()
+
     # Ensure Company 40 exists
     c40 = db.query(Company).filter_by(id=40).first()
     if not c40:

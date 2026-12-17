@@ -3,7 +3,6 @@ import { useAuth } from '../context/AuthContext';
 import { useNavigate, useSearchParams, Link } from 'react-router-dom';
 import { api } from '../api';
 import ConfirmModal from '../components/ConfirmModal';
-import MfaModal from '../components/MfaModal';
 import MfaResetRequestsView from '../components/MfaResetRequestsView';
 import CompanyAIProvidersView from '../components/CompanyAIProvidersView';
 import TemplateManagementView from '../components/TemplateManagementView';
@@ -12,6 +11,7 @@ import CompanyAIUsageReportView from '../components/CompanyAIUsageReportView';
 import CompanyJobsView from '../components/CompanyJobsView';
 import CompanyRbacView from '../components/CompanyRbacView';
 import DocumentsPage from './DocumentsPage';
+import CsvExportMfaModal, { useCsvExportWithMfa } from '../components/CsvExportMfaModal';
 import { formatStorageBytes } from '../components/StorageQuotaBar';
 
 const INDIAN_STATES = [
@@ -67,7 +67,7 @@ export default function CompanyAdminPortalPage({ defaultTab = 'dashboard' }) {
     roles: '/company/roles',
     'role-assignments': '/company/role-assignments',
     'role-requests': '/company/role-requests',
-    documents: '/company/documents',
+    documents: '/documents',
     templates: '/company/templates',
     'document-types': '/company/document-types',
     ai: '/company/ai',
@@ -105,11 +105,12 @@ export default function CompanyAdminPortalPage({ defaultTab = 'dashboard' }) {
       const [prof, bList, jobsRes] = await Promise.all([
         api.getCompanyProfile().catch(() => null),
         api.listCompanyBranches().catch(() => []),
-        api.getDashboardJobs({ status: 'failed', page_size: 1 }).catch(() => null),
+        api.getDashboardJobs({ scope: 'actionable', status: 'failed', page_size: 1 }).catch(() => null),
       ]);
       if (prof) setCompanyProfile(prof);
       if (Array.isArray(bList)) setBranchesList(bList);
-      if (jobsRes?.total !== undefined) setFailedJobsCount(jobsRes.total);
+      const actionableFailed = jobsRes?.pagination?.total_items ?? jobsRes?.total;
+      if (actionableFailed !== undefined) setFailedJobsCount(actionableFailed);
     } catch {
       // ignore
     }
@@ -299,6 +300,7 @@ function CompanyDashboardView({ switchTab, showToast, branchesList = [] }) {
   const [selectedBranch, setSelectedBranch] = useState('');
   const [exportingReport, setExportingReport] = useState(null);
   const [exportMenuOpen, setExportMenuOpen] = useState(false);
+  const { triggerCsvExport, csvMfaModalProps } = useCsvExportWithMfa(showToast);
   const [filtersPinned, setFiltersPinned] = useState(false);
   const [filtersHovered, setFiltersHovered] = useState(false);
 
@@ -386,14 +388,16 @@ function CompanyDashboardView({ switchTab, showToast, branchesList = [] }) {
     setExportingReport(reportType);
     try {
       const { from, to } = calculateDateRange();
-      await api.downloadDashboardCsv(reportType, {
-        date_from: from,
-        date_to: to,
-        branch_id: selectedBranch || null,
+      await triggerCsvExport({
+        exportType: reportType,
+        params: {
+          date_from: from,
+          date_to: to,
+          branch_id: selectedBranch || null,
+        },
+        label: `Company ${reportType} CSV`,
+        successMsg: `Company ${reportType} report exported successfully.`,
       });
-      showToast?.(`Company ${reportType} report exported successfully.`, 'success');
-    } catch (err) {
-      showToast?.(err.message || `Failed to export ${reportType} CSV.`, 'error');
     } finally {
       setExportingReport(null);
     }
@@ -806,68 +810,6 @@ function CompanyDashboardView({ switchTab, showToast, branchesList = [] }) {
         </button>
       </div>
 
-      {/* ── Failed Background Jobs Alert Banner ──────────────────────── */}
-      {jobs.failed > 0 && (
-        <div style={{
-          backgroundColor: '#fff1f2',
-          border: '1px solid #fecdd3',
-          borderRadius: '10px',
-          padding: '14px 20px',
-          marginBottom: '24px',
-          display: 'flex',
-          alignItems: 'center',
-          justifyContent: 'space-between',
-          flexWrap: 'wrap',
-          gap: '12px',
-        }}>
-          <div style={{ display: 'flex', alignItems: 'center', gap: '12px' }}>
-            <div style={{
-              width: '32px',
-              height: '32px',
-              borderRadius: '50%',
-              backgroundColor: '#fee2e2',
-              color: '#e11d48',
-              display: 'flex',
-              alignItems: 'center',
-              justifyContent: 'center',
-              flexShrink: 0,
-            }}>
-              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5">
-                <circle cx="12" cy="12" r="10"/><line x1="12" y1="8" x2="12" y2="12"/><line x1="12" y1="16" x2="12.01" y2="16"/>
-              </svg>
-            </div>
-            <div>
-              <div style={{ fontSize: '14px', fontWeight: 700, color: '#9f1239' }}>
-                {jobs.failed} Background Processing {jobs.failed === 1 ? 'Job' : 'Jobs'} Require Attention
-              </div>
-              <div style={{ fontSize: '12px', color: '#be123c', marginTop: '2px' }}>
-                Background OCR/indexing jobs encountered errors. Review diagnostics and reprocess from the Background Jobs tab.
-              </div>
-            </div>
-          </div>
-
-          <button
-            onClick={() => switchTab('jobs')}
-            style={{
-              padding: '8px 16px',
-              borderRadius: '6px',
-              backgroundColor: '#e11d48',
-              border: 'none',
-              color: '#ffffff',
-              fontSize: '13px',
-              fontWeight: 700,
-              cursor: 'pointer',
-              display: 'inline-flex',
-              alignItems: 'center',
-              gap: '6px',
-              boxShadow: '0 1px 3px rgba(225, 29, 72, 0.3)',
-            }}
-          >
-            Review Failed Jobs &rarr;
-          </button>
-        </div>
-      )}
-
       {/* ── Key Metric Cards ─────────────────────────────────────────── */}
       <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: '16px', marginBottom: '28px' }}>
         {/* Card 1: Branches */}
@@ -1001,7 +943,7 @@ function CompanyDashboardView({ switchTab, showToast, branchesList = [] }) {
               cursor: 'pointer',
             }}
           >
-            Open Document Archive &rarr;
+            Open Documents &rarr;
           </button>
         </div>
 
@@ -1399,6 +1341,7 @@ function CompanyDashboardView({ switchTab, showToast, branchesList = [] }) {
           </div>
         )}
       </div>
+      <CsvExportMfaModal {...csvMfaModalProps} />
     </div>
   );
 }
@@ -1582,12 +1525,9 @@ function CompanyProfileView({ showToast, onProfileUpdated }) {
   return (
     <div style={{ width: '100%', display: 'flex', flexDirection: 'column', gap: '16px' }}>
       <div>
-        <h2 style={{ fontSize: '20px', fontWeight: 700, margin: '0 0 4px 0', color: '#0f172a' }}>
+        <h2 style={{ fontSize: '20px', fontWeight: 700, margin: 0, color: '#0f172a' }}>
           Company Profile &amp; Settings
         </h2>
-        <p style={{ margin: 0, color: '#64748b', fontSize: '13px' }}>
-          Manage your organization branding, official logo, company name, and registration records.
-        </p>
       </div>
 
       {formError && (
@@ -2197,12 +2137,9 @@ function BranchManagementView({ showToast, onBranchesChanged }) {
       {/* Header */}
       <div style={{ display: 'flex', alignItems: 'flex-start', justifyContent: 'space-between', marginBottom: '24px', flexWrap: 'wrap', gap: '16px' }}>
         <div>
-          <h2 style={{ fontSize: '20px', fontWeight: 700, margin: '0 0 3px 0', color: '#0f172a', letterSpacing: '-0.01em' }}>
+          <h2 style={{ fontSize: '20px', fontWeight: 700, margin: 0, color: '#0f172a', letterSpacing: '-0.01em' }}>
             Branch Management
           </h2>
-          <p style={{ margin: 0, color: '#64748b', fontSize: '13px' }}>
-            Provision, inspect, and maintain regional branches, offices, and GST entities under your enterprise.
-          </p>
         </div>
 
         <div style={{ display: 'flex', alignItems: 'center', gap: '12px' }}>
@@ -2850,9 +2787,11 @@ function UserManagementView({ branchesList, showToast, setConfirmDialog }) {
 
   // Pending MFA Reset Requests count
   const [pendingMfaResetsCount, setPendingMfaResetsCount] = useState(0);
+  const [companyRoles, setCompanyRoles] = useState([]);
 
   // Invite Modal
   const [showInviteModal, setShowInviteModal] = useState(false);
+  const [inviteRoleDropdownOpen, setInviteRoleDropdownOpen] = useState(false);
   const [inviteForm, setInviteForm] = useState({
     name: '',
     email: '',
@@ -2932,12 +2871,68 @@ function UserManagementView({ branchesList, showToast, setConfirmDialog }) {
         .catch(() => {});
     };
     loadPendingMfaResets();
+    api.listCompanyRbacRoles({ includeRetired: false, pageSize: 200 })
+      .then((res) => {
+        if (!cancelled) setCompanyRoles(res?.items || []);
+      })
+      .catch(() => {});
+    const onRbacChanged = () => {
+      api.listCompanyRbacRoles({ includeRetired: false, pageSize: 200 })
+        .then((res) => {
+          if (!cancelled) setCompanyRoles(res?.items || []);
+        })
+        .catch(() => {});
+    };
+    window.addEventListener('rbac-requests-updated', onRbacChanged);
     const intervalId = setInterval(loadPendingMfaResets, 30000);
     return () => {
       cancelled = true;
+      window.removeEventListener('rbac-requests-updated', onRbacChanged);
       clearInterval(intervalId);
     };
   }, []);
+
+  const customRoles = useMemo(
+    () => companyRoles.filter((r) => r.owner_type !== 'system' && r.is_active),
+    [companyRoles]
+  );
+
+  const findCustomRole = (code) =>
+    customRoles.find((r) => r.code?.toUpperCase() === (code || '').toUpperCase());
+
+  const roleSupportsMultiBranch = (roleCode) => {
+    const upper = (roleCode || '').toUpperCase();
+    if (upper === 'ADMIN') return true;
+    const cr = findCustomRole(upper);
+    return Boolean(
+      cr &&
+      cr.owner_type === 'company' &&
+      cr.scope_type === 'branch' &&
+      !cr.requires_single_branch
+    );
+  };
+
+  const getLockedBranchIdForRole = (roleCode) => {
+    const cr = findCustomRole(roleCode);
+    if (cr?.owner_type === 'branch' && cr?.owner_branch_id) {
+      return Number(cr.owner_branch_id);
+    }
+    return null;
+  };
+
+  const getRoleDisplayLabel = (code, explicitName = null) => {
+    if (explicitName) return explicitName;
+    const upper = (code || '').toUpperCase();
+    const systemMap = {
+      GLOBAL_ADMIN: 'Company Admin',
+      ADMIN: 'Branch Admin',
+      STAFF: 'Branch Staff',
+      UPLOADER: 'Uploader',
+    };
+    if (systemMap[upper]) return systemMap[upper];
+    const cr = findCustomRole(upper);
+    return cr?.name || code || 'Branch Staff';
+  };
 
   const handleInviteSubmit = async (e) => {
     e.preventDefault();
@@ -2960,7 +2955,7 @@ function UserManagementView({ branchesList, showToast, setConfirmDialog }) {
         mobile: inviteForm.mobile.trim() || null,
         role: inviteForm.role,
         branch_id: parseInt(inviteForm.branch_id, 10),
-        additional_branch_ids: inviteForm.role === 'ADMIN' ? inviteForm.additional_branch_ids : [],
+        additional_branch_ids: roleSupportsMultiBranch(inviteForm.role) ? inviteForm.additional_branch_ids : [],
       };
       const res = await api.inviteCompanyUser(payload);
       setShowInviteModal(false);
@@ -2984,28 +2979,18 @@ function UserManagementView({ branchesList, showToast, setConfirmDialog }) {
     setEditForm({
       name: u.name || '',
       mobile: u.mobile || '',
-      role: u.role || 'STAFF',
+      role: u.role_code || u.role || 'STAFF',
       primary_branch_id: String(primId),
       additional_branch_ids: assignedIds,
     });
     setEditUserError('');
   };
 
-  const handleSaveEditUser = async (e) => {
-    e.preventDefault();
+  const executeSaveEditUser = async (targetUserId, payload) => {
     setEditUserError('');
     setSavingEdit(true);
     try {
-      const pBranchId = editForm.primary_branch_id ? parseInt(editForm.primary_branch_id, 10) : undefined;
-      const payload = {
-        name: editForm.name.trim(),
-        mobile: editForm.mobile.trim() || null,
-        role: editForm.role,
-        branch_id: pBranchId,
-        primary_branch_id: pBranchId,
-        additional_branch_ids: editForm.role === 'ADMIN' ? editForm.additional_branch_ids : [],
-      };
-      await api.updateCompanyUser(editingUser.id, payload);
+      await api.updateCompanyUser(targetUserId, payload);
       setEditingUser(null);
       showToast('User profile updated successfully.');
       loadUsers();
@@ -3014,6 +2999,48 @@ function UserManagementView({ branchesList, showToast, setConfirmDialog }) {
     } finally {
       setSavingEdit(false);
     }
+  };
+
+  const handleSaveEditUser = async (e) => {
+    e.preventDefault();
+    const pBranchId = editForm.primary_branch_id ? parseInt(editForm.primary_branch_id, 10) : undefined;
+    const payload = {
+      name: editForm.name.trim(),
+      mobile: editForm.mobile.trim() || null,
+      role: editForm.role,
+      branch_id: pBranchId,
+      primary_branch_id: pBranchId,
+      additional_branch_ids: roleSupportsMultiBranch(editForm.role) ? editForm.additional_branch_ids : [],
+    };
+
+    const oldRole = (editingUser?.role_code || editingUser?.role || 'STAFF').toUpperCase();
+    const newRole = (editForm.role || 'STAFF').toUpperCase();
+    if (oldRole !== newRole) {
+      const fromLabel = getRoleDisplayLabel(oldRole, editingUser?.role_name);
+      const toLabel = getRoleDisplayLabel(newRole);
+      const isPromotingToCompanyAdmin = newRole === 'GLOBAL_ADMIN';
+
+      setConfirmDialog({
+        title: isPromotingToCompanyAdmin ? 'Confirm Promotion to Company Admin' : 'Confirm Role Change',
+        message: `Change "${editingUser.name}" (${editingUser.email}) from ${fromLabel} to ${toLabel}?`,
+        details: (
+          <div style={{ color: isPromotingToCompanyAdmin ? '#b91c1c' : '#b45309', fontSize: '13px' }}>
+            {isPromotingToCompanyAdmin
+              ? 'Warning: Company Admins receive full company-wide administrative access across all branches, users, roles, and settings.'
+              : 'This will immediately update the user’s role and access scope.'}
+          </div>
+        ),
+        confirmText: isPromotingToCompanyAdmin ? 'Promote to Company Admin' : 'Confirm Role Change',
+        variant: isPromotingToCompanyAdmin ? 'danger' : 'warning',
+        onConfirm: async () => {
+          setConfirmDialog(null);
+          await executeSaveEditUser(editingUser.id, payload);
+        },
+      });
+      return;
+    }
+
+    await executeSaveEditUser(editingUser.id, payload);
   };
 
   const handleForceLogout = (u) => {
@@ -3028,12 +3055,15 @@ function UserManagementView({ branchesList, showToast, setConfirmDialog }) {
       confirmText: 'Force Logout',
       variant: 'warning',
       onConfirm: async () => {
+        setConfirmDialog((prev) => (prev ? { ...prev, loading: true } : null));
         try {
           await api.forceLogoutCompanyUser(u.id);
           showToast(`Forced logout for ${u.email}. All sessions terminated.`);
           loadUsers();
         } catch (err) {
           showToast(err.message || 'Force logout failed.', 'error');
+        } finally {
+          setConfirmDialog(null);
         }
       },
     });
@@ -3056,12 +3086,15 @@ function UserManagementView({ branchesList, showToast, setConfirmDialog }) {
       confirmText: 'Deactivate Account',
       variant: 'danger',
       onConfirm: async () => {
+        setConfirmDialog((prev) => (prev ? { ...prev, loading: true } : null));
         try {
           await api.deactivateCompanyUser(u.id);
           showToast(`User ${u.email} deactivated.`);
           loadUsers();
         } catch (err) {
           showToast(err.message || 'Deactivation failed.', 'error');
+        } finally {
+          setConfirmDialog(null);
         }
       },
     });
@@ -3113,12 +3146,9 @@ function UserManagementView({ branchesList, showToast, setConfirmDialog }) {
       {/* Header */}
       <div style={{ display: 'flex', alignItems: 'flex-start', justifyContent: 'space-between', marginBottom: '24px', flexWrap: 'wrap', gap: '16px' }}>
         <div>
-          <h2 style={{ fontSize: '20px', fontWeight: 700, margin: '0 0 3px 0', color: '#0f172a', letterSpacing: '-0.01em' }}>
+          <h2 style={{ fontSize: '20px', fontWeight: 700, margin: 0, color: '#0f172a', letterSpacing: '-0.01em' }}>
             User Management &amp; Role Assignments
           </h2>
-          <p style={{ margin: 0, color: '#64748b', fontSize: '13px' }}>
-            Invite, supervise, and configure multi-branch authorizations for all personnel across your enterprise.
-          </p>
         </div>
 
         <button
@@ -3237,7 +3267,15 @@ function UserManagementView({ branchesList, showToast, setConfirmDialog }) {
               <option value="">All Roles</option>
               <option value="GLOBAL_ADMIN">Company Admin (HQ)</option>
               <option value="ADMIN">Branch Administrator</option>
-              <option value="STAFF">Staff / Uploader</option>
+              <option value="STAFF">Branch Staff</option>
+              <option value="UPLOADER">Uploader</option>
+              {customRoles.length > 0 && (
+                <optgroup label="Custom Roles">
+                  {customRoles.map((cr) => (
+                    <option key={cr.id} value={cr.code}>{cr.name}</option>
+                  ))}
+                </optgroup>
+              )}
             </select>
 
             <select
@@ -3299,15 +3337,17 @@ function UserManagementView({ branchesList, showToast, setConfirmDialog }) {
                           borderRadius: '4px',
                           fontSize: '10.5px',
                           fontWeight: 700,
-                          backgroundColor: u.role === 'GLOBAL_ADMIN' ? '#fee2e2' : u.role === 'ADMIN' ? '#eff6ff' : '#f1f5f9',
-                          color: u.role === 'GLOBAL_ADMIN' ? '#b91c1c' : u.role === 'ADMIN' ? '#1d4ed8' : '#475569',
-                          border: `1px solid ${u.role === 'GLOBAL_ADMIN' ? '#fecaca' : u.role === 'ADMIN' ? '#bfdbfe' : '#e2e8f0'}`,
+                          backgroundColor: u.is_custom_role ? '#f5f3ff' : u.role === 'GLOBAL_ADMIN' ? '#fee2e2' : u.role === 'ADMIN' ? '#eff6ff' : '#f1f5f9',
+                          color: u.is_custom_role ? '#6d28d9' : u.role === 'GLOBAL_ADMIN' ? '#b91c1c' : u.role === 'ADMIN' ? '#1d4ed8' : '#475569',
+                          border: `1px solid ${u.is_custom_role ? '#ddd6fe' : u.role === 'GLOBAL_ADMIN' ? '#fecaca' : u.role === 'ADMIN' ? '#bfdbfe' : '#e2e8f0'}`,
                         }}>
-                          {u.role === 'GLOBAL_ADMIN' ? 'Company Admin' : u.role === 'ADMIN' ? 'Branch Admin' : 'Staff / Uploader'}
+                          {u.is_custom_role
+                            ? (u.role_name || u.role_code)
+                            : getRoleDisplayLabel(u.role_code || u.role, u.role_name)}
                         </span>
                       </td>
                       <td style={{ padding: '7px 10px' }}>
-                        {u.role === 'GLOBAL_ADMIN' ? (
+                        {(u.role_code || u.role) === 'GLOBAL_ADMIN' ? (
                           <span style={{ color: '#b91c1c', fontWeight: 600, fontSize: '11.5px' }}>Company-Wide (All Branches)</span>
                         ) : (
                           <div style={{ display: 'flex', flexWrap: 'wrap', gap: '4px' }}>
@@ -3459,11 +3499,13 @@ function UserManagementView({ branchesList, showToast, setConfirmDialog }) {
                           borderRadius: '4px',
                           fontSize: '10.5px',
                           fontWeight: 700,
-                          backgroundColor: roleCode === 'GLOBAL_ADMIN' ? '#fee2e2' : roleCode === 'ADMIN' ? '#eff6ff' : '#f1f5f9',
-                          color: roleCode === 'GLOBAL_ADMIN' ? '#b91c1c' : roleCode === 'ADMIN' ? '#1d4ed8' : '#475569',
-                          border: `1px solid ${roleCode === 'GLOBAL_ADMIN' ? '#fecaca' : roleCode === 'ADMIN' ? '#bfdbfe' : '#e2e8f0'}`,
+                          backgroundColor: inv.is_custom_role ? '#f5f3ff' : roleCode === 'GLOBAL_ADMIN' ? '#fee2e2' : roleCode === 'ADMIN' ? '#eff6ff' : '#f1f5f9',
+                          color: inv.is_custom_role ? '#6d28d9' : roleCode === 'GLOBAL_ADMIN' ? '#b91c1c' : roleCode === 'ADMIN' ? '#1d4ed8' : '#475569',
+                          border: `1px solid ${inv.is_custom_role ? '#ddd6fe' : roleCode === 'GLOBAL_ADMIN' ? '#fecaca' : roleCode === 'ADMIN' ? '#bfdbfe' : '#e2e8f0'}`,
                         }}>
-                          {roleCode === 'GLOBAL_ADMIN' ? 'Company Admin' : roleCode === 'ADMIN' ? 'Branch Admin' : 'Staff / Uploader'}
+                          {inv.is_custom_role
+                            ? (inv.role_name || roleCode)
+                            : getRoleDisplayLabel(roleCode, inv.role_name)}
                         </span>
                       </td>
                       <td style={{ padding: '7px 10px', color: '#475569' }}>
@@ -3528,7 +3570,7 @@ function UserManagementView({ branchesList, showToast, setConfirmDialog }) {
           <div style={{ backgroundColor: '#ffffff', borderRadius: '12px', maxWidth: '580px', width: '100%', padding: '28px', boxShadow: '0 20px 25px -5px rgba(0,0,0,0.2)' }}>
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '18px', borderBottom: '1px solid #e2e8f0', paddingBottom: '12px' }}>
               <h3 style={{ fontSize: '18px', fontWeight: 700, margin: 0, color: '#0f172a' }}>Invite New Company User</h3>
-              <button onClick={() => setShowInviteModal(false)} style={{ background: 'none', border: 'none', fontSize: '20px', cursor: 'pointer', color: '#94a3b8' }}>&times;</button>
+              <button onClick={() => { setShowInviteModal(false); setInviteRoleDropdownOpen(false); }} style={{ background: 'none', border: 'none', fontSize: '20px', cursor: 'pointer', color: '#94a3b8' }}>&times;</button>
             </div>
 
             {inviteError && (
@@ -3543,7 +3585,7 @@ function UserManagementView({ branchesList, showToast, setConfirmDialog }) {
                 <input
                   type="text"
                   required
-                  placeholder="e.g. Ramesh Kannan"
+                  placeholder="e.g. Suresh Kumar"
                   value={inviteForm.name}
                   onChange={(e) => setInviteForm({ ...inviteForm, name: e.target.value })}
                   style={{ width: '100%', padding: '8px 12px', borderRadius: '6px', border: '1px solid #cbd5e1', fontSize: '13px', boxSizing: 'border-box' }}
@@ -3556,7 +3598,7 @@ function UserManagementView({ branchesList, showToast, setConfirmDialog }) {
                   <input
                     type="email"
                     required
-                    placeholder="ramesh@company.com"
+                    placeholder="suresh@company.com"
                     value={inviteForm.email}
                     onChange={(e) => setInviteForm({ ...inviteForm, email: e.target.value })}
                     style={{ width: '100%', padding: '8px 12px', borderRadius: '6px', border: '1px solid #cbd5e1', fontSize: '13px', boxSizing: 'border-box' }}
@@ -3574,51 +3616,200 @@ function UserManagementView({ branchesList, showToast, setConfirmDialog }) {
                 </div>
               </div>
 
-              <div style={{ marginBottom: '14px' }}>
+              <div style={{ marginBottom: '14px', position: 'relative' }}>
                 <label style={{ display: 'block', fontSize: '12px', fontWeight: 600, color: '#334155', marginBottom: '4px' }}>Assign Role *</label>
-                <select
-                  value={inviteForm.role}
-                  onChange={(e) => {
-                    const newR = e.target.value;
+                {(() => {
+                  const systemRoleOptions = [
+                    { code: 'STAFF', label: 'Branch Staff (Single Branch)' },
+                    { code: 'UPLOADER', label: 'Document Uploader (Single Branch)' },
+                    { code: 'ADMIN', label: 'Branch Administrator (Multi-Branch Eligible)' },
+                    { code: 'GLOBAL_ADMIN', label: 'Company Administrator (Enterprise HQ Scope)' },
+                  ];
+                  const customRoleOptions = customRoles.map((cr) => {
+                    const ownerBr = cr.owner_branch_id
+                      ? branchesList.find((b) => Number(b.id) === Number(cr.owner_branch_id))
+                      : null;
+                    const scopeNote = cr.scope_type === 'company'
+                      ? 'Company-Wide'
+                      : ownerBr
+                        ? `Branch: ${ownerBr.name}`
+                        : cr.requires_single_branch
+                          ? 'Single Branch'
+                          : 'Branch-Scoped';
+                    return { code: cr.code, label: `${cr.name} (${scopeNote})`, cr };
+                  });
+                  const selectedOpt = [...systemRoleOptions, ...customRoleOptions].find((o) => o.code === inviteForm.role);
+                  const selectRole = (newR) => {
+                    const cr = findCustomRole(newR);
+                    const nextBranchId = cr?.owner_type === 'branch' && cr?.owner_branch_id
+                      ? String(cr.owner_branch_id)
+                      : inviteForm.branch_id;
                     setInviteForm({
                       ...inviteForm,
                       role: newR,
-                      additional_branch_ids: newR === 'ADMIN' ? inviteForm.additional_branch_ids : [],
+                      branch_id: nextBranchId,
+                      additional_branch_ids: roleSupportsMultiBranch(newR) ? inviteForm.additional_branch_ids : [],
                     });
-                  }}
-                  style={{ width: '100%', padding: '8px 12px', borderRadius: '6px', border: '1px solid #cbd5e1', fontSize: '13px', backgroundColor: '#ffffff', boxSizing: 'border-box' }}
-                >
-                  <option value="STAFF">Staff / Document Uploader (Single Branch)</option>
-                  <option value="ADMIN">Branch Administrator (Multi-Branch Eligible)</option>
-                  <option value="GLOBAL_ADMIN">Company Administrator (Enterprise HQ Scope)</option>
-                </select>
+                    setInviteRoleDropdownOpen(false);
+                  };
+                  return (
+                    <>
+                      <button
+                        type="button"
+                        onClick={() => setInviteRoleDropdownOpen((prev) => !prev)}
+                        style={{
+                          width: '100%',
+                          padding: '8px 12px',
+                          borderRadius: '6px',
+                          border: '1px solid #cbd5e1',
+                          fontSize: '13px',
+                          backgroundColor: '#ffffff',
+                          color: '#0f172a',
+                          textAlign: 'left',
+                          display: 'flex',
+                          alignItems: 'center',
+                          justifyContent: 'space-between',
+                          cursor: 'pointer',
+                          boxSizing: 'border-box',
+                        }}
+                      >
+                        <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                          {selectedOpt ? selectedOpt.label : inviteForm.role}
+                        </span>
+                        <span style={{ fontSize: '11px', color: '#64748b', marginLeft: '8px' }}>▾</span>
+                      </button>
+                      {inviteRoleDropdownOpen && (
+                        <div
+                          style={{
+                            position: 'absolute',
+                            top: 'calc(100% - 16px)',
+                            left: 0,
+                            right: 0,
+                            maxHeight: '165px',
+                            overflowY: 'auto',
+                            backgroundColor: '#ffffff',
+                            border: '1px solid #cbd5e1',
+                            borderRadius: '8px',
+                            boxShadow: '0 10px 25px rgba(15, 23, 42, 0.14)',
+                            zIndex: 30,
+                            padding: '4px 0',
+                          }}
+                        >
+                          <div style={{ padding: '4px 10px', fontSize: '10.5px', fontWeight: 700, color: '#64748b', textTransform: 'uppercase' }}>
+                            System Roles
+                          </div>
+                          {systemRoleOptions.map((opt) => (
+                            <button
+                              key={opt.code}
+                              type="button"
+                              onClick={() => selectRole(opt.code)}
+                              style={{
+                                width: '100%',
+                                textAlign: 'left',
+                                padding: '7px 12px',
+                                border: 'none',
+                                backgroundColor: inviteForm.role === opt.code ? '#eff6ff' : 'transparent',
+                                color: inviteForm.role === opt.code ? '#1d4ed8' : '#0f172a',
+                                fontWeight: inviteForm.role === opt.code ? 600 : 400,
+                                fontSize: '13px',
+                                cursor: 'pointer',
+                              }}
+                            >
+                              {opt.label}
+                            </button>
+                          ))}
+                          {customRoleOptions.length > 0 && (
+                            <>
+                              <div style={{ padding: '6px 10px 4px', fontSize: '10.5px', fontWeight: 700, color: '#64748b', textTransform: 'uppercase', borderTop: '1px solid #f1f5f9', marginTop: '4px' }}>
+                                Custom Roles
+                              </div>
+                              {customRoleOptions.map((opt) => (
+                                <button
+                                  key={opt.code}
+                                  type="button"
+                                  onClick={() => selectRole(opt.code)}
+                                  style={{
+                                    width: '100%',
+                                    textAlign: 'left',
+                                    padding: '7px 12px',
+                                    border: 'none',
+                                    backgroundColor: inviteForm.role === opt.code ? '#eff6ff' : 'transparent',
+                                    color: inviteForm.role === opt.code ? '#1d4ed8' : '#0f172a',
+                                    fontWeight: inviteForm.role === opt.code ? 600 : 400,
+                                    fontSize: '13px',
+                                    cursor: 'pointer',
+                                  }}
+                                >
+                                  {opt.label}
+                                </button>
+                              ))}
+                            </>
+                          )}
+                        </div>
+                      )}
+                    </>
+                  );
+                })()}
                 <div style={{ fontSize: '11px', color: '#64748b', marginTop: '4px' }}>
                   {inviteForm.role === 'GLOBAL_ADMIN' && 'Company Administrators possess company-wide visibility across all branches.'}
                   {inviteForm.role === 'ADMIN' && 'Branch Administrators can be assigned to multiple branches simultaneously.'}
-                  {inviteForm.role === 'STAFF' && 'Staff & Uploaders are strictly constrained to a single primary branch workspace.'}
+                  {(inviteForm.role === 'STAFF' || inviteForm.role === 'UPLOADER') && 'Staff & Uploaders are strictly constrained to a single primary branch workspace.'}
+                  {findCustomRole(inviteForm.role) && (
+                    findCustomRole(inviteForm.role).description
+                    || `Custom ${findCustomRole(inviteForm.role).scope_type}-scoped role (${findCustomRole(inviteForm.role).permissions?.length || 0} permissions).`
+                  )}
                 </div>
               </div>
 
               <div style={{ marginBottom: '14px' }}>
                 <label style={{ display: 'block', fontSize: '12px', fontWeight: 600, color: '#334155', marginBottom: '4px' }}>Primary Branch *</label>
-                <select
-                  required
-                  value={inviteForm.branch_id}
-                  onChange={(e) => setInviteForm({ ...inviteForm, branch_id: e.target.value })}
-                  style={{ width: '100%', padding: '8px 12px', borderRadius: '6px', border: '1px solid #cbd5e1', fontSize: '13px', backgroundColor: '#ffffff', boxSizing: 'border-box' }}
-                >
-                  <option value="">Select Primary Branch</option>
-                  {branchesList.map((b) => (
-                    <option key={b.id} value={b.id}>{b.name} ({b.code}) - {b.city}</option>
-                  ))}
-                </select>
+                {(() => {
+                  const lockedBranchId = getLockedBranchIdForRole(inviteForm.role);
+                  const selectableBranches = lockedBranchId
+                    ? branchesList.filter((b) => Number(b.id) === lockedBranchId)
+                    : branchesList;
+                  return (
+                    <>
+                      <select
+                        required
+                        disabled={Boolean(lockedBranchId)}
+                        value={lockedBranchId ? String(lockedBranchId) : inviteForm.branch_id}
+                        onChange={(e) => setInviteForm({ ...inviteForm, branch_id: e.target.value })}
+                        style={{
+                          width: '100%',
+                          padding: '8px 12px',
+                          borderRadius: '6px',
+                          border: '1px solid #cbd5e1',
+                          fontSize: '13px',
+                          backgroundColor: lockedBranchId ? '#f8fafc' : '#ffffff',
+                          color: lockedBranchId ? '#475569' : '#0f172a',
+                          cursor: lockedBranchId ? 'not-allowed' : 'pointer',
+                          boxSizing: 'border-box',
+                        }}
+                      >
+                        <option value="" disabled hidden>Select Primary Branch</option>
+                        {selectableBranches.map((b) => (
+                          <option key={b.id} value={b.id}>{b.name} ({b.code}) - {b.city}</option>
+                        ))}
+                      </select>
+                      {lockedBranchId && (
+                        <div style={{ fontSize: '11px', color: '#64748b', marginTop: '4px' }}>
+                          Locked to {selectableBranches[0]?.name || 'owning branch'} because this custom role belongs specifically to that branch.
+                        </div>
+                      )}
+                    </>
+                  );
+                })()}
               </div>
 
-              {inviteForm.role === 'ADMIN' && (
+              {roleSupportsMultiBranch(inviteForm.role) && (
                 <div style={{ backgroundColor: '#f8fafc', padding: '12px 14px', borderRadius: '8px', border: '1px solid #e2e8f0', marginBottom: '20px' }}>
-                  <label style={{ display: 'block', fontSize: '12px', fontWeight: 700, color: '#1e293b', marginBottom: '6px' }}>
-                    Additional Branches (Multi-Branch Assignment)
+                  <label style={{ display: 'block', fontSize: '12px', fontWeight: 700, color: '#1e293b', marginBottom: '2px' }}>
+                    Additional Branches (Optional Multi-Branch Access)
                   </label>
+                  <div style={{ fontSize: '11px', color: '#64748b', marginBottom: '8px' }}>
+                    Grant this user access to extra branches besides their Primary Branch.
+                  </div>
                   <div style={{ maxHeight: '120px', overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: '6px' }}>
                     {branchesList.filter(b => String(b.id) !== String(inviteForm.branch_id)).map((b) => {
                       const checked = inviteForm.additional_branch_ids.includes(b.id);
@@ -3709,17 +3900,34 @@ function UserManagementView({ branchesList, showToast, setConfirmDialog }) {
                   value={editForm.role}
                   onChange={(e) => {
                     const newR = e.target.value;
+                    const cr = findCustomRole(newR);
+                    const nextBranchId = cr?.owner_type === 'branch' && cr?.owner_branch_id
+                      ? String(cr.owner_branch_id)
+                      : editForm.primary_branch_id;
                     setEditForm({
                       ...editForm,
                       role: newR,
-                      additional_branch_ids: newR === 'ADMIN' ? editForm.additional_branch_ids : [],
+                      primary_branch_id: nextBranchId,
+                      additional_branch_ids: roleSupportsMultiBranch(newR) ? editForm.additional_branch_ids : [],
                     });
                   }}
                   style={{ width: '100%', padding: '8px 12px', borderRadius: '6px', border: '1px solid #cbd5e1', fontSize: '13px', backgroundColor: '#ffffff', boxSizing: 'border-box' }}
                 >
-                  <option value="STAFF">Staff / Document Uploader</option>
-                  <option value="ADMIN">Branch Administrator</option>
-                  <option value="GLOBAL_ADMIN">Company Administrator</option>
+                  <optgroup label="System Roles">
+                    <option value="STAFF">Branch Staff</option>
+                    <option value="UPLOADER">Document Uploader</option>
+                    <option value="ADMIN">Branch Administrator</option>
+                    <option value="GLOBAL_ADMIN">Company Administrator</option>
+                  </optgroup>
+                  {customRoles.length > 0 && (
+                    <optgroup label="Custom Roles">
+                      {customRoles.map((cr) => (
+                        <option key={cr.id} value={cr.code}>
+                          {cr.name} ({cr.scope_type === 'company' ? 'Company-Wide' : 'Branch-Scoped'})
+                        </option>
+                      ))}
+                    </optgroup>
+                  )}
                 </select>
                 {editingUser.role === 'GLOBAL_ADMIN' && editForm.role !== 'GLOBAL_ADMIN' && (
                   <div style={{ fontSize: '11px', color: '#b45309', marginTop: '4px' }}>
@@ -3730,22 +3938,51 @@ function UserManagementView({ branchesList, showToast, setConfirmDialog }) {
 
               <div style={{ marginBottom: '14px' }}>
                 <label style={{ display: 'block', fontSize: '12px', fontWeight: 600, color: '#334155', marginBottom: '4px' }}>Primary Branch</label>
-                <select
-                  value={editForm.primary_branch_id}
-                  onChange={(e) => setEditForm({ ...editForm, primary_branch_id: e.target.value })}
-                  style={{ width: '100%', padding: '8px 12px', borderRadius: '6px', border: '1px solid #cbd5e1', fontSize: '13px', backgroundColor: '#ffffff', boxSizing: 'border-box' }}
-                >
-                  {branchesList.map((b) => (
-                    <option key={b.id} value={b.id}>{b.name} ({b.code})</option>
-                  ))}
-                </select>
+                {(() => {
+                  const lockedBranchId = getLockedBranchIdForRole(editForm.role);
+                  const selectableBranches = lockedBranchId
+                    ? branchesList.filter((b) => Number(b.id) === lockedBranchId)
+                    : branchesList;
+                  return (
+                    <>
+                      <select
+                        disabled={Boolean(lockedBranchId)}
+                        value={lockedBranchId ? String(lockedBranchId) : editForm.primary_branch_id}
+                        onChange={(e) => setEditForm({ ...editForm, primary_branch_id: e.target.value })}
+                        style={{
+                          width: '100%',
+                          padding: '8px 12px',
+                          borderRadius: '6px',
+                          border: '1px solid #cbd5e1',
+                          fontSize: '13px',
+                          backgroundColor: lockedBranchId ? '#f8fafc' : '#ffffff',
+                          color: lockedBranchId ? '#475569' : '#0f172a',
+                          cursor: lockedBranchId ? 'not-allowed' : 'pointer',
+                          boxSizing: 'border-box',
+                        }}
+                      >
+                        {selectableBranches.map((b) => (
+                          <option key={b.id} value={b.id}>{b.name} ({b.code})</option>
+                        ))}
+                      </select>
+                      {lockedBranchId && (
+                        <div style={{ fontSize: '11px', color: '#64748b', marginTop: '4px' }}>
+                          Locked to {selectableBranches[0]?.name || 'owning branch'} because this custom role belongs specifically to that branch.
+                        </div>
+                      )}
+                    </>
+                  );
+                })()}
               </div>
 
-              {editForm.role === 'ADMIN' && (
+              {roleSupportsMultiBranch(editForm.role) && (
                 <div style={{ backgroundColor: '#f8fafc', padding: '12px 14px', borderRadius: '8px', border: '1px solid #e2e8f0', marginBottom: '20px' }}>
-                  <label style={{ display: 'block', fontSize: '12px', fontWeight: 700, color: '#1e293b', marginBottom: '6px' }}>
-                    Additional Branches (Multi-Branch Scopes)
+                  <label style={{ display: 'block', fontSize: '12px', fontWeight: 700, color: '#1e293b', marginBottom: '2px' }}>
+                    Additional Branches (Optional Multi-Branch Access)
                   </label>
+                  <div style={{ fontSize: '11px', color: '#64748b', marginBottom: '8px' }}>
+                    Grant this user access to extra branches besides their Primary Branch.
+                  </div>
                   <div style={{ maxHeight: '120px', overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: '6px' }}>
                     {branchesList.filter(b => String(b.id) !== String(editForm.primary_branch_id)).map((b) => {
                       const checked = (editForm.additional_branch_ids || []).map(Number).includes(Number(b.id));
@@ -4078,23 +4315,41 @@ function DocumentArchiveView({ branchesList, showToast }) {
 // ─────────────────────────────────────────────────────────────────────────────
 // TAB 6: SECURITY SETTINGS VIEW
 // ─────────────────────────────────────────────────────────────────────────────
+function formatRetentionEquivalent(days) {
+  const n = Number(days);
+  if (!Number.isFinite(n) || n <= 0) return '';
+  if (n < 30) return `${n} day${n === 1 ? '' : 's'}`;
+  const years = Math.floor(n / 365);
+  const remAfterYears = n % 365;
+  const months = Math.floor(remAfterYears / 30);
+  const parts = [];
+  if (years > 0) parts.push(`${years} year${years === 1 ? '' : 's'}`);
+  if (months > 0) parts.push(`${months} month${months === 1 ? '' : 's'}`);
+  if (parts.length === 0) return `${n} days`;
+  return `~${parts.join(', ')}`;
+}
+
 function CompanySecurityView({ showToast }) {
   const [policy, setPolicy] = useState(null);
-  const [mfaStatus, setMfaStatus] = useState(null);
+  const [retention, setRetention] = useState(null);
+  const [retentionInput, setRetentionInput] = useState('365');
+  const [savingRetention, setSavingRetention] = useState(false);
+  const [confirmRetentionOpen, setConfirmRetentionOpen] = useState(false);
   const [loading, setLoading] = useState(true);
   const [updatingPolicy, setUpdatingPolicy] = useState(false);
-
-  const [showEnrollModal, setShowEnrollModal] = useState(false);
 
   const loadSecurity = async () => {
     setLoading(true);
     try {
-      const [polRes, statusRes] = await Promise.all([
+      const [polRes, retRes] = await Promise.all([
         api.getCompanyMfaPolicy().catch(() => null),
-        api.mfaStatus().catch(() => null),
+        api.getCompanyRetention().catch(() => null),
       ]);
       if (polRes) setPolicy(polRes);
-      if (statusRes) setMfaStatus(statusRes);
+      if (retRes) {
+        setRetention(retRes);
+        setRetentionInput(String(retRes.document_retention_days ?? 365));
+      }
     } catch (err) {
       showToast(err.message || 'Failed to load security settings.', 'error');
     } finally {
@@ -4146,24 +4401,52 @@ function CompanySecurityView({ showToast }) {
 
   return (
     <div style={{ width: '100%', display: 'flex', flexDirection: 'column', gap: '16px' }}>
-      <div>
-        <h2 style={{ fontSize: '20px', fontWeight: 700, margin: '0 0 4px 0', color: '#0f172a' }}>
-          Security &amp; Authentication Policies
-        </h2>
-        <p style={{ margin: 0, color: '#64748b', fontSize: '13px' }}>
-          Configure enterprise two-factor authentication rules and manage personal credentials.
-        </p>
+      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '12px' }}>
+        <div>
+          <h2 style={{ fontSize: '20px', fontWeight: 700, margin: 0, color: '#0f172a' }}>
+            Security &amp; Authentication Policies
+          </h2>
+        </div>
+        <button
+          type="button"
+          onClick={loadSecurity}
+          disabled={loading}
+          style={{
+            padding: '7px 14px',
+            borderRadius: '8px',
+            border: '1px solid #cbd5e1',
+            backgroundColor: '#ffffff',
+            color: '#334155',
+            fontSize: '12.5px',
+            fontWeight: 600,
+            cursor: loading ? 'not-allowed' : 'pointer',
+          }}
+        >
+          {loading ? 'Refreshing...' : 'Refresh'}
+        </button>
       </div>
 
       {/* Enterprise-Wide MFA Policy Card */}
-      <div style={{ backgroundColor: '#ffffff', borderRadius: '8px', border: '1px solid #e2e8f0', padding: '16px 20px', boxShadow: '0 1px 2px rgba(0,0,0,0.02)' }}>
-        <div style={{ display: 'flex', alignItems: 'flex-start', justifyContent: 'space-between', gap: '16px' }}>
+      <div style={{ backgroundColor: '#ffffff', borderRadius: '10px', border: '1px solid #e2e8f0', padding: '18px 20px', boxShadow: '0 1px 2px rgba(0,0,0,0.02)' }}>
+        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '16px' }}>
           <div>
-            <h3 style={{ fontSize: '14px', fontWeight: 700, margin: '0 0 4px', color: '#0f172a' }}>
-              Enforce Multi-Factor Authentication (MFA) for All Company Users
-            </h3>
-            <p style={{ margin: 0, fontSize: '12.5px', color: '#64748b', lineHeight: '1.4' }}>
-              When enabled, all Branch Administrators, Staff members, and Uploaders in your enterprise will be required to enroll and verify an authenticator app (Microsoft Authenticator, Google Authenticator) upon login.
+            <div style={{ display: 'flex', alignItems: 'center', gap: '8px', marginBottom: '3px' }}>
+              <h3 style={{ fontSize: '14.5px', fontWeight: 700, margin: 0, color: '#0f172a' }}>
+                Require MFA for All Company Users
+              </h3>
+              <span style={{
+                fontSize: '10px',
+                fontWeight: 700,
+                padding: '2px 8px',
+                borderRadius: '12px',
+                backgroundColor: policy?.mfa_required_for_all ? '#fee2e2' : '#f1f5f9',
+                color: policy?.mfa_required_for_all ? '#b91c1c' : '#64748b',
+              }}>
+                {policy?.mfa_required_for_all ? 'MANDATORY' : 'OPTIONAL'}
+              </span>
+            </div>
+            <p style={{ margin: 0, fontSize: '12.5px', color: '#64748b' }}>
+              Require Branch Admins, Staff, and Uploaders to verify with an authenticator app at login.
             </p>
 
             {policy?.platform_mfa_enforced && (
@@ -4174,104 +4457,181 @@ function CompanySecurityView({ showToast }) {
             )}
           </div>
 
-          <button
-            onClick={handleTogglePolicy}
-            disabled={updatingPolicy || policy?.platform_mfa_enforced}
-            style={{
-              padding: '6px 14px',
-              borderRadius: '6px',
-              border: 'none',
-              backgroundColor: policy?.mfa_required_for_all ? '#10b981' : '#cbd5e1',
-              color: '#ffffff',
-              fontSize: '11.5px',
-              fontWeight: 700,
-              cursor: (updatingPolicy || policy?.platform_mfa_enforced) ? 'not-allowed' : 'pointer',
-              whiteSpace: 'nowrap',
-              transition: 'background 0.2s',
-            }}
-          >
-            {updatingPolicy ? 'Updating...' : (policy?.mfa_required_for_all ? 'ENFORCED' : 'OPTIONAL')}
-          </button>
+          <label style={{ position: 'relative', display: 'inline-block', width: '48px', height: '26px', flexShrink: 0, cursor: (updatingPolicy || policy?.platform_mfa_enforced) ? 'not-allowed' : 'pointer', opacity: (updatingPolicy || policy?.platform_mfa_enforced) ? 0.65 : 1 }}>
+            <input
+              type="checkbox"
+              checked={Boolean(policy?.mfa_required_for_all)}
+              disabled={updatingPolicy || policy?.platform_mfa_enforced}
+              onChange={handleTogglePolicy}
+              style={{ opacity: 0, width: 0, height: 0 }}
+            />
+            <span style={{
+              position: 'absolute',
+              top: 0, left: 0, right: 0, bottom: 0,
+              backgroundColor: policy?.mfa_required_for_all ? '#ef233c' : '#cbd5e1',
+              transition: '0.2s',
+              borderRadius: '34px',
+            }}>
+              <span style={{
+                position: 'absolute',
+                height: '20px',
+                width: '20px',
+                left: policy?.mfa_required_for_all ? '25px' : '3px',
+                bottom: '3px',
+                backgroundColor: '#ffffff',
+                transition: '0.2s',
+                borderRadius: '50%',
+                boxShadow: '0 1px 3px rgba(0,0,0,0.2)',
+              }} />
+            </span>
+          </label>
         </div>
       </div>
 
-
-
-      {/* Personal MFA Setup for this Company Admin */}
-      <div style={{ backgroundColor: '#ffffff', borderRadius: '8px', border: '1px solid #e2e8f0', padding: '16px 20px', boxShadow: '0 1px 2px rgba(0,0,0,0.02)' }}>
-        <h3 style={{ fontSize: '14px', fontWeight: 700, margin: '0 0 4px', color: '#0f172a' }}>
-          Personal Administrator Authenticator (TOTP)
-        </h3>
-        <p style={{ margin: '0 0 12px', fontSize: '12.5px', color: '#64748b' }}>
-          Protect your Company Administrator credentials with a time-based one-time password authenticator.
-        </p>
-
-        <div style={{
-          display: 'flex',
-          alignItems: 'center',
-          justifyContent: 'space-between',
-          padding: '10px 14px',
-          borderRadius: '6px',
-          backgroundColor: '#f8fafc',
-          border: '1px solid #e2e8f0',
-        }}>
-          <div>
-            <div style={{ fontWeight: 600, fontSize: '12.5px', color: '#1e293b' }}>
-              Status: {(mfaStatus?.enabled || mfaStatus?.mfa_enabled) ? (
-                <span style={{ color: '#15803d' }}>Enabled &amp; Verified</span>
-              ) : (
-                <span style={{ color: '#64748b' }}>Not Configured</span>
-              )}
+      {/* Document Retention Policy Card */}
+      {retention && (
+        <div style={{ backgroundColor: '#ffffff', borderRadius: '10px', border: '1px solid #e2e8f0', padding: '18px 20px' }}>
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '16px', flexWrap: 'wrap' }}>
+            <div>
+              <div style={{ display: 'flex', alignItems: 'center', gap: '10px', marginBottom: '4px' }}>
+                <h3 style={{ margin: 0, fontSize: '14.5px', fontWeight: 700, color: '#0f172a' }}>
+                  Document Retention
+                </h3>
+                {!retention.is_customized && (
+                  <span style={{ fontSize: '11px', fontWeight: 700, color: '#1d4ed8', backgroundColor: '#eff6ff', padding: '2px 8px', borderRadius: '10px' }}>
+                    Platform Default ({retention.platform_default_days} days)
+                  </span>
+                )}
+              </div>
+              <p style={{ margin: '0 0 4px', fontSize: '12.5px', color: '#475569' }}>
+                Current: <strong>{retention.document_retention_days} days</strong>{' '}
+                <span style={{ color: '#64748b' }}>({formatRetentionEquivalent(retention.document_retention_days)})</span>
+                {retention.updated_at && (
+                  <span style={{ color: '#64748b', marginLeft: '8px' }}>
+                    · Updated {new Date(retention.updated_at).toLocaleDateString()}
+                  </span>
+                )}
+              </p>
+              <p style={{ margin: 0, fontSize: '12px', color: '#b91c1c' }}>
+                Expired files (all folders, Trash, and invoices) are permanently deleted from storage.
+              </p>
             </div>
-            <div style={{ fontSize: '11.5px', color: '#64748b', marginTop: '2px' }}>
-              {(mfaStatus?.enabled || mfaStatus?.mfa_enabled)
-                ? 'Your administrator login is protected with 2FA.'
-                : 'Add extra protection against credential compromise.'}
+
+            <div style={{ display: 'flex', alignItems: 'flex-end', gap: '10px' }}>
+              <div>
+                <label style={{ display: 'block', fontSize: '12px', fontWeight: 600, color: '#334155', marginBottom: '4px' }}>
+                  Retention Period (Days, 1–3650)
+                </label>
+                <input
+                  type="number"
+                  min={1}
+                  max={3650}
+                  value={retentionInput}
+                  onChange={(e) => setRetentionInput(e.target.value)}
+                  style={{ width: '140px', padding: '8px 10px', borderRadius: '6px', border: '1px solid #cbd5e1', fontSize: '13px' }}
+                />
+              </div>
+              <button
+                type="button"
+                disabled={savingRetention}
+                onClick={() => {
+                  const parsed = parseInt(retentionInput, 10);
+                  if (!Number.isInteger(parsed) || parsed < 1 || parsed > 3650) {
+                    showToast('Retention period must be an integer between 1 and 3650 days.', 'error');
+                    return;
+                  }
+                  if (parsed === retention.document_retention_days) {
+                    showToast('Retention period is unchanged.', 'info');
+                    return;
+                  }
+                  setConfirmRetentionOpen(true);
+                }}
+                style={{
+                  padding: '9px 16px',
+                  borderRadius: '6px',
+                  backgroundColor: '#0f172a',
+                  color: '#ffffff',
+                  fontSize: '12.5px',
+                  fontWeight: 600,
+                  border: 'none',
+                  cursor: 'pointer',
+                }}
+              >
+                {savingRetention ? 'Saving...' : 'Update Retention'}
+              </button>
             </div>
           </div>
-
-          {!(mfaStatus?.enabled || mfaStatus?.mfa_enabled) ? (
-            <button
-              onClick={() => setShowEnrollModal(true)}
-              style={{
-                padding: '6px 14px',
-                borderRadius: '6px',
-                border: 'none',
-                backgroundColor: '#ef233c',
-                color: '#ffffff',
-                fontSize: '12px',
-                fontWeight: 600,
-                cursor: 'pointer',
-                boxShadow: '0 1px 3px rgba(239, 35, 60, 0.25)',
-              }}
-            >
-              Set Up Authenticator App
-            </button>
-          ) : (
-            <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
-              {mfaStatus?.remaining_recovery_codes !== undefined && (
-                <span style={{ fontSize: '11.5px', color: '#64748b' }}>
-                  {mfaStatus.remaining_recovery_codes} of 8 recovery codes left
-                </span>
-              )}
-              <span style={{ fontSize: '11px', fontWeight: 700, color: '#047857', backgroundColor: '#ecfdf5', padding: '3px 8px', borderRadius: '10px' }}>
-                ACTIVE
-              </span>
-            </div>
-          )}
         </div>
-      </div>
+      )}
 
-      {showEnrollModal && (
-        <MfaModal
-          mode="self_enroll"
-          onSuccess={() => {
-            setShowEnrollModal(false);
-            showToast('Personal MFA configured successfully.');
-            loadSecurity();
+      {confirmRetentionOpen && retention && (
+        <div
+          onClick={() => { if (!savingRetention) setConfirmRetentionOpen(false); }}
+          style={{
+            position: 'fixed',
+            inset: 0,
+            backgroundColor: 'rgba(15, 23, 42, 0.55)',
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+            padding: '16px',
+            zIndex: 2000,
           }}
-          onCancel={() => setShowEnrollModal(false)}
-        />
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            style={{
+              backgroundColor: '#ffffff',
+              borderRadius: '12px',
+              boxShadow: '0 20px 50px rgba(15, 23, 42, 0.25)',
+              border: '1px solid #e2e8f0',
+              maxWidth: '460px',
+              width: '92vw',
+              padding: '24px',
+            }}
+          >
+            <h3 style={{ marginTop: 0, fontSize: '16px', color: '#0f172a' }}>Confirm Document Retention Change</h3>
+            <p style={{ fontSize: '13px', color: '#475569', lineHeight: 1.5 }}>
+              Change company document retention from <strong>{retention.document_retention_days} days</strong> to{' '}
+              <strong>{parseInt(retentionInput, 10)} days</strong> ({formatRetentionEquivalent(parseInt(retentionInput, 10))})?
+            </p>
+            <p style={{ fontSize: '12.5px', color: '#991b1b', backgroundColor: '#fef2f2', padding: '10px 12px', borderRadius: '6px', lineHeight: 1.45 }}>
+              This applies immediately to both existing and future documents. Any document whose upload date plus {parseInt(retentionInput, 10)} days has already passed will be permanently deleted from physical storage on the next daily retention run.
+            </p>
+            <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '10px', marginTop: '16px' }}>
+              <button
+                type="button"
+                className="btn btn-secondary"
+                onClick={() => setConfirmRetentionOpen(false)}
+                disabled={savingRetention}
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                className="btn btn-primary"
+                disabled={savingRetention}
+                onClick={async () => {
+                  const parsed = parseInt(retentionInput, 10);
+                  setSavingRetention(true);
+                  try {
+                    const updated = await api.updateCompanyRetention(parsed);
+                    setRetention(updated);
+                    setRetentionInput(String(updated.document_retention_days));
+                    setConfirmRetentionOpen(false);
+                    showToast(`Document retention updated to ${updated.document_retention_days} days.`);
+                  } catch (err) {
+                    showToast(err.message || 'Failed to update retention policy.', 'error');
+                  } finally {
+                    setSavingRetention(false);
+                  }
+                }}
+              >
+                {savingRetention ? 'Saving...' : 'Confirm & Save'}
+              </button>
+            </div>
+          </div>
+        </div>
       )}
     </div>
   );
@@ -4323,12 +4683,9 @@ function CompanyAuditLogsView({ branchesList, showToast }) {
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}>
       <div>
-        <h2 style={{ fontSize: '20px', fontWeight: 700, margin: '0 0 4px 0', color: '#0f172a' }}>
+        <h2 style={{ fontSize: '20px', fontWeight: 700, margin: 0, color: '#0f172a' }}>
           Company Audit Logs
         </h2>
-        <p style={{ margin: 0, color: '#64748b', fontSize: '13px' }}>
-          Immutable, tamper-resistant trail of all security, operational, and administrative actions within your enterprise.
-        </p>
       </div>
 
       {/* Filter Bar */}

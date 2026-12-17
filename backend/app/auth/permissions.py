@@ -10,6 +10,8 @@ from typing import Dict, FrozenSet, Set
 
 # ── Document Permissions ─────────────────────────────────────────────────────
 DOCUMENT_UPLOAD = "document.upload"
+DOCUMENT_UPLOAD_SUBMIT = "document.upload_submit"
+DOCUMENT_APPROVE_SUBMISSION = "document.approve_submission"
 DOCUMENT_VIEW_OWN = "document.view_own"
 DOCUMENT_VIEW_BRANCH = "document.view_branch"
 DOCUMENT_VIEW_COMPANY = "document.view_company"
@@ -117,6 +119,8 @@ PERMISSION_POLICY_MANAGE = "permission_policy.manage"
 
 ALL_PERMISSIONS: FrozenSet[str] = frozenset({
     DOCUMENT_UPLOAD,
+    DOCUMENT_UPLOAD_SUBMIT,
+    DOCUMENT_APPROVE_SUBMISSION,
     DOCUMENT_VIEW_OWN,
     DOCUMENT_VIEW_BRANCH,
     DOCUMENT_VIEW_COMPANY,
@@ -198,6 +202,8 @@ ALL_PERMISSIONS: FrozenSet[str] = frozenset({
 PERMISSION_METADATA: Dict[str, Dict[str, str]] = {
     # Documents
     DOCUMENT_UPLOAD: {"category": "Documents", "description": "Upload new documents into authorized branches and folders."},
+    DOCUMENT_UPLOAD_SUBMIT: {"category": "Documents", "description": "Submit files into temporary quarantine for Branch Administrator approval (Upload-only)."},
+    DOCUMENT_APPROVE_SUBMISSION: {"category": "Documents", "description": "Review, preview, approve, or reject pending upload submissions in authorized branches."},
     DOCUMENT_VIEW_OWN: {"category": "Documents", "description": "View documents uploaded by the user."},
     DOCUMENT_VIEW_BRANCH: {"category": "Documents", "description": "View documents belonging to assigned branches."},
     DOCUMENT_VIEW_COMPANY: {"category": "Documents", "description": "View documents across all branches in the company."},

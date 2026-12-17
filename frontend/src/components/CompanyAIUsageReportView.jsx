@@ -1,5 +1,6 @@
 import { useState, useEffect, useCallback } from 'react';
 import { api } from '../api';
+import CsvExportMfaModal, { useCsvExportWithMfa } from './CsvExportMfaModal';
 
 function formatNumber(num) {
   if (num === null || num === undefined) return '0';
@@ -70,18 +71,22 @@ export default function CompanyAIUsageReportView({ branchesList = [], showToast 
     loadData();
   }, [loadData]);
 
+  const { triggerCsvExport, csvMfaModalProps } = useCsvExportWithMfa(showToast);
+
   const handleExportCsv = async () => {
     setExporting(true);
     try {
       const { from, to } = calculateDateRange();
-      await api.downloadDashboardCsv('ai-usage', {
-        date_from: from,
-        date_to: to,
-        branch_id: selectedBranch || null,
+      await triggerCsvExport({
+        exportType: 'ai-usage',
+        params: {
+          date_from: from,
+          date_to: to,
+          branch_id: selectedBranch || null,
+        },
+        label: 'AI Usage CSV',
+        successMsg: 'AI usage report downloaded successfully.',
       });
-      showToast?.('AI usage report downloaded successfully.', 'success');
-    } catch (err) {
-      showToast?.(err.message || 'Failed to export AI usage CSV.', 'error');
     } finally {
       setExporting(false);
     }
@@ -94,12 +99,9 @@ export default function CompanyAIUsageReportView({ branchesList = [], showToast 
       {/* ── Section Header ────────────────────────────────────────────── */}
       <div style={{ display: 'flex', alignItems: 'flex-start', justifyContent: 'space-between', flexWrap: 'wrap', gap: '12px' }}>
         <div>
-          <h2 style={{ fontSize: '20px', fontWeight: 700, margin: '0 0 4px 0', color: '#0f172a' }}>
+          <h2 style={{ fontSize: '20px', fontWeight: 700, margin: 0, color: '#0f172a' }}>
             AI Usage &amp; Cost Intelligence
           </h2>
-          <p style={{ margin: 0, color: '#64748b', fontSize: '13px' }}>
-            Estimated token consumption, model throughput, and cost attribution across external providers.
-          </p>
         </div>
 
         <div style={{ display: 'flex', gap: '8px', alignItems: 'center', flexWrap: 'wrap' }}>
@@ -503,6 +505,7 @@ export default function CompanyAIUsageReportView({ branchesList = [], showToast 
           </div>
         </>
       )}
+      <CsvExportMfaModal {...csvMfaModalProps} />
     </div>
   );
 }
