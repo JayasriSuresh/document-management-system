@@ -229,8 +229,8 @@ export default function MasterAdminStorageConfigCard({ showToast }) {
           </div>
         </div>
 
-        <div style={{ padding: '20px 24px', display: 'flex', flexDirection: 'column', gap: '18px' }}>
-          <div style={{ padding: '16px', borderRadius: '10px', backgroundColor: '#f8fafc', border: '1px solid #e2e8f0', display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '16px' }}>
+        <div className="storage-card-body" style={{ padding: '20px 24px', display: 'flex', flexDirection: 'column', gap: '18px' }}>
+          <div className="storage-status-box" style={{ padding: '16px', borderRadius: '10px', backgroundColor: '#f8fafc', border: '1px solid #e2e8f0', display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '16px' }}>
             <div>
               <div style={{ fontSize: '13px', fontWeight: 700, color: '#0f172a', marginBottom: '4px' }}>
                 {activeBackend === 's3' ? 'Cloud Storage (Amazon S3) is Active' : 'Local Storage is Active'}
@@ -242,7 +242,7 @@ export default function MasterAdminStorageConfigCard({ showToast }) {
               </div>
             </div>
 
-            <div style={{ display: 'inline-flex', backgroundColor: '#e2e8f0', padding: '3px', borderRadius: '8px', gap: '4px' }}>
+            <div className="storage-segmented-toggle" style={{ display: 'inline-flex', backgroundColor: '#e2e8f0', padding: '3px', borderRadius: '8px', gap: '4px' }}>
               {[
                 { id: 'local', label: 'Local Storage' },
                 { id: 's3', label: 'Cloud Storage (S3)' },
@@ -478,8 +478,8 @@ export default function MasterAdminStorageConfigCard({ showToast }) {
               )}
             </div>
 
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '10px', paddingTop: '6px' }}>
-              <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
+            <div className="storage-action-bar" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '10px', paddingTop: '6px' }}>
+              <div className="storage-action-group" style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
                 <button
                   type="submit"
                   disabled={saving}

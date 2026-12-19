@@ -93,6 +93,7 @@ export default function AdminCompaniesPage() {
   const [allOnboardings, setAllOnboardings] = useState([]);
   const [companies, setCompanies] = useState([]);
   const [pendingMfaResetsCount, setPendingMfaResetsCount] = useState(0);
+  const [mfaResetRefreshKey, setMfaResetRefreshKey] = useState(0);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
 
@@ -285,7 +286,7 @@ export default function AdminCompaniesPage() {
       );
       setTimeout(() => setSettingsSuccess(''), 5000);
       if (applyToExisting) {
-        fetchCompanies();
+        loadData();
       }
     } catch (err) {
       setSettingsError(err.message || 'Failed to save default settings.');
@@ -342,7 +343,7 @@ export default function AdminCompaniesPage() {
       await fn();
       showToast(successMsg);
       await loadStorageGovernance();
-      fetchCompanies();
+      loadData();
     } catch (err) {
       showToast(err.message || 'Storage operation failed', 'error');
     } finally {
@@ -751,40 +752,45 @@ export default function AdminCompaniesPage() {
     <div className="app-shell">
       {/* Floating Toast Notification */}
       {toastMessage && (
-        <div style={{
-          position: 'fixed',
-          top: '74px',
-          right: '24px',
-          zIndex: 9999,
-          backgroundColor: toastMessage.type === 'error' ? '#fef2f2' : '#f0fdf4',
-          color: toastMessage.type === 'error' ? '#991b1b' : '#166534',
-          border: `1px solid ${toastMessage.type === 'error' ? '#f87171' : '#86efac'}`,
-          padding: '12px 18px',
-          borderRadius: '10px',
-          boxShadow: '0 8px 24px rgba(0,0,0,0.12)',
-          fontSize: '13.5px',
-          fontWeight: 600,
-          display: 'flex',
-          alignItems: 'center',
-          gap: '10px',
-        }}>
+        <div
+          className="app-toast"
+          style={{
+            position: 'fixed',
+            top: '74px',
+            right: '24px',
+            maxWidth: '460px',
+            zIndex: 9999,
+            backgroundColor: toastMessage.type === 'error' ? '#fef2f2' : '#f0fdf4',
+            color: toastMessage.type === 'error' ? '#991b1b' : '#166534',
+            border: `1px solid ${toastMessage.type === 'error' ? '#f87171' : '#86efac'}`,
+            padding: '12px 16px',
+            borderRadius: '10px',
+            boxShadow: '0 8px 24px rgba(0,0,0,0.12)',
+            fontSize: '13.5px',
+            fontWeight: 600,
+            display: 'flex',
+            alignItems: 'center',
+            gap: '10px',
+          }}
+        >
           {toastMessage.type === 'error' ? (
-            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5"><circle cx="12" cy="12" r="10" /><line x1="12" y1="8" x2="12" y2="12" /><line x1="12" y1="16" x2="12.01" y2="16" /></svg>
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" style={{ flexShrink: 0 }}><circle cx="12" cy="12" r="10" /><line x1="12" y1="8" x2="12" y2="12" /><line x1="12" y1="16" x2="12.01" y2="16" /></svg>
           ) : (
-            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5"><path d="M22 11.08V12a10 10 0 1 1-5.93-9.14" /><polyline points="22 4 12 14.01 9 11.01" /></svg>
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" style={{ flexShrink: 0 }}><path d="M22 11.08V12a10 10 0 1 1-5.93-9.14" /><polyline points="22 4 12 14.01 9 11.01" /></svg>
           )}
-          <span>{toastMessage.message}</span>
+          <span style={{ flex: 1, minWidth: 0 }}>{toastMessage.message}</span>
           <button
             onClick={() => setToastMessage(null)}
             style={{
               background: 'none',
               border: 'none',
-              marginLeft: '8px',
+              marginLeft: '4px',
               color: toastMessage.type === 'error' ? '#991b1b' : '#166534',
               cursor: 'pointer',
               fontSize: '16px',
               fontWeight: 700,
               lineHeight: 1,
+              flexShrink: 0,
             }}
           >
             &times;
@@ -808,19 +814,33 @@ export default function AdminCompaniesPage() {
             </svg>
           </button>
 
-          <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
-            <span style={{
-              backgroundColor: '#ef4444',
-              color: '#ffffff',
-              padding: '3px 8px',
-              borderRadius: '6px',
-              fontSize: '11px',
-              fontWeight: 800,
-              letterSpacing: '0.8px',
-            }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: '8px', paddingLeft: '12px', minWidth: 0, overflow: 'hidden' }}>
+            <span
+              className="topnav-platform-badge"
+              style={{
+                backgroundColor: '#ef4444',
+                color: '#ffffff',
+                padding: '3px 8px',
+                borderRadius: '6px',
+                fontSize: '11px',
+                fontWeight: 800,
+                letterSpacing: '0.8px',
+                flexShrink: 0,
+              }}
+            >
               PLATFORM
             </span>
-            <span style={{ fontSize: '15px', fontWeight: 700, color: '#0f172a' }}>
+            <span
+              className="topnav-platform-title"
+              style={{
+                fontSize: '15px',
+                fontWeight: 700,
+                color: '#0f172a',
+                whiteSpace: 'nowrap',
+                overflow: 'hidden',
+                textOverflow: 'ellipsis',
+              }}
+            >
               DMS Administration
             </span>
           </div>
@@ -845,11 +865,11 @@ export default function AdminCompaniesPage() {
 
           <div className="topnav-divider" />
 
-          <button className="topnav-signout" onClick={handleLogout} title="Sign out">
+          <button className="topnav-signout" onClick={handleLogout} title="Sign out" aria-label="Sign out">
             <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
               <path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4" /><polyline points="16 17 21 12 16 7" /><line x1="21" y1="12" x2="9" y2="12" />
             </svg>
-            Sign out
+            <span className="topnav-signout-label">Sign out</span>
           </button>
         </div>
       </header>
@@ -1212,7 +1232,7 @@ export default function AdminCompaniesPage() {
         className={`main-content ${sidebarOpen && typeof window !== 'undefined' && window.innerWidth >= 1024 ? 'with-sidebar' : 'no-sidebar'}`}
         id="main-content"
       >
-        <div style={{ width: '100%', maxWidth: '100%', boxSizing: 'border-box', padding: '1.5rem 2rem' }}>
+        <div className="page-content">
 
           {/* Dismissible Alert Message Banners */}
           {error && (
@@ -1353,7 +1373,7 @@ export default function AdminCompaniesPage() {
               </div>
 
               {/* Stats Row */}
-              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(200px, 1fr))', gap: '12px', marginBottom: '16px' }}>
+              <div className="dashboard-metrics-row" style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(200px, 1fr))', gap: '12px', marginBottom: '16px' }}>
                 <div style={{ backgroundColor: '#ffffff', padding: '12px 14px', borderRadius: '8px', border: '1px solid #e2e8f0', boxShadow: '0 1px 3px rgba(0,0,0,0.02)' }}>
                   <div style={{ fontSize: '10.5px', fontWeight: 700, color: '#64748b', textTransform: 'uppercase', letterSpacing: '0.05em' }}>Total Applications</div>
                   <div style={{ fontSize: '20px', fontWeight: 700, color: '#0f172a', marginTop: '2px' }}>{stats.total}</div>
@@ -1373,7 +1393,7 @@ export default function AdminCompaniesPage() {
               </div>
 
               {/* Sub-filter row with live counts */}
-              <div style={{ display: 'flex', gap: '8px', marginBottom: '16px', flexWrap: 'wrap' }}>
+              <div className="filter-pills-row" style={{ display: 'flex', gap: '8px', marginBottom: '16px', flexWrap: 'wrap' }}>
                 {[
                   { key: 'all', label: `All (${stats.total})` },
                   { key: 'submitted', label: `Under Review (${stats.underReview})` },
@@ -1498,10 +1518,36 @@ export default function AdminCompaniesPage() {
 
           {/* Section Header: MFA Reset Requests */}
           {activeTab === 'mfa_resets' && (
-            <div style={{ marginBottom: '16px' }}>
+            <div style={{ marginBottom: '16px', display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '12px' }}>
               <h2 style={{ fontSize: '20px', fontWeight: 700, margin: 0, color: '#0f172a', letterSpacing: '-0.01em' }}>
                 MFA Reset Requests
               </h2>
+              <button
+                type="button"
+                onClick={() => setMfaResetRefreshKey((k) => k + 1)}
+                title="Refresh MFA Reset Requests"
+                aria-label="Refresh MFA Reset Requests"
+                style={{
+                  width: '32px',
+                  height: '32px',
+                  padding: 0,
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  borderRadius: '8px',
+                  border: '1px solid #cbd5e1',
+                  backgroundColor: '#ffffff',
+                  color: '#475569',
+                  cursor: 'pointer',
+                  flexShrink: 0,
+                }}
+              >
+                <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                  <polyline points="23 4 23 10 17 10" />
+                  <polyline points="1 20 1 14 7 14" />
+                  <path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15" />
+                </svg>
+              </button>
             </div>
           )}
 
@@ -1540,7 +1586,7 @@ export default function AdminCompaniesPage() {
             ) : (
               <>
                 {/* 6 Key Metric Cards */}
-                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: '16px', marginBottom: '28px' }}>
+                <div className="dashboard-metrics-row" style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: '16px', marginBottom: '28px' }}>
                   
                   {/* Card 1: Enterprise Companies */}
                   <div style={{ backgroundColor: '#ffffff', borderRadius: '12px', border: '1px solid #e2e8f0', padding: '20px', boxShadow: '0 1px 3px rgba(0,0,0,0.02)' }}>
@@ -1662,7 +1708,7 @@ export default function AdminCompaniesPage() {
 
                 {/* Recent Platform Operations */}
                 <div style={{ backgroundColor: '#ffffff', borderRadius: '12px', border: '1px solid #e2e8f0', overflow: 'hidden', boxShadow: '0 1px 3px rgba(0,0,0,0.02)' }}>
-                  <div style={{ padding: '16px 20px', borderBottom: '1px solid #e2e8f0', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                  <div style={{ padding: '16px 20px', borderBottom: '1px solid #e2e8f0', display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '8px' }}>
                     <h3 style={{ margin: 0, fontSize: '15px', fontWeight: 700, color: '#0f172a' }}>
                       Recent Administrative Operations
                     </h3>
@@ -1678,8 +1724,8 @@ export default function AdminCompaniesPage() {
                       No recent platform audit records.
                     </div>
                   ) : (
-                    <div style={{ overflowX: 'auto' }}>
-                      <table style={{ width: '100%', borderCollapse: 'collapse', textAlign: 'left', fontSize: '12px', tableLayout: 'fixed' }}>
+                    <div style={{ overflowX: 'auto', WebkitOverflowScrolling: 'touch' }}>
+                      <table style={{ width: '100%', minWidth: '640px', borderCollapse: 'collapse', textAlign: 'left', fontSize: '12px', tableLayout: 'fixed' }}>
                         <thead>
                           <tr style={{ backgroundColor: '#f8fafc', borderBottom: '1px solid #e2e8f0', color: '#64748b', textTransform: 'uppercase', fontSize: '10.5px', letterSpacing: '0.4px' }}>
                             <th style={{ padding: '8px 10px', width: '20%' }}>Timestamp</th>
@@ -1751,8 +1797,8 @@ export default function AdminCompaniesPage() {
                 </button>
               </div>
             ) : (
-              <div style={{ overflowX: 'auto' }}>
-                <table style={{ width: '100%', borderCollapse: 'collapse', textAlign: 'left', fontSize: '12px', tableLayout: 'fixed' }}>
+              <div style={{ overflowX: 'auto', WebkitOverflowScrolling: 'touch' }}>
+                <table style={{ width: '100%', minWidth: '700px', borderCollapse: 'collapse', textAlign: 'left', fontSize: '12px', tableLayout: 'fixed' }}>
                   <thead>
                     <tr style={{ backgroundColor: '#f8fafc', borderBottom: '1px solid #e2e8f0', color: '#64748b', textTransform: 'uppercase', fontSize: '10.5px', letterSpacing: '0.4px' }}>
                       <th style={{ padding: '8px 10px', width: '26%' }}>Company Name</th>
@@ -1856,8 +1902,8 @@ export default function AdminCompaniesPage() {
                 No active companies found.
               </div>
             ) : (
-              <div style={{ overflowX: 'hidden' }}>
-                <table style={{ width: '100%', borderCollapse: 'collapse', textAlign: 'left', fontSize: '12.5px' }}>
+              <div style={{ overflowX: 'auto', WebkitOverflowScrolling: 'touch' }}>
+                <table style={{ width: '100%', minWidth: '680px', borderCollapse: 'collapse', textAlign: 'left', fontSize: '12.5px' }}>
                   <thead>
                     <tr style={{ backgroundColor: '#f8fafc', borderBottom: '1px solid #e2e8f0', color: '#64748b', textTransform: 'uppercase', fontSize: '10.5px', letterSpacing: '0.4px' }}>
                       <th style={{ padding: '10px 14px' }}>Company</th>
@@ -1993,30 +2039,38 @@ export default function AdminCompaniesPage() {
           /* ── PLATFORM AUDIT LOGS TABLE ─────────────────────────────────────── */
           <div style={{ backgroundColor: '#ffffff', borderRadius: '10px', border: '1px solid #e2e8f0', overflow: 'hidden', boxShadow: '0 1px 3px rgba(0,0,0,0.02)' }}>
             {/* Filter Bar */}
-            <div style={{ padding: '14px 20px', borderBottom: '1px solid #e2e8f0', background: '#f8fafc', display: 'flex', gap: '12px', flexWrap: 'wrap', alignItems: 'center' }}>
+            <div style={{ padding: '12px 16px', borderBottom: '1px solid #e2e8f0', background: '#f8fafc', display: 'flex', gap: '8px', flexWrap: 'wrap', alignItems: 'center' }}>
               <input
                 type="text"
                 placeholder="Filter action (e.g. auth, company)..."
                 value={auditActionFilter}
                 onChange={(e) => { setAuditActionFilter(e.target.value); setAuditPage(1); }}
-                style={{ padding: '6px 12px', borderRadius: '6px', border: '1px solid #cbd5e1', fontSize: '13px', width: '220px' }}
+                style={{ padding: '7px 12px', borderRadius: '6px', border: '1px solid #cbd5e1', fontSize: '13px', flex: '1 1 220px', minWidth: 0, boxSizing: 'border-box', backgroundColor: '#fff' }}
               />
-              <select
-                value={auditCompanyFilter}
-                onChange={(e) => { setAuditCompanyFilter(e.target.value); setAuditPage(1); }}
-                style={{ padding: '6px 12px', borderRadius: '6px', border: '1px solid #cbd5e1', fontSize: '13px' }}
-              >
-                <option value="">All Companies / Platform</option>
-                {companies.map(c => (
-                  <option key={c.id} value={c.id}>{c.name} ({c.code})</option>
-                ))}
-              </select>
-              <button
-                onClick={loadPlatformAuditLogs}
-                style={{ padding: '6px 12px', borderRadius: '6px', border: '1px solid #cbd5e1', background: '#fff', fontSize: '13px', cursor: 'pointer' }}
-              >
-                Refresh
-              </button>
+              <div style={{ display: 'flex', gap: '8px', alignItems: 'center', flex: '1 1 220px', minWidth: 0 }}>
+                <select
+                  value={auditCompanyFilter}
+                  onChange={(e) => { setAuditCompanyFilter(e.target.value); setAuditPage(1); }}
+                  style={{ padding: '7px 10px', borderRadius: '6px', border: '1px solid #cbd5e1', fontSize: '13px', flex: 1, minWidth: 0, boxSizing: 'border-box', backgroundColor: '#fff' }}
+                >
+                  <option value="">All Companies / Platform</option>
+                  {companies.map(c => (
+                    <option key={c.id} value={c.id}>{c.name} ({c.code})</option>
+                  ))}
+                </select>
+                <button
+                  onClick={loadPlatformAuditLogs}
+                  title="Refresh logs"
+                  aria-label="Refresh logs"
+                  style={{ width: '34px', height: '34px', padding: 0, display: 'inline-flex', alignItems: 'center', justifyContent: 'center', borderRadius: '6px', border: '1px solid #cbd5e1', background: '#fff', color: '#475569', cursor: 'pointer', flexShrink: 0 }}
+                >
+                  <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                    <polyline points="23 4 23 10 17 10" />
+                    <polyline points="1 20 1 14 7 14" />
+                    <path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15" />
+                  </svg>
+                </button>
+              </div>
             </div>
 
             {auditLoading && auditLogs.length === 0 ? (
@@ -2024,17 +2078,17 @@ export default function AdminCompaniesPage() {
             ) : auditLogs.length === 0 ? (
               <div style={{ padding: '60px 20px', textAlign: 'center', color: '#64748b' }}>No audit records found.</div>
             ) : (
-              <div style={{ overflowX: 'auto' }}>
-                <table style={{ width: '100%', borderCollapse: 'collapse', textAlign: 'left', fontSize: '12px', tableLayout: 'fixed' }}>
+              <div style={{ overflowX: 'auto', WebkitOverflowScrolling: 'touch' }}>
+                <table style={{ width: '100%', minWidth: '780px', borderCollapse: 'collapse', textAlign: 'left', fontSize: '12px' }}>
                   <thead>
-                    <tr style={{ backgroundColor: '#f8fafc', borderBottom: '1px solid #e2e8f0', color: '#64748b', textTransform: 'uppercase', fontSize: '10.5px', letterSpacing: '0.4px' }}>
-                      <th style={{ padding: '8px 10px', width: '18%' }}>Timestamp (UTC)</th>
-                      <th style={{ padding: '8px 10px', width: '20%' }}>Action</th>
-                      <th style={{ padding: '8px 10px', width: '16%' }}>Actor</th>
-                      <th style={{ padding: '8px 10px', width: '16%' }}>Target</th>
-                      <th style={{ padding: '8px 10px', width: '12%' }}>Company ID</th>
-                      <th style={{ padding: '8px 10px', width: '10%' }}>IP / Request ID</th>
-                      <th style={{ padding: '8px 10px', width: '8%', textAlign: 'right' }}>Details</th>
+                    <tr style={{ backgroundColor: '#f8fafc', borderBottom: '1px solid #e2e8f0', color: '#64748b', textTransform: 'uppercase', fontSize: '10.5px', letterSpacing: '0.4px', whiteSpace: 'nowrap' }}>
+                      <th style={{ padding: '10px 12px' }}>Timestamp (UTC)</th>
+                      <th style={{ padding: '10px 12px' }}>Action</th>
+                      <th style={{ padding: '10px 12px' }}>Actor</th>
+                      <th style={{ padding: '10px 12px' }}>Target</th>
+                      <th style={{ padding: '10px 12px' }}>Company ID</th>
+                      <th style={{ padding: '10px 12px' }}>IP / Request ID</th>
+                      <th style={{ padding: '10px 12px', textAlign: 'right' }}>Details</th>
                     </tr>
                   </thead>
                   <tbody>
@@ -2077,7 +2131,7 @@ export default function AdminCompaniesPage() {
             )}
 
             {/* Pagination */}
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', padding: '12px 20px', borderTop: '1px solid #e2e8f0', background: '#f8fafc', fontSize: '13px', color: '#64748b' }}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '8px', padding: '12px 16px', borderTop: '1px solid #e2e8f0', background: '#f8fafc', fontSize: '13px', color: '#64748b' }}>
               <div>Showing {auditLogs.length} of {auditTotalCount} logs</div>
               <div style={{ display: 'flex', gap: '8px' }}>
                 <button
@@ -2119,6 +2173,7 @@ export default function AdminCompaniesPage() {
             onToast={showToast}
             onNavigateSecurity={() => switchTab('settings')}
             onPendingCountChange={setPendingMfaResetsCount}
+            refreshTrigger={mfaResetRefreshKey}
           />
         ) : activeTab === 'rbac' ? (
           /* ── DYNAMIC RBAC & COMPANY ADMIN POLICIES TAB ───────────────────── */
@@ -2221,7 +2276,7 @@ export default function AdminCompaniesPage() {
               </div>
 
               <form onSubmit={handleSaveDefaults} style={{ padding: '20px 24px' }}>
-                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, minmax(0, 1fr))', gap: '16px 20px', marginBottom: '20px' }}>
+                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: '16px 20px', marginBottom: '20px' }}>
                   <div>
                     <label style={{ display: 'block', fontSize: '12.5px', fontWeight: 600, color: '#334155', marginBottom: '6px' }}>
                       Default Max Branches
@@ -2314,25 +2369,27 @@ export default function AdminCompaniesPage() {
                   </div>
                 </div>
 
-                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginTop: '8px' }}>
-                  <label style={{ display: 'flex', alignItems: 'center', gap: '8px', cursor: 'pointer', fontSize: '13px', color: '#334155', fontWeight: 500 }}>
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '12px', marginTop: '8px' }}>
+                  <label style={{ display: 'flex', alignItems: 'center', gap: '8px', cursor: 'pointer', fontSize: '12.5px', color: '#334155', fontWeight: 500, flex: '1 1 240px' }}>
                     <input
                       type="checkbox"
                       checked={applyToExisting}
                       onChange={(e) => setApplyToExisting(e.target.checked)}
-                      style={{ cursor: 'pointer', width: '16px', height: '16px', accentColor: '#2563eb' }}
+                      style={{ cursor: 'pointer', width: '16px', height: '16px', accentColor: '#2563eb', flexShrink: 0 }}
                     />
                     <span>Also apply these quotas to all existing companies now</span>
                   </label>
 
                   <button
                     type="submit"
+                    className="mobile-full-btn"
                     disabled={settingsSaving}
                     style={{
                       padding: '9px 20px',
                       borderRadius: '8px',
                       backgroundColor: '#2563eb',
                       color: '#ffffff',
+                      whiteSpace: 'nowrap',
                       fontSize: '13px',
                       fontWeight: 600,
                       border: 'none',
@@ -2369,9 +2426,9 @@ export default function AdminCompaniesPage() {
                 )}
               </div>
 
-              <div style={{ padding: '20px 24px' }}>
+              <div className="storage-card-body" style={{ padding: '20px 24px' }}>
                 {storageOverview && (
-                  <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(170px, 1fr))', gap: '12px', marginBottom: '16px' }}>
+                  <div className="dashboard-metrics-row" style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(170px, 1fr))', gap: '12px', marginBottom: '16px' }}>
                     <div style={{ padding: '12px', borderRadius: 8, backgroundColor: '#f8fafc', border: '1px solid #e2e8f0' }}>
                       <div style={{ fontSize: 11, fontWeight: 600, color: '#64748b', textTransform: 'uppercase' }}>Company Quota Used</div>
                       <div style={{ fontSize: 18, fontWeight: 700, color: '#0f172a', marginTop: 4 }}>{formatBytes(storageOverview.total_quota_used_bytes)}</div>
@@ -2391,7 +2448,7 @@ export default function AdminCompaniesPage() {
                   </div>
                 )}
 
-                <div style={{ display: 'flex', flexWrap: 'wrap', gap: 10, marginBottom: reconItems.length > 0 ? 18 : 0 }}>
+                <div className="storage-action-bar" style={{ display: 'flex', flexWrap: 'wrap', gap: 10, marginBottom: reconItems.length > 0 ? 18 : 0 }}>
                   <button
                     type="button"
                     disabled={storageOpLoading}
@@ -2427,10 +2484,10 @@ export default function AdminCompaniesPage() {
                 </div>
 
                 {reconItems.length > 0 && (
-                  <div style={{ overflowX: 'auto', border: '1px solid #e2e8f0', borderRadius: 8 }}>
-                    <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: 12 }}>
+                  <div style={{ overflowX: 'auto', WebkitOverflowScrolling: 'touch', border: '1px solid #e2e8f0', borderRadius: 8 }}>
+                    <table style={{ width: '100%', minWidth: '620px', borderCollapse: 'collapse', fontSize: 12 }}>
                       <thead>
-                        <tr style={{ backgroundColor: '#f8fafc', borderBottom: '1px solid #e2e8f0', textAlign: 'left' }}>
+                        <tr style={{ backgroundColor: '#f8fafc', borderBottom: '1px solid #e2e8f0', textAlign: 'left', whiteSpace: 'nowrap' }}>
                           <th style={{ padding: '8px 10px' }}>Type</th>
                           <th style={{ padding: '8px 10px' }}>Company</th>
                           <th style={{ padding: '8px 10px' }}>Storage Key / Details</th>
@@ -2643,20 +2700,21 @@ export default function AdminCompaniesPage() {
                 </button>
               </div>
 
-              <div style={{ padding: '16px 24px', display: 'flex', flexDirection: 'column', gap: '16px' }}>
+              <div className="storage-card-body" style={{ padding: '16px 24px', display: 'flex', flexDirection: 'column', gap: '14px' }}>
                 
                 {/* Policy 1: Master Admin */}
                 <div style={{
                   display: 'flex',
                   alignItems: 'center',
                   justifyContent: 'space-between',
-                  padding: '16px',
+                  gap: '12px',
+                  padding: '14px',
                   backgroundColor: '#f8fafc',
                   border: '1px solid #e2e8f0',
                   borderRadius: '10px',
                 }}>
-                  <div style={{ flex: 1, paddingRight: '20px' }}>
-                    <div style={{ display: 'flex', alignItems: 'center', gap: '8px', marginBottom: '4px' }}>
+                  <div style={{ flex: 1, minWidth: 0 }}>
+                    <div style={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: '6px', marginBottom: '4px' }}>
                       <span style={{ fontSize: '14px', fontWeight: 700, color: '#0f172a' }}>
                         Enforce MFA for Master Admins
                       </span>
@@ -2676,7 +2734,7 @@ export default function AdminCompaniesPage() {
                     </div>
                   </div>
 
-                  <label style={{ position: 'relative', display: 'inline-block', width: '48px', height: '26px', cursor: 'pointer' }}>
+                  <label style={{ position: 'relative', display: 'inline-block', width: '48px', height: '26px', cursor: 'pointer', flexShrink: 0 }}>
                     <input
                       type="checkbox"
                       checked={Boolean(platformPolicy.enforce_master_admin)}
@@ -2712,13 +2770,14 @@ export default function AdminCompaniesPage() {
                   display: 'flex',
                   alignItems: 'center',
                   justifyContent: 'space-between',
-                  padding: '16px',
+                  gap: '12px',
+                  padding: '14px',
                   backgroundColor: '#f8fafc',
                   border: '1px solid #e2e8f0',
                   borderRadius: '10px',
                 }}>
-                  <div style={{ flex: 1, paddingRight: '20px' }}>
-                    <div style={{ display: 'flex', alignItems: 'center', gap: '8px', marginBottom: '4px' }}>
+                  <div style={{ flex: 1, minWidth: 0 }}>
+                    <div style={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: '6px', marginBottom: '4px' }}>
                       <span style={{ fontSize: '14px', fontWeight: 700, color: '#0f172a' }}>
                         Enforce MFA for Company Administrators
                       </span>
@@ -2738,7 +2797,7 @@ export default function AdminCompaniesPage() {
                     </div>
                   </div>
 
-                  <label style={{ position: 'relative', display: 'inline-block', width: '48px', height: '26px', cursor: 'pointer' }}>
+                  <label style={{ position: 'relative', display: 'inline-block', width: '48px', height: '26px', cursor: 'pointer', flexShrink: 0 }}>
                     <input
                       type="checkbox"
                       checked={Boolean(platformPolicy.enforce_company_admin)}
@@ -2774,13 +2833,14 @@ export default function AdminCompaniesPage() {
                   display: 'flex',
                   alignItems: 'center',
                   justifyContent: 'space-between',
-                  padding: '16px',
+                  gap: '12px',
+                  padding: '14px',
                   backgroundColor: '#f8fafc',
                   border: '1px solid #e2e8f0',
                   borderRadius: '10px',
                 }}>
-                  <div style={{ flex: 1, paddingRight: '20px' }}>
-                    <div style={{ display: 'flex', alignItems: 'center', gap: '8px', marginBottom: '4px' }}>
+                  <div style={{ flex: 1, minWidth: 0 }}>
+                    <div style={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: '6px', marginBottom: '4px' }}>
                       <span style={{ fontSize: '14px', fontWeight: 700, color: '#0f172a' }}>
                         Enforce MFA for All Users Platform-Wide
                       </span>
@@ -2800,7 +2860,7 @@ export default function AdminCompaniesPage() {
                     </div>
                   </div>
 
-                  <label style={{ position: 'relative', display: 'inline-block', width: '48px', height: '26px', cursor: 'pointer' }}>
+                  <label style={{ position: 'relative', display: 'inline-block', width: '48px', height: '26px', cursor: 'pointer', flexShrink: 0 }}>
                     <input
                       type="checkbox"
                       checked={Boolean(platformPolicy.enforce_all)}
@@ -2842,8 +2902,8 @@ export default function AdminCompaniesPage() {
               boxShadow: '0 1px 3px rgba(0,0,0,0.03)',
               overflow: 'hidden',
             }}>
-              <div style={{ padding: '20px 24px', borderBottom: '1px solid #f1f5f9', display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
-                <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
+              <div className="storage-card-body" style={{ padding: '20px 24px', borderBottom: '1px solid #f1f5f9', display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: '12px' }}>
+                <div style={{ display: 'flex', alignItems: 'flex-start', gap: '10px', flex: '1 1 220px', minWidth: 0 }}>
                   <div style={{
                     width: '36px',
                     height: '36px',
@@ -2853,13 +2913,14 @@ export default function AdminCompaniesPage() {
                     display: 'flex',
                     alignItems: 'center',
                     justifyContent: 'center',
+                    flexShrink: 0,
                   }}>
                     <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
                       <rect x="3" y="11" width="18" height="11" rx="2" ry="2"/>
                       <path d="M7 11V7a5 5 0 0 1 10 0v4"/>
                     </svg>
                   </div>
-                  <div>
+                  <div style={{ minWidth: 0 }}>
                     <h3 style={{ margin: '0 0 2px 0', fontSize: '16px', fontWeight: 700, color: '#0f172a' }}>
                       Master Admin Two-Factor Authentication (TOTP)
                     </h3>
@@ -2869,7 +2930,7 @@ export default function AdminCompaniesPage() {
                   </div>
                 </div>
 
-                <div>
+                <div style={{ flexShrink: 0 }}>
                   {mfaStatus?.enabled ? (
                     <span style={{
                       display: 'inline-flex',
@@ -2881,8 +2942,9 @@ export default function AdminCompaniesPage() {
                       fontWeight: 700,
                       backgroundColor: '#dcfce7',
                       color: '#166534',
+                      whiteSpace: 'nowrap',
                     }}>
-                      <span style={{ width: '8px', height: '8px', borderRadius: '50%', backgroundColor: '#16a34a' }} />
+                      <span style={{ width: '8px', height: '8px', borderRadius: '50%', backgroundColor: '#16a34a', flexShrink: 0 }} />
                       2FA Active
                     </span>
                   ) : (
@@ -2895,6 +2957,7 @@ export default function AdminCompaniesPage() {
                       fontWeight: 700,
                       backgroundColor: '#f1f5f9',
                       color: '#64748b',
+                      whiteSpace: 'nowrap',
                     }}>
                       Disabled
                     </span>
@@ -2902,7 +2965,7 @@ export default function AdminCompaniesPage() {
                 </div>
               </div>
 
-              <div style={{ padding: '24px' }}>
+              <div className="storage-card-body" style={{ padding: '24px' }}>
                 {securityLoading && !mfaStatus ? (
                   <div style={{ textAlign: 'center', padding: '30px 0', color: '#64748b', fontSize: '13px' }}>
                     Loading administrator MFA status...
@@ -2914,7 +2977,9 @@ export default function AdminCompaniesPage() {
                       display: 'flex',
                       alignItems: 'center',
                       justifyContent: 'space-between',
-                      padding: '16px 20px',
+                      flexWrap: 'wrap',
+                      gap: '12px',
+                      padding: '14px 16px',
                       backgroundColor: '#f8fafc',
                       border: '1px solid #e2e8f0',
                       borderRadius: '10px',
@@ -2927,19 +2992,22 @@ export default function AdminCompaniesPage() {
                           {mfaStatus.remaining_recovery_codes} <span style={{ fontSize: '13px', fontWeight: 500, color: '#64748b' }}>of 8 remaining</span>
                         </div>
                       </div>
-                      <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
+                      <div style={{ display: 'flex', gap: '8px', width: '100%', maxWidth: '320px' }}>
                         <button
                           type="button"
                           onClick={() => { setRefreshError(''); setRefreshModalOpen(true); }}
                           style={{
-                            padding: '8px 16px',
-                            fontSize: '12.5px',
+                            flex: 1,
+                            padding: '8px 10px',
+                            fontSize: '12px',
                             fontWeight: 600,
                             backgroundColor: '#fef2f2',
                             border: '1px solid #fecaca',
                             color: '#b91c1c',
                             borderRadius: '8px',
                             cursor: 'pointer',
+                            whiteSpace: 'nowrap',
+                            textAlign: 'center',
                           }}
                         >
                           Refresh 2FA
@@ -2950,14 +3018,17 @@ export default function AdminCompaniesPage() {
                             setNewRegenCodes([]);
                           }}
                           style={{
-                            padding: '8px 16px',
-                            fontSize: '12.5px',
+                            flex: 1,
+                            padding: '8px 10px',
+                            fontSize: '12px',
                             fontWeight: 600,
                             backgroundColor: '#ffffff',
                             border: '1px solid #cbd5e1',
                             color: '#334155',
                             borderRadius: '8px',
                             cursor: 'pointer',
+                            whiteSpace: 'nowrap',
+                            textAlign: 'center',
                           }}
                         >
                           Regenerate Codes
@@ -4174,7 +4245,7 @@ export default function AdminCompaniesPage() {
             )}
 
             <form onSubmit={handleSaveCompanyEdit}>
-              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '16px', marginBottom: '16px' }}>
+              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: '16px', marginBottom: '16px' }}>
                 <div>
                   <label style={{ display: 'block', fontSize: '12px', fontWeight: 600, color: '#334155', marginBottom: '4px' }}>
                     Legal Company Name
@@ -4213,7 +4284,7 @@ export default function AdminCompaniesPage() {
                 />
               </div>
 
-              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '16px', marginBottom: '16px' }}>
+              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: '16px', marginBottom: '16px' }}>
                 <div>
                   <label style={{ display: 'block', fontSize: '12px', fontWeight: 600, color: '#334155', marginBottom: '4px' }}>
                     Account Status
@@ -4243,7 +4314,7 @@ export default function AdminCompaniesPage() {
                 <h4 style={{ margin: '0 0 12px 0', fontSize: '14px', fontWeight: 700, color: '#0f172a' }}>
                   Resource Quotas &amp; Spending Limits
                 </h4>
-                <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '16px' }}>
+                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: '16px' }}>
                   <div>
                     <label style={{ display: 'block', fontSize: '12px', fontWeight: 600, color: '#334155', marginBottom: '4px' }}>
                       Max Allowed Branches

@@ -91,6 +91,18 @@ export default function UploadPage() {
   const [storageSummary, setStorageSummary] = useState(null);
   const fileInputRef = useRef(null);
   const cameraInputRef = useRef(null);
+  const selectedFilesRef = useRef(null);
+  const prevSelectedCountRef = useRef(0);
+
+  useEffect(() => {
+    const prev = prevSelectedCountRef.current;
+    prevSelectedCountRef.current = selectedFiles.length;
+    if (selectedFiles.length > prev && typeof window !== 'undefined' && window.innerWidth <= 768) {
+      requestAnimationFrame(() => {
+        selectedFilesRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      });
+    }
+  }, [selectedFiles.length]);
 
   const selectedDocType = companyDocTypes.find((t) => String(t.id) === String(selectedDocTypeId)) || null;
 
@@ -812,13 +824,13 @@ export default function UploadPage() {
 
           {/* Selected files queue */}
           {selectedFiles.length > 0 && (
-            <div className="selected-files-card" style={{ marginTop: 20, background: '#fff', borderRadius: 8, padding: 16, border: '1px solid #e2e8f0' }}>
-              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 12 }}>
-                <span style={{ fontWeight: 600, fontSize: 14 }}>
+            <div ref={selectedFilesRef} className="selected-files-card" style={{ marginTop: 20, scrollMarginTop: 72, background: '#fff', borderRadius: 8, padding: 16, border: '1px solid #e2e8f0' }}>
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '4px 10px', marginBottom: 10 }}>
+                <span style={{ fontWeight: 600, fontSize: 13.5 }}>
                   Selected Files ({selectedFiles.length} of {MAX_BATCH_FILES})
                 </span>
                 <span style={{ fontSize: 12, color: '#64748b' }}>
-                  Total Size: {formatBytes(selectedFiles.reduce((acc, f) => acc + f.size, 0))}
+                  Total: {formatBytes(selectedFiles.reduce((acc, f) => acc + f.size, 0))}
                 </span>
               </div>
 
@@ -827,27 +839,31 @@ export default function UploadPage() {
                   const isPdf = file.name.toLowerCase().endsWith('.pdf');
                   return (
                     <div key={idx} style={{
-                      display: 'flex', alignItems: 'center', justifyContent: 'space-between',
-                      padding: '8px 12px', borderRadius: 6, background: '#f8fafc', border: '1px solid #edf2f7',
+                      display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8,
+                      padding: '9px 10px', borderRadius: 6, background: '#f8fafc', border: '1px solid #edf2f7',
                     }}>
-                      <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
-                        <span style={{ color: '#64748b' }}>{isPdf ? <IconFilePdf /> : <IconFileImg />}</span>
-                        <span style={{ fontSize: 14, fontWeight: 500 }}>{file.name}</span>
-                        <span style={{ fontSize: 12, color: '#94a3b8' }}>({formatBytes(file.size)})</span>
-                        {invoiceType ? (
-                          <span style={{ fontSize: 11, fontWeight: 600, color: '#b91c1c', background: '#fef2f2', border: '1px solid #fecaca', padding: '2px 8px', borderRadius: 4 }}>
-                            {invoiceType}
-                          </span>
-                        ) : (
-                          <span style={{ fontSize: 11, fontWeight: 600, color: '#dc2626', background: '#fff1f2', border: '1px dashed #fca5a5', padding: '2px 8px', borderRadius: 4 }}>
-                            * Type Required
-                          </span>
-                        )}
+                      <div style={{ display: 'flex', alignItems: 'center', gap: 10, flex: 1, minWidth: 0 }}>
+                        <span style={{ color: '#64748b', flexShrink: 0, display: 'inline-flex' }}>{isPdf ? <IconFilePdf /> : <IconFileImg />}</span>
+                        <div style={{ display: 'flex', flexDirection: 'column', gap: 3, minWidth: 0, flex: 1 }}>
+                          <span style={{ fontSize: 13.5, fontWeight: 600, color: '#0f172a', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{file.name}</span>
+                          <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                            <span style={{ fontSize: 11.5, color: '#64748b', whiteSpace: 'nowrap' }}>{formatBytes(file.size)}</span>
+                            {invoiceType ? (
+                              <span style={{ fontSize: 10.5, fontWeight: 600, color: '#b91c1c', background: '#fef2f2', border: '1px solid #fecaca', padding: '1px 6px', borderRadius: 4, whiteSpace: 'nowrap' }}>
+                                {invoiceType}
+                              </span>
+                            ) : (
+                              <span style={{ fontSize: 10.5, fontWeight: 600, color: '#dc2626', background: '#fff1f2', border: '1px dashed #fca5a5', padding: '1px 6px', borderRadius: 4, whiteSpace: 'nowrap' }}>
+                                * Type Required
+                              </span>
+                            )}
+                          </div>
+                        </div>
                       </div>
                       <button
                         type="button"
                         onClick={(e) => { e.stopPropagation(); removeFile(idx); }}
-                        style={{ border: 'none', background: 'transparent', color: '#94a3b8', cursor: 'pointer', padding: 4 }}
+                        style={{ border: 'none', background: 'transparent', color: '#94a3b8', cursor: 'pointer', padding: 4, flexShrink: 0 }}
                         title="Remove file"
                       >
                         <IconTrash />
@@ -860,8 +876,8 @@ export default function UploadPage() {
               {/* Mandatory Save Location (Destination Folder) — No file can be saved without a folder */}
               <div
                 style={{
-                  marginTop: 14,
-                  padding: '12px 16px',
+                  marginTop: 12,
+                  padding: '10px 12px',
                   background: (!selectedFolderId && hasAttemptedUpload) ? '#fff1f2' : '#f8fafc',
                   borderRadius: 6,
                   border: (!selectedFolderId && hasAttemptedUpload) ? '1.5px solid #fda4af' : '1px solid #e2e8f0',

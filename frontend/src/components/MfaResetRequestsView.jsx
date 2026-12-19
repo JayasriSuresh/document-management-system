@@ -31,7 +31,7 @@ function StatusBadge({ status }) {
   );
 }
 
-export default function MfaResetRequestsView({ portalType = 'company', onToast, securityPath = '/security', onNavigateSecurity, onPendingCountChange }) {
+export default function MfaResetRequestsView({ portalType = 'company', onToast, securityPath = '/security', onNavigateSecurity, onPendingCountChange, refreshTrigger }) {
   const [viewMode, setViewMode] = useState('PENDING'); // 'PENDING' | 'HISTORY'
   const [items, setItems] = useState([]);
   const [pendingCount, setPendingCount] = useState(null);
@@ -90,6 +90,12 @@ export default function MfaResetRequestsView({ portalType = 'company', onToast, 
   useEffect(() => {
     loadList();
   }, [loadList]);
+
+  useEffect(() => {
+    if (refreshTrigger > 0) {
+      loadList();
+    }
+  }, [refreshTrigger, loadList]);
 
   const openDetail = async (id) => {
     setSelectedId(id);
@@ -173,10 +179,10 @@ export default function MfaResetRequestsView({ portalType = 'company', onToast, 
         backgroundColor: '#fffbeb',
         border: '1px solid #fde68a',
         borderRadius: '10px',
-        padding: '14px 18px',
-        fontSize: '13px',
+        padding: '10px 12px',
+        fontSize: '11.5px',
         color: '#92400e',
-        lineHeight: 1.5,
+        lineHeight: 1.4,
       }}>
         <strong>Out-of-Band Identity Verification Required:</strong> Approving an MFA reset clears a user&apos;s enrolled authenticator and opens a 24-hour registered-email verification window. Always verify the requester&apos;s identity independently (e.g., known phone number or in-person confirmation) before clicking <strong>Approve and Reset MFA</strong>.
       </div>
@@ -219,20 +225,21 @@ export default function MfaResetRequestsView({ portalType = 'company', onToast, 
       )}
 
       {/* Filter Header */}
-      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '10px' }}>
-        <div style={{ display: 'flex', gap: '8px' }}>
+      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '6px', flexWrap: 'wrap' }}>
+        <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap' }}>
           <button
             type="button"
             onClick={() => setViewMode('PENDING')}
             style={{
-              padding: '8px 16px',
+              padding: '6px 10px',
               borderRadius: '8px',
               border: viewMode === 'PENDING' ? '1px solid #2563eb' : '1px solid #cbd5e1',
               backgroundColor: viewMode === 'PENDING' ? '#eff6ff' : '#ffffff',
               color: viewMode === 'PENDING' ? '#1d4ed8' : '#475569',
-              fontSize: '13px',
+              fontSize: '11.5px',
               fontWeight: 600,
               cursor: 'pointer',
+              whiteSpace: 'nowrap',
             }}
           >
             Pending Review{pendingCount !== null ? ` (${pendingCount})` : ''}
@@ -241,36 +248,49 @@ export default function MfaResetRequestsView({ portalType = 'company', onToast, 
             type="button"
             onClick={() => setViewMode('HISTORY')}
             style={{
-              padding: '8px 16px',
+              padding: '6px 10px',
               borderRadius: '8px',
               border: viewMode === 'HISTORY' ? '1px solid #2563eb' : '1px solid #cbd5e1',
               backgroundColor: viewMode === 'HISTORY' ? '#eff6ff' : '#ffffff',
               color: viewMode === 'HISTORY' ? '#1d4ed8' : '#475569',
-              fontSize: '13px',
+              fontSize: '11.5px',
               fontWeight: 600,
               cursor: 'pointer',
+              whiteSpace: 'nowrap',
             }}
           >
             Decision History
           </button>
         </div>
 
-        <button
-          type="button"
-          onClick={loadList}
-          style={{
-            padding: '7px 14px',
-            borderRadius: '8px',
-            border: '1px solid #cbd5e1',
-            backgroundColor: '#ffffff',
-            color: '#334155',
-            fontSize: '12.5px',
-            fontWeight: 600,
-            cursor: 'pointer',
-          }}
-        >
-          Refresh
-        </button>
+        {refreshTrigger === undefined && (
+          <button
+            type="button"
+            onClick={loadList}
+            title="Refresh"
+            aria-label="Refresh"
+            style={{
+              width: '32px',
+              height: '32px',
+              padding: 0,
+              display: 'inline-flex',
+              alignItems: 'center',
+              justifyContent: 'center',
+              borderRadius: '8px',
+              border: '1px solid #cbd5e1',
+              backgroundColor: '#ffffff',
+              color: '#475569',
+              cursor: 'pointer',
+              flexShrink: 0,
+            }}
+          >
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+              <polyline points="23 4 23 10 17 10" />
+              <polyline points="1 20 1 14 7 14" />
+              <path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15" />
+            </svg>
+          </button>
+        )}
       </div>
 
       {error && (

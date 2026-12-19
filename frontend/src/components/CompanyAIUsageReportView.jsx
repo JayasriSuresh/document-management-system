@@ -130,18 +130,27 @@ export default function CompanyAIUsageReportView({ branchesList = [], showToast 
           <button
             onClick={loadData}
             style={{
-              padding: '6px 12px',
+              width: '32px',
+              height: '32px',
+              padding: 0,
+              display: 'inline-flex',
+              alignItems: 'center',
+              justifyContent: 'center',
               borderRadius: '6px',
               border: '1px solid #cbd5e1',
               backgroundColor: '#ffffff',
-              color: '#334155',
-              fontSize: '12px',
-              fontWeight: 600,
+              color: '#475569',
               cursor: 'pointer',
+              flexShrink: 0,
             }}
             title="Refresh"
+            aria-label="Refresh"
           >
-            &#x21bb; Refresh
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+              <polyline points="23 4 23 10 17 10" />
+              <polyline points="1 20 1 14 7 14" />
+              <path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15" />
+            </svg>
           </button>
         </div>
       </div>
@@ -159,8 +168,9 @@ export default function CompanyAIUsageReportView({ branchesList = [], showToast 
         gap: '10px',
       }}>
         {/* Date presets */}
-        <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap' }}>
-          <span style={{ fontSize: '12px', fontWeight: 600, color: '#475569', marginRight: '4px' }}>Range:</span>
+        <div style={{ display: 'flex', flexDirection: 'column', gap: '6px', width: '100%', maxWidth: '460px' }}>
+          <span style={{ fontSize: '11.5px', fontWeight: 600, color: '#475569' }}>Range</span>
+          <div className="company-dash-time-presets" style={{ display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap' }}>
           {[
             { id: 'last7', label: 'Last 7 Days' },
             { id: 'last30', label: 'Last 30 Days' },
@@ -187,6 +197,7 @@ export default function CompanyAIUsageReportView({ branchesList = [], showToast 
               {p.label}
             </button>
           ))}
+          </div>
 
           {datePreset === 'custom' && (
             <div style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', marginLeft: '6px' }}>
@@ -208,20 +219,23 @@ export default function CompanyAIUsageReportView({ branchesList = [], showToast 
         </div>
 
         {/* Branch Filter */}
-        <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
-          <label style={{ fontSize: '12px', fontWeight: 600, color: '#475569' }}>Branch:</label>
+        <div style={{ display: 'flex', alignItems: 'center', gap: '8px', width: '100%', maxWidth: '280px', minWidth: 0 }}>
+          <label style={{ fontSize: '12px', fontWeight: 600, color: '#475569', flexShrink: 0 }}>Branch:</label>
           <select
             value={selectedBranch}
             onChange={e => setSelectedBranch(e.target.value)}
             style={{
-              padding: '5px 10px',
+              flex: 1,
+              minWidth: 0,
+              width: '100%',
+              boxSizing: 'border-box',
+              padding: '6px 10px',
               borderRadius: '5px',
               border: '1px solid #cbd5e1',
               backgroundColor: '#ffffff',
               fontSize: '12px',
               color: '#1e293b',
               fontWeight: 500,
-              minWidth: '150px',
             }}
           >
             <option value="">All Branches</option>
@@ -250,7 +264,7 @@ export default function CompanyAIUsageReportView({ branchesList = [], showToast 
       ) : (
         <>
           {/* ── KPI Cards Grid ───────────────────────────────────────── */}
-          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(200px, 1fr))', gap: '12px' }}>
+          <div className="dashboard-metrics-row" style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(200px, 1fr))', gap: '12px' }}>
             {/* Card 1: Estimated Usage Cost (Dual Currency: INR + USD) */}
             <div style={{ backgroundColor: '#ffffff', borderRadius: '8px', border: '1px solid #e2e8f0', padding: '12px 14px', boxShadow: '0 1px 2px rgba(0,0,0,0.02)' }}>
               <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '4px' }}>
@@ -310,7 +324,7 @@ export default function CompanyAIUsageReportView({ branchesList = [], showToast 
           </div>
 
           {/* ── Two-Column Breakdown: By Provider & By Model ─────────── */}
-          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(360px, 1fr))', gap: '14px' }}>
+          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(280px, 100%), 1fr))', gap: '14px' }}>
             {/* Table 1: Provider Breakdown */}
             <div style={{ backgroundColor: '#ffffff', border: '1px solid #e2e8f0', borderRadius: '8px', padding: '14px 16px', boxShadow: '0 1px 2px rgba(0,0,0,0.02)' }}>
               <h3 style={{ fontSize: '14px', fontWeight: 700, margin: '0 0 10px 0', color: '#0f172a' }}>
@@ -321,10 +335,11 @@ export default function CompanyAIUsageReportView({ branchesList = [], showToast 
                   No provider logs recorded in this window.
                 </div>
               ) : (
-                <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '12px', textAlign: 'left' }}>
-                  <thead>
-                    <tr style={{ borderBottom: '1px solid #e2e8f0', color: '#64748b', fontSize: '10.5px', textTransform: 'uppercase' }}>
-                      <th style={{ padding: '6px 8px' }}>Provider</th>
+                <div style={{ overflowX: 'auto', WebkitOverflowScrolling: 'touch' }}>
+                  <table style={{ width: '100%', minWidth: '340px', borderCollapse: 'collapse', fontSize: '12px', textAlign: 'left' }}>
+                    <thead>
+                      <tr style={{ borderBottom: '1px solid #e2e8f0', color: '#64748b', fontSize: '10.5px', textTransform: 'uppercase', whiteSpace: 'nowrap' }}>
+                        <th style={{ padding: '6px 8px' }}>Provider</th>
                       <th style={{ padding: '6px 8px', textAlign: 'right' }}>Calls</th>
                       <th style={{ padding: '6px 8px', textAlign: 'right' }}>Tokens</th>
                       <th style={{ padding: '6px 8px', textAlign: 'right' }}>Cost (₹ / $)</th>
@@ -354,7 +369,8 @@ export default function CompanyAIUsageReportView({ branchesList = [], showToast 
                       </tr>
                     ))}
                   </tbody>
-                </table>
+                  </table>
+                </div>
               )}
             </div>
 
@@ -368,10 +384,11 @@ export default function CompanyAIUsageReportView({ branchesList = [], showToast 
                   No model logs recorded in this window.
                 </div>
               ) : (
-                <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '12px', textAlign: 'left' }}>
-                  <thead>
-                    <tr style={{ borderBottom: '1px solid #e2e8f0', color: '#64748b', fontSize: '10.5px', textTransform: 'uppercase' }}>
-                      <th style={{ padding: '6px 8px' }}>Model</th>
+                <div style={{ overflowX: 'auto', WebkitOverflowScrolling: 'touch' }}>
+                  <table style={{ width: '100%', minWidth: '360px', borderCollapse: 'collapse', fontSize: '12px', textAlign: 'left' }}>
+                    <thead>
+                      <tr style={{ borderBottom: '1px solid #e2e8f0', color: '#64748b', fontSize: '10.5px', textTransform: 'uppercase', whiteSpace: 'nowrap' }}>
+                        <th style={{ padding: '6px 8px' }}>Model</th>
                       <th style={{ padding: '6px 8px', textAlign: 'right' }}>Calls</th>
                       <th style={{ padding: '6px 8px', textAlign: 'right' }}>Tokens</th>
                       <th style={{ padding: '6px 8px', textAlign: 'right' }}>Cost (₹ / $)</th>
@@ -399,7 +416,8 @@ export default function CompanyAIUsageReportView({ branchesList = [], showToast 
                       </tr>
                     ))}
                   </tbody>
-                </table>
+                  </table>
+                </div>
               )}
             </div>
           </div>
@@ -414,10 +432,11 @@ export default function CompanyAIUsageReportView({ branchesList = [], showToast 
                 No branch attribution records found.
               </div>
             ) : (
-              <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '12px', textAlign: 'left' }}>
-                <thead>
-                  <tr style={{ borderBottom: '1px solid #e2e8f0', color: '#64748b', fontSize: '10.5px', textTransform: 'uppercase' }}>
-                    <th style={{ padding: '6px 8px' }}>Branch</th>
+              <div style={{ overflowX: 'auto', WebkitOverflowScrolling: 'touch' }}>
+                <table style={{ width: '100%', minWidth: '620px', borderCollapse: 'collapse', fontSize: '12px', textAlign: 'left' }}>
+                  <thead>
+                    <tr style={{ borderBottom: '1px solid #e2e8f0', color: '#64748b', fontSize: '10.5px', textTransform: 'uppercase', whiteSpace: 'nowrap' }}>
+                      <th style={{ padding: '6px 8px' }}>Branch</th>
                     <th style={{ padding: '6px 8px' }}>Code</th>
                     <th style={{ padding: '6px 8px', textAlign: 'right' }}>Total Calls</th>
                     <th style={{ padding: '6px 8px', textAlign: 'right' }}>Input Tokens</th>
@@ -432,7 +451,7 @@ export default function CompanyAIUsageReportView({ branchesList = [], showToast 
                       <td style={{ padding: '8px', fontWeight: 600, color: '#0f172a' }}>
                         {b.branch_name}
                       </td>
-                      <td style={{ padding: '8px', color: '#64748b' }}>
+                      <td style={{ padding: '8px', color: '#64748b', whiteSpace: 'nowrap', fontFamily: 'monospace' }}>
                         {b.branch_code}
                       </td>
                       <td style={{ padding: '8px', textAlign: 'right', color: '#475569' }}>
@@ -454,7 +473,8 @@ export default function CompanyAIUsageReportView({ branchesList = [], showToast 
                     </tr>
                   ))}
                 </tbody>
-              </table>
+                </table>
+              </div>
             )}
           </div>
 
@@ -468,10 +488,11 @@ export default function CompanyAIUsageReportView({ branchesList = [], showToast 
                 No daily activity recorded in the selected date range.
               </div>
             ) : (
-              <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '12px', textAlign: 'left' }}>
-                <thead>
-                  <tr style={{ borderBottom: '1px solid #e2e8f0', color: '#64748b', fontSize: '10.5px', textTransform: 'uppercase' }}>
-                    <th style={{ padding: '6px 8px' }}>Date</th>
+              <div style={{ overflowX: 'auto', WebkitOverflowScrolling: 'touch' }}>
+                <table style={{ width: '100%', minWidth: '460px', borderCollapse: 'collapse', fontSize: '12px', textAlign: 'left' }}>
+                  <thead>
+                    <tr style={{ borderBottom: '1px solid #e2e8f0', color: '#64748b', fontSize: '10.5px', textTransform: 'uppercase', whiteSpace: 'nowrap' }}>
+                      <th style={{ padding: '6px 8px' }}>Date</th>
                     <th style={{ padding: '6px 8px', textAlign: 'right' }}>Total Calls</th>
                     <th style={{ padding: '6px 8px', textAlign: 'right' }}>Success / Failed</th>
                     <th style={{ padding: '6px 8px', textAlign: 'right' }}>Total Tokens</th>
@@ -500,7 +521,8 @@ export default function CompanyAIUsageReportView({ branchesList = [], showToast 
                     </tr>
                   ))}
                 </tbody>
-              </table>
+                </table>
+              </div>
             )}
           </div>
         </>

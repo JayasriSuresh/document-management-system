@@ -121,7 +121,7 @@ export default function CompanyAdminPortalPage({ defaultTab = 'dashboard' }) {
   }, [refreshCompanyMeta]);
 
   return (
-    <div className="company-portal-view" style={{ width: '100%', maxWidth: '100%', boxSizing: 'border-box', padding: '1.5rem 2rem' }}>
+    <div className="company-portal-view page-content">
       {/* Toast Notification Banner */}
       {toastMessage && (
             <div style={{
@@ -461,7 +461,7 @@ function CompanyDashboardView({ switchTab, showToast, branchesList = [] }) {
         </h2>
 
         {/* Action Buttons */}
-        <div style={{ display: 'flex', gap: '10px', alignItems: 'center', flexWrap: 'wrap' }}>
+        <div className="company-dash-actions" style={{ display: 'flex', gap: '10px', alignItems: 'center', flexWrap: 'wrap' }}>
           <button
             onClick={() => switchTab('branches')}
             style={{
@@ -511,7 +511,7 @@ function CompanyDashboardView({ switchTab, showToast, branchesList = [] }) {
           </button>
 
           {/* Export Reports Dropdown */}
-          <div ref={exportMenuRef} style={{ position: 'relative' }}>
+          <div ref={exportMenuRef} className="company-dash-export" style={{ position: 'relative' }}>
             <button
               type="button"
               onClick={() => setExportMenuOpen((prev) => !prev)}
@@ -609,6 +609,7 @@ function CompanyDashboardView({ switchTab, showToast, branchesList = [] }) {
 
       {/* ── Compact Filter & Refresh Strip (Expands on Click/Hover) ───── */}
       <div
+        className="company-dash-filter-row"
         style={{
           display: 'flex',
           alignItems: 'center',
@@ -620,6 +621,7 @@ function CompanyDashboardView({ switchTab, showToast, branchesList = [] }) {
       >
         <div
           ref={filterContainerRef}
+          className="company-dash-filter-wrap"
           style={{ position: 'relative', display: 'inline-flex', alignItems: 'center', gap: '8px' }}
           onMouseEnter={() => {
             if (filterHoverTimeoutRef.current) clearTimeout(filterHoverTimeoutRef.current);
@@ -634,6 +636,7 @@ function CompanyDashboardView({ switchTab, showToast, branchesList = [] }) {
         >
           <button
             type="button"
+            className="company-dash-filter-btn"
             onClick={() => setFiltersPinned((prev) => !prev)}
             style={{
               display: 'inline-flex',
@@ -650,12 +653,12 @@ function CompanyDashboardView({ switchTab, showToast, branchesList = [] }) {
               boxShadow: '0 1px 2px rgba(0,0,0,0.03)',
             }}
           >
-            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" style={{ flexShrink: 0 }}>
               <polygon points="22 3 2 3 10 12.46 10 19 14 21 14 12.46 22 3" />
             </svg>
-            <span>Filters</span>
-            <span style={{ color: '#cbd5e1' }}>|</span>
-            <span style={{ color: '#475569', fontWeight: 500 }}>{activeFilterSummary}</span>
+            <span style={{ flexShrink: 0 }}>Filters</span>
+            <span style={{ color: '#cbd5e1', flexShrink: 0 }}>|</span>
+            <span style={{ color: '#475569', fontWeight: 500, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', minWidth: 0 }}>{activeFilterSummary}</span>
             <svg
               width="12"
               height="12"
@@ -665,6 +668,8 @@ function CompanyDashboardView({ switchTab, showToast, branchesList = [] }) {
               strokeWidth="2.2"
               style={{
                 opacity: 0.65,
+                flexShrink: 0,
+                marginLeft: 'auto',
                 transform: filtersVisible ? 'rotate(180deg)' : 'rotate(0deg)',
                 transition: 'transform 0.15s ease',
               }}
@@ -675,12 +680,13 @@ function CompanyDashboardView({ switchTab, showToast, branchesList = [] }) {
 
           {filtersVisible && (
             <div
+              className="company-dash-filter-popover"
               style={{
                 position: 'absolute',
                 left: 0,
                 top: 'calc(100% + 6px)',
-                minWidth: '460px',
-                maxWidth: 'calc(100vw - 48px)',
+                width: 'min(460px, 100%)',
+                boxSizing: 'border-box',
                 backgroundColor: '#ffffff',
                 border: '1px solid #e2e8f0',
                 borderRadius: '10px',
@@ -696,7 +702,7 @@ function CompanyDashboardView({ switchTab, showToast, branchesList = [] }) {
                 <div style={{ fontSize: '11.5px', fontWeight: 700, color: '#64748b', textTransform: 'uppercase', letterSpacing: '0.4px', marginBottom: '7px' }}>
                   Time Window
                 </div>
-                <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap' }}>
+                <div className="company-dash-time-presets" style={{ display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap' }}>
                   {[
                     { id: 'last7', label: 'Last 7 Days' },
                     { id: 'last30', label: 'Last 30 Days' },
@@ -771,7 +777,9 @@ function CompanyDashboardView({ switchTab, showToast, branchesList = [] }) {
                       color: '#0f172a',
                       backgroundColor: '#ffffff',
                       cursor: 'pointer',
-                      minWidth: '180px',
+                      flex: 1,
+                      minWidth: 0,
+                      maxWidth: '220px',
                     }}
                   >
                     <option value="">All Branches</option>
@@ -803,15 +811,15 @@ function CompanyDashboardView({ switchTab, showToast, branchesList = [] }) {
             boxShadow: '0 1px 2px rgba(0,0,0,0.03)',
           }}
         >
-          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" style={{ animation: loading ? 'spin 1s linear infinite' : 'none' }}>
+          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" style={{ animation: loading ? 'spin 1s linear infinite' : 'none', flexShrink: 0 }}>
             <path d="M23 4v6h-6" /><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10" />
           </svg>
-          Refresh
+          <span className="company-dash-refresh-label">Refresh</span>
         </button>
       </div>
 
       {/* ── Key Metric Cards ─────────────────────────────────────────── */}
-      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: '16px', marginBottom: '28px' }}>
+      <div className="dashboard-metrics-row" style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: '16px', marginBottom: '28px' }}>
         {/* Card 1: Branches */}
         <div style={{ backgroundColor: '#ffffff', borderRadius: '12px', border: '1px solid #e2e8f0', padding: '20px', boxShadow: '0 1px 3px rgba(0,0,0,0.02)' }}>
           <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '8px' }}>
@@ -922,8 +930,8 @@ function CompanyDashboardView({ switchTab, showToast, branchesList = [] }) {
         marginBottom: '28px',
         boxShadow: '0 1px 3px rgba(0,0,0,0.02)',
       }}>
-        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '16px' }}>
-          <div>
+        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: '10px', marginBottom: '16px' }}>
+          <div style={{ flex: '1 1 240px', minWidth: 0 }}>
             <h3 style={{ fontSize: '16px', fontWeight: 700, margin: '0 0 4px 0', color: '#0f172a' }}>
               Document Ingestion &amp; OCR Throughput
             </h3>
@@ -940,7 +948,9 @@ function CompanyDashboardView({ switchTab, showToast, branchesList = [] }) {
               color: '#ef233c',
               background: 'none',
               border: 'none',
+              padding: 0,
               cursor: 'pointer',
+              whiteSpace: 'nowrap',
             }}
           >
             Open Documents &rarr;
@@ -984,7 +994,7 @@ function CompanyDashboardView({ switchTab, showToast, branchesList = [] }) {
         </div>
 
         {/* Status Breakdown Grid */}
-        <div style={{
+        <div className="dashboard-metrics-row" style={{
           display: 'grid',
           gridTemplateColumns: 'repeat(auto-fit, minmax(180px, 1fr))',
           gap: '12px',
@@ -1080,10 +1090,10 @@ function CompanyDashboardView({ switchTab, showToast, branchesList = [] }) {
         </div>
 
         {/* Breakdown by Kind Table */}
-        <div style={{ overflowX: 'auto' }}>
-          <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '12px', textAlign: 'left' }}>
-            <thead>
-              <tr style={{ backgroundColor: '#f8fafc', borderBottom: '1px solid #e2e8f0', color: '#64748b', fontSize: '10.5px', textTransform: 'uppercase', letterSpacing: '0.4px' }}>
+          <div style={{ overflowX: 'auto', WebkitOverflowScrolling: 'touch' }}>
+            <table style={{ width: '100%', minWidth: '700px', borderCollapse: 'collapse', fontSize: '12px', textAlign: 'left' }}>
+              <thead>
+                <tr style={{ backgroundColor: '#f8fafc', borderBottom: '1px solid #e2e8f0', color: '#64748b', fontSize: '10.5px', textTransform: 'uppercase', letterSpacing: '0.4px', whiteSpace: 'nowrap' }}>
                 <th style={{ padding: '8px 10px' }}>Invoice Kind</th>
                 <th style={{ padding: '8px 10px', textAlign: 'right' }}>Count</th>
                 <th style={{ padding: '8px 10px', textAlign: 'right' }}>Taxable Value</th>
@@ -1135,8 +1145,8 @@ function CompanyDashboardView({ switchTab, showToast, branchesList = [] }) {
       {/* ── Branch Distribution and Activity Table ───────────────────── */}
       {branch_distribution.length > 0 && (
         <div style={{ backgroundColor: '#ffffff', border: '1px solid #e2e8f0', borderRadius: '12px', padding: '24px', marginBottom: '28px', boxShadow: '0 1px 3px rgba(0,0,0,0.02)' }}>
-          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '16px' }}>
-            <div>
+          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: '10px', marginBottom: '16px' }}>
+            <div style={{ flex: '1 1 240px', minWidth: 0 }}>
               <h3 style={{ fontSize: '16px', fontWeight: 700, margin: '0 0 4px 0', color: '#0f172a' }}>
                 Branch Distribution &amp; Operational Throughput
               </h3>
@@ -1146,16 +1156,16 @@ function CompanyDashboardView({ switchTab, showToast, branchesList = [] }) {
             </div>
             <button
               onClick={() => switchTab('branches')}
-              style={{ fontSize: '13px', fontWeight: 600, color: '#ef233c', background: 'none', border: 'none', cursor: 'pointer' }}
+              style={{ fontSize: '13px', fontWeight: 600, color: '#ef233c', background: 'none', border: 'none', padding: 0, cursor: 'pointer', whiteSpace: 'nowrap' }}
             >
               Manage Branches &rarr;
             </button>
           </div>
 
-          <div style={{ overflowX: 'auto' }}>
-            <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '12px', textAlign: 'left' }}>
+          <div style={{ overflowX: 'auto', WebkitOverflowScrolling: 'touch' }}>
+            <table style={{ width: '100%', minWidth: '560px', borderCollapse: 'collapse', fontSize: '12px', textAlign: 'left' }}>
               <thead>
-                <tr style={{ backgroundColor: '#f8fafc', borderBottom: '1px solid #e2e8f0', color: '#64748b', fontSize: '10.5px', textTransform: 'uppercase', letterSpacing: '0.4px' }}>
+                <tr style={{ backgroundColor: '#f8fafc', borderBottom: '1px solid #e2e8f0', color: '#64748b', fontSize: '10.5px', textTransform: 'uppercase', letterSpacing: '0.4px', whiteSpace: 'nowrap' }}>
                   <th style={{ padding: '8px 10px' }}>Branch Name</th>
                   <th style={{ padding: '8px 10px' }}>Code</th>
                   <th style={{ padding: '8px 10px' }}>Status</th>
@@ -1229,7 +1239,7 @@ function CompanyDashboardView({ switchTab, showToast, branchesList = [] }) {
         gap: '16px',
         boxShadow: '0 1px 3px rgba(0,0,0,0.02)',
       }}>
-        <div style={{ display: 'flex', alignItems: 'center', gap: '14px' }}>
+        <div style={{ display: 'flex', alignItems: 'flex-start', gap: '14px', minWidth: 0, flex: '1 1 240px' }}>
           <div style={{
             width: '42px',
             height: '42px',
@@ -1240,10 +1250,11 @@ function CompanyDashboardView({ switchTab, showToast, branchesList = [] }) {
             alignItems: 'center',
             justifyContent: 'center',
             color: security?.effective_mfa_required ? '#059669' : '#dc2626',
+            flexShrink: 0,
           }}>
             <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z" /></svg>
           </div>
-          <div>
+          <div style={{ minWidth: 0 }}>
             <div style={{ fontSize: '15px', fontWeight: 600, color: '#0f172a' }}>
               Multi-Factor Authentication (MFA) Policy
             </div>
@@ -1279,13 +1290,13 @@ function CompanyDashboardView({ switchTab, showToast, branchesList = [] }) {
 
       {/* Recent Activity Table */}
       <div style={{ backgroundColor: '#ffffff', border: '1px solid #e2e8f0', borderRadius: '12px', padding: '24px', boxShadow: '0 1px 3px rgba(0,0,0,0.02)' }}>
-        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '18px' }}>
+        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: '10px', marginBottom: '18px' }}>
           <h3 style={{ fontSize: '17px', fontWeight: 700, margin: 0, color: '#0f172a' }}>
             Recent Administrative Activity
           </h3>
           <button
             onClick={() => switchTab('audit')}
-            style={{ fontSize: '13px', fontWeight: 600, color: '#ef233c', background: 'none', border: 'none', cursor: 'pointer' }}
+            style={{ fontSize: '13px', fontWeight: 600, color: '#ef233c', background: 'none', border: 'none', padding: 0, cursor: 'pointer', whiteSpace: 'nowrap' }}
           >
             View Complete Audit Logs &rarr;
           </button>
@@ -1296,8 +1307,8 @@ function CompanyDashboardView({ switchTab, showToast, branchesList = [] }) {
             No recent activity logged.
           </div>
         ) : (
-          <div style={{ overflowX: 'auto' }}>
-            <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '12px', textAlign: 'left' }}>
+          <div style={{ overflowX: 'auto', WebkitOverflowScrolling: 'touch' }}>
+            <table style={{ width: '100%', minWidth: '560px', borderCollapse: 'collapse', fontSize: '12px', textAlign: 'left' }}>
               <thead>
                 <tr style={{ backgroundColor: '#f8fafc', borderBottom: '1px solid #e2e8f0', color: '#64748b', fontSize: '10.5px', textTransform: 'uppercase', letterSpacing: '0.4px' }}>
                   <th style={{ padding: '8px 10px' }}>Timestamp</th>
@@ -1537,7 +1548,7 @@ function CompanyProfileView({ showToast, onProfileUpdated }) {
       )}
 
       {/* ── Visual Branding & Logo Card ──────────────────────── */}
-      <div style={{ backgroundColor: '#ffffff', borderRadius: '8px', border: '1px solid #e2e8f0', padding: '20px 24px', boxShadow: '0 1px 2px rgba(0,0,0,0.02)' }}>
+      <div className="storage-card-body" style={{ backgroundColor: '#ffffff', borderRadius: '8px', border: '1px solid #e2e8f0', padding: '20px 24px', boxShadow: '0 1px 2px rgba(0,0,0,0.02)' }}>
         <div style={{ borderBottom: '1px solid #f1f5f9', paddingBottom: '12px', marginBottom: '16px' }}>
           <h3 style={{ fontSize: '14px', fontWeight: 700, margin: '0 0 4px', color: '#1e293b' }}>
             Company Logo &amp; Navigation Sidebar Brand
@@ -1553,9 +1564,9 @@ function CompanyProfileView({ showToast, onProfileUpdated }) {
           </div>
         )}
 
-        <div style={{ display: 'grid', gridTemplateColumns: 'minmax(280px, 1fr) minmax(300px, 1fr)', gap: '24px', alignItems: 'center' }}>
+        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: '18px', alignItems: 'center' }}>
           {/* Logo Uploader */}
-          <div style={{ display: 'flex', gap: '18px', alignItems: 'center' }}>
+          <div className="company-logo-row" style={{ display: 'flex', gap: '18px', alignItems: 'center' }}>
             {/* Logo Preview Box */}
             <div style={{
               width: '84px',
@@ -1593,7 +1604,7 @@ function CompanyProfileView({ showToast, onProfileUpdated }) {
                 accept="image/png,image/jpeg,image/webp,image/svg+xml"
                 style={{ display: 'none' }}
               />
-              <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap', marginBottom: '6px' }}>
+              <div className="company-logo-actions" style={{ display: 'flex', gap: '8px', flexWrap: 'wrap', marginBottom: '6px' }}>
                 <button
                   type="button"
                   onClick={() => fileInputRef.current?.click()}
@@ -1718,7 +1729,7 @@ function CompanyProfileView({ showToast, onProfileUpdated }) {
           <h3 style={{ fontSize: '14px', fontWeight: 700, margin: '0 0 14px', color: '#1e293b' }}>
             Enterprise Identification &amp; Names
           </h3>
-          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '18px' }}>
+          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: '18px' }}>
             <div>
               <label style={{ display: 'block', fontSize: '12px', fontWeight: 600, color: '#334155', marginBottom: '6px' }}>
                 Legal Company Name <span style={{ color: '#ef233c' }}>*</span>
@@ -1781,7 +1792,7 @@ function CompanyProfileView({ showToast, onProfileUpdated }) {
           <h3 style={{ fontSize: '15px', fontWeight: 700, margin: '0 0 16px', color: '#1e293b' }}>
             Tax &amp; Regulatory Identifiers
           </h3>
-          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '18px' }}>
+          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: '18px' }}>
             <div>
               <label style={{ display: 'block', fontSize: '12px', fontWeight: 600, color: '#334155', marginBottom: '6px' }}>
                 GSTIN (Goods and Services Tax ID)
@@ -1817,7 +1828,7 @@ function CompanyProfileView({ showToast, onProfileUpdated }) {
           <h3 style={{ fontSize: '15px', fontWeight: 700, margin: '0 0 16px', color: '#1e293b' }}>
             Primary Contact &amp; Registered Office
           </h3>
-          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr', gap: '18px', marginBottom: '18px' }}>
+          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: '18px', marginBottom: '18px' }}>
             <div>
               <label style={{ display: 'block', fontSize: '12px', fontWeight: 600, color: '#334155', marginBottom: '6px' }}>
                 Contact Person
@@ -1873,12 +1884,12 @@ function CompanyProfileView({ showToast, onProfileUpdated }) {
         </div>
 
         {/* Action Buttons */}
-        <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '12px' }}>
+        <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '8px', flexWrap: 'wrap' }}>
           <button
             type="button"
             onClick={loadProfile}
             disabled={saving}
-            style={{ padding: '9px 18px', borderRadius: '8px', border: '1px solid #cbd5e1', backgroundColor: '#ffffff', color: '#475569', fontSize: '14px', fontWeight: 600, cursor: 'pointer' }}
+            style={{ padding: '9px 16px', borderRadius: '8px', border: '1px solid #cbd5e1', backgroundColor: '#ffffff', color: '#475569', fontSize: '13px', fontWeight: 600, cursor: 'pointer', whiteSpace: 'nowrap' }}
           >
             Cancel
           </button>
@@ -1886,16 +1897,17 @@ function CompanyProfileView({ showToast, onProfileUpdated }) {
             type="submit"
             disabled={saving}
             style={{
-              padding: '10px 24px',
+              padding: '9px 18px',
               borderRadius: '8px',
               border: 'none',
               backgroundColor: '#ef233c',
               color: '#ffffff',
-              fontSize: '14px',
+              fontSize: '13px',
               fontWeight: 600,
               cursor: saving ? 'not-allowed' : 'pointer',
               boxShadow: '0 2px 8px rgba(239, 35, 60, 0.25)',
               opacity: saving ? 0.7 : 1,
+              whiteSpace: 'nowrap',
             }}
           >
             {saving ? 'Saving...' : 'Save Profile Changes'}
@@ -2142,18 +2154,19 @@ function BranchManagementView({ showToast, onBranchesChanged }) {
           </h2>
         </div>
 
-        <div style={{ display: 'flex', alignItems: 'center', gap: '12px' }}>
+        <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap', width: '100%', justifyContent: 'space-between' }}>
           <div style={{
-            fontSize: '13px',
+            fontSize: '12px',
             fontWeight: 600,
-            padding: '7px 14px',
+            padding: '7px 12px',
             borderRadius: '8px',
             backgroundColor: '#ffffff',
             border: '1px solid #e2e8f0',
             color: '#475569',
             boxShadow: '0 1px 2px rgba(0,0,0,0.02)',
+            whiteSpace: 'nowrap',
           }}>
-            Quota: <strong style={{ color: '#ef233c' }}>{branches.length}</strong> / {profile?.max_branches || '∞'} provisioned
+            Quota: <strong style={{ color: '#ef233c' }}>{branches.length}</strong> / {profile?.max_branches || '∞'}
           </div>
 
           <button
@@ -2165,18 +2178,19 @@ function BranchManagementView({ showToast, onBranchesChanged }) {
             style={{
               display: 'inline-flex',
               alignItems: 'center',
-              gap: '8px',
+              gap: '6px',
               backgroundColor: '#ef233c',
               color: '#ffffff',
-              padding: '10px 20px',
+              padding: '8px 14px',
               borderRadius: '8px',
               border: 'none',
               fontWeight: 600,
-              fontSize: '14px',
+              fontSize: '13px',
               cursor: (profile?.max_branches && branches.length >= profile.max_branches) ? 'not-allowed' : 'pointer',
               opacity: (profile?.max_branches && branches.length >= profile.max_branches) ? 0.6 : 1,
               boxShadow: '0 2px 8px rgba(239, 35, 60, 0.25)',
               transition: 'background-color 0.2s',
+              whiteSpace: 'nowrap',
             }}
           >
             <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round">
@@ -2200,13 +2214,13 @@ function BranchManagementView({ showToast, onBranchesChanged }) {
         backgroundColor: '#ffffff',
         borderRadius: '12px',
         border: '1px solid #e2e8f0',
-        padding: '14px 18px',
-        marginBottom: '20px',
+        padding: '12px 14px',
+        marginBottom: '16px',
         display: 'flex',
         alignItems: 'center',
         justifyContent: 'space-between',
         flexWrap: 'wrap',
-        gap: '12px',
+        gap: '10px',
         boxShadow: '0 1px 3px rgba(0,0,0,0.02)',
       }}>
         <input
@@ -2214,15 +2228,15 @@ function BranchManagementView({ showToast, onBranchesChanged }) {
           placeholder="Search by branch name, code, city, GSTIN..."
           value={searchQuery}
           onChange={(e) => setSearchQuery(e.target.value)}
-          style={{ flex: 1, minWidth: '240px', padding: '8px 12px', borderRadius: '6px', border: '1px solid #cbd5e1', fontSize: '13px' }}
+          style={{ flex: '1 1 200px', minWidth: 0, width: '100%', padding: '8px 12px', borderRadius: '6px', border: '1px solid #cbd5e1', fontSize: '13px', boxSizing: 'border-box' }}
         />
 
-        <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
-          <span style={{ fontSize: '12px', color: '#64748b', fontWeight: 600 }}>Status:</span>
+        <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flex: '0 1 auto', minWidth: 0 }}>
+          <span style={{ fontSize: '12px', color: '#64748b', fontWeight: 600, whiteSpace: 'nowrap' }}>Status:</span>
           <select
             value={statusFilter}
             onChange={(e) => setStatusFilter(e.target.value)}
-            style={{ padding: '8px 12px', borderRadius: '6px', border: '1px solid #cbd5e1', fontSize: '13px', backgroundColor: '#ffffff' }}
+            style={{ padding: '8px 10px', borderRadius: '6px', border: '1px solid #cbd5e1', fontSize: '13px', backgroundColor: '#ffffff', minWidth: 0 }}
           >
             <option value="all">All Branches</option>
             <option value="active">Active Only</option>
@@ -2243,9 +2257,10 @@ function BranchManagementView({ showToast, onBranchesChanged }) {
             No branches match your filters.
           </div>
         ) : (
-          <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '12px', textAlign: 'left' }}>
-            <thead>
-              <tr style={{ backgroundColor: '#f8fafc', borderBottom: '1px solid #e2e8f0', color: '#64748b', fontSize: '10.5px', textTransform: 'uppercase', letterSpacing: '0.4px' }}>
+          <div style={{ overflowX: 'auto', WebkitOverflowScrolling: 'touch' }}>
+            <table style={{ width: '100%', minWidth: '700px', borderCollapse: 'collapse', fontSize: '12px', textAlign: 'left' }}>
+              <thead>
+                <tr style={{ backgroundColor: '#f8fafc', borderBottom: '1px solid #e2e8f0', color: '#64748b', fontSize: '10.5px', textTransform: 'uppercase', letterSpacing: '0.4px', whiteSpace: 'nowrap' }}>
                 <th style={{ padding: '8px 10px' }}>Branch</th>
                 <th style={{ padding: '8px 10px' }}>Code</th>
                 <th style={{ padding: '8px 10px' }}>Location / State</th>
@@ -2263,7 +2278,7 @@ function BranchManagementView({ showToast, onBranchesChanged }) {
                     <div style={{ fontSize: '10.5px', color: '#64748b' }}>{b.branch_type || 'Branch'}</div>
                   </td>
                   <td style={{ padding: '7px 10px' }}>
-                    <span style={{ fontFamily: 'monospace', fontWeight: 600, color: '#b91c1c', backgroundColor: '#fee2e2', padding: '1px 5px', borderRadius: '4px', fontSize: '11px' }}>
+                    <span style={{ fontFamily: 'monospace', fontWeight: 600, color: '#b91c1c', backgroundColor: '#fee2e2', padding: '1px 5px', borderRadius: '4px', fontSize: '11px', whiteSpace: 'nowrap' }}>
                       {b.code}
                     </span>
                   </td>
@@ -2326,7 +2341,8 @@ function BranchManagementView({ showToast, onBranchesChanged }) {
                 </tr>
               ))}
             </tbody>
-          </table>
+            </table>
+          </div>
         )}
       </div>
 
@@ -2374,7 +2390,7 @@ function BranchManagementView({ showToast, onBranchesChanged }) {
                 </div>
               </div>
 
-              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr', gap: '14px', marginBottom: '14px' }}>
+              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: '14px', marginBottom: '14px' }}>
                 <div>
                   <label style={{ display: 'block', fontSize: '12px', fontWeight: 600, color: '#334155', marginBottom: '4px' }}>Branch Type</label>
                   <select
@@ -2408,7 +2424,7 @@ function BranchManagementView({ showToast, onBranchesChanged }) {
                 </div>
               </div>
 
-              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '14px', marginBottom: '14px' }}>
+              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: '14px', marginBottom: '14px' }}>
                 <div>
                   <label style={{ display: 'block', fontSize: '12px', fontWeight: 600, color: '#334155', marginBottom: '4px' }}>Address Line 1 *</label>
                   <input
@@ -2433,7 +2449,7 @@ function BranchManagementView({ showToast, onBranchesChanged }) {
                 </div>
               </div>
 
-              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '14px', marginBottom: '18px' }}>
+              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: '14px', marginBottom: '18px' }}>
                 <div>
                   <label style={{ display: 'block', fontSize: '12px', fontWeight: 600, color: '#334155', marginBottom: '4px' }}>State *</label>
                   <select
@@ -2499,7 +2515,7 @@ function BranchManagementView({ showToast, onBranchesChanged }) {
               <div style={{ fontSize: '13px', fontWeight: 700, color: '#ef233c', textTransform: 'uppercase', marginBottom: '12px' }}>
                 Section 2: Primary Branch Administrator
               </div>
-              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr', gap: '14px', marginBottom: '24px' }}>
+              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: '14px', marginBottom: '24px' }}>
                 <div>
                   <label style={{ display: 'block', fontSize: '12px', fontWeight: 600, color: '#334155', marginBottom: '4px' }}>Admin Full Name *</label>
                   <input
@@ -2655,7 +2671,7 @@ function BranchManagementView({ showToast, onBranchesChanged }) {
                 />
               </div>
 
-              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '14px', marginBottom: '14px' }}>
+              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: '14px', marginBottom: '14px' }}>
                 <div>
                   <label style={{ display: 'block', fontSize: '12px', fontWeight: 600, color: '#334155', marginBottom: '4px' }}>Contact Person</label>
                   <input
@@ -2719,7 +2735,7 @@ function BranchManagementView({ showToast, onBranchesChanged }) {
               <button onClick={() => setViewBranch(null)} style={{ background: 'none', border: 'none', fontSize: '20px', cursor: 'pointer', color: '#94a3b8' }}>&times;</button>
             </div>
 
-            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '14px', fontSize: '13px', marginBottom: '20px' }}>
+            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: '14px', fontSize: '13px', marginBottom: '20px' }}>
               <div><strong style={{ color: '#64748b' }}>Branch Type:</strong> <div>{viewBranch.branch_type || 'Branch'}</div></div>
               <div><strong style={{ color: '#64748b' }}>Status:</strong> <div>{(viewBranch.status || 'active').toUpperCase()}</div></div>
               <div><strong style={{ color: '#64748b' }}>GSTIN:</strong> <div style={{ fontFamily: 'monospace' }}>{viewBranch.gstin || 'Non-GST Registered'}</div></div>
@@ -3187,8 +3203,32 @@ function UserManagementView({ branchesList, showToast, setConfirmDialog }) {
         </button>
       </div>
 
-      {/* Sub Tabs */}
-      <div style={{ display: 'flex', gap: '8px', borderBottom: '1px solid #e2e8f0', marginBottom: '20px' }}>
+      {/* Sub Tabs (Mobile Dropdown) */}
+      <div className="subnav-mobile-select" style={{ marginBottom: '16px' }}>
+        <select
+          aria-label="User management sections"
+          value={activeSubTab}
+          onChange={(e) => setActiveSubTab(e.target.value)}
+          style={{
+            width: '100%',
+            padding: '9px 12px',
+            borderRadius: '10px',
+            border: '1.5px solid #cbd5e1',
+            backgroundColor: '#ffffff',
+            color: '#0f172a',
+            fontSize: '13.5px',
+            fontWeight: 600,
+            boxSizing: 'border-box',
+          }}
+        >
+          <option value="users">Active Personnel ({totalUsers})</option>
+          <option value="invitations">Pending Invitations</option>
+          <option value="mfa_resets">MFA Reset Requests ({pendingMfaResetsCount})</option>
+        </select>
+      </div>
+
+      {/* Sub Tabs (Desktop) */}
+      <div className="subnav-desktop-tabs" style={{ display: 'flex', gap: '8px', borderBottom: '1px solid #e2e8f0', marginBottom: '20px' }}>
         <button
           onClick={() => setActiveSubTab('users')}
           style={{
@@ -3243,12 +3283,12 @@ function UserManagementView({ branchesList, showToast, setConfirmDialog }) {
             backgroundColor: '#ffffff',
             borderRadius: '12px',
             border: '1px solid #e2e8f0',
-            padding: '14px 18px',
-            marginBottom: '20px',
+            padding: '12px 14px',
+            marginBottom: '16px',
             display: 'flex',
             alignItems: 'center',
             flexWrap: 'wrap',
-            gap: '12px',
+            gap: '8px',
             boxShadow: '0 1px 3px rgba(0,0,0,0.02)',
           }}>
             <input
@@ -3256,13 +3296,13 @@ function UserManagementView({ branchesList, showToast, setConfirmDialog }) {
               placeholder="Search user by name or email..."
               value={search}
               onChange={(e) => { setSearch(e.target.value); setPage(1); }}
-              style={{ flex: 1, minWidth: '220px', padding: '8px 12px', borderRadius: '6px', border: '1px solid #cbd5e1', fontSize: '13px' }}
+              style={{ flex: '1 1 200px', minWidth: 0, width: '100%', padding: '8px 12px', borderRadius: '6px', border: '1px solid #cbd5e1', fontSize: '13px', boxSizing: 'border-box' }}
             />
 
             <select
               value={roleFilter}
               onChange={(e) => { setRoleFilter(e.target.value); setPage(1); }}
-              style={{ padding: '8px 12px', borderRadius: '6px', border: '1px solid #cbd5e1', fontSize: '13px', backgroundColor: '#ffffff' }}
+              style={{ flex: '1 1 135px', minWidth: 0, padding: '8px 10px', borderRadius: '6px', border: '1px solid #cbd5e1', fontSize: '13px', backgroundColor: '#ffffff', boxSizing: 'border-box' }}
             >
               <option value="">All Roles</option>
               <option value="GLOBAL_ADMIN">Company Admin (HQ)</option>
@@ -3281,7 +3321,7 @@ function UserManagementView({ branchesList, showToast, setConfirmDialog }) {
             <select
               value={branchFilter}
               onChange={(e) => { setBranchFilter(e.target.value); setPage(1); }}
-              style={{ padding: '8px 12px', borderRadius: '6px', border: '1px solid #cbd5e1', fontSize: '13px', backgroundColor: '#ffffff' }}
+              style={{ flex: '1 1 135px', minWidth: 0, padding: '8px 10px', borderRadius: '6px', border: '1px solid #cbd5e1', fontSize: '13px', backgroundColor: '#ffffff', boxSizing: 'border-box' }}
             >
               <option value="">All Branches</option>
               {branchesList.map((b) => (
@@ -3292,7 +3332,7 @@ function UserManagementView({ branchesList, showToast, setConfirmDialog }) {
             <select
               value={statusFilter}
               onChange={(e) => { setStatusFilter(e.target.value); setPage(1); }}
-              style={{ padding: '8px 12px', borderRadius: '6px', border: '1px solid #cbd5e1', fontSize: '13px', backgroundColor: '#ffffff' }}
+              style={{ flex: '1 1 135px', minWidth: 0, padding: '8px 10px', borderRadius: '6px', border: '1px solid #cbd5e1', fontSize: '13px', backgroundColor: '#ffffff', boxSizing: 'border-box' }}
             >
               <option value="">All Statuses</option>
               <option value="active">Active Only</option>
@@ -3312,9 +3352,10 @@ function UserManagementView({ branchesList, showToast, setConfirmDialog }) {
                 No personnel found matching the criteria.
               </div>
             ) : (
-              <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '12px', textAlign: 'left' }}>
-                <thead>
-                  <tr style={{ backgroundColor: '#f8fafc', borderBottom: '1px solid #e2e8f0', color: '#64748b', fontSize: '10.5px', textTransform: 'uppercase', letterSpacing: '0.4px' }}>
+              <div style={{ overflowX: 'auto', WebkitOverflowScrolling: 'touch' }}>
+                <table style={{ width: '100%', minWidth: '820px', borderCollapse: 'collapse', fontSize: '12px', textAlign: 'left' }}>
+                  <thead>
+                    <tr style={{ backgroundColor: '#f8fafc', borderBottom: '1px solid #e2e8f0', color: '#64748b', fontSize: '10.5px', textTransform: 'uppercase', letterSpacing: '0.4px', whiteSpace: 'nowrap' }}>
                     <th style={{ padding: '8px 10px' }}>User Details</th>
                     <th style={{ padding: '8px 10px' }}>Role</th>
                     <th style={{ padding: '8px 10px' }}>Branch Scopes</th>
@@ -3331,8 +3372,10 @@ function UserManagementView({ branchesList, showToast, setConfirmDialog }) {
                         <div style={{ fontSize: '11px', color: '#64748b' }}>{u.email}</div>
                         {u.mobile && <div style={{ fontSize: '10.5px', color: '#94a3b8' }}>{u.mobile}</div>}
                       </td>
-                      <td style={{ padding: '7px 10px' }}>
+                      <td style={{ padding: '7px 10px', whiteSpace: 'nowrap' }}>
                         <span style={{
+                          display: 'inline-block',
+                          whiteSpace: 'nowrap',
                           padding: '2px 7px',
                           borderRadius: '4px',
                           fontSize: '10.5px',
@@ -3371,14 +3414,17 @@ function UserManagementView({ branchesList, showToast, setConfirmDialog }) {
                           gap: '5px',
                           fontSize: '11px',
                           fontWeight: 600,
+                          whiteSpace: 'nowrap',
                           color: u.mfa_enabled ? '#15803d' : '#94a3b8',
                         }}>
-                          <span style={{ width: '6px', height: '6px', borderRadius: '50%', backgroundColor: u.mfa_enabled ? '#10b981' : '#cbd5e1' }} />
+                          <span style={{ width: '6px', height: '6px', borderRadius: '50%', flexShrink: 0, backgroundColor: u.mfa_enabled ? '#10b981' : '#cbd5e1' }} />
                           {u.mfa_enabled ? 'Enrolled' : 'Not Configured'}
                         </span>
                       </td>
-                      <td style={{ padding: '14px 16px' }}>
+                      <td style={{ padding: '14px 16px', whiteSpace: 'nowrap' }}>
                         <span style={{
+                          display: 'inline-block',
+                          whiteSpace: 'nowrap',
                           padding: '2px 7px',
                           borderRadius: '10px',
                           fontSize: '11px',
@@ -3427,7 +3473,8 @@ function UserManagementView({ branchesList, showToast, setConfirmDialog }) {
                     </tr>
                   ))}
                 </tbody>
-              </table>
+                </table>
+              </div>
             )}
 
             {/* Pagination */}
@@ -3469,9 +3516,10 @@ function UserManagementView({ branchesList, showToast, setConfirmDialog }) {
               No pending invitations found.
             </div>
           ) : (
-            <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '12px', textAlign: 'left' }}>
-              <thead>
-                <tr style={{ backgroundColor: '#f8fafc', borderBottom: '1px solid #e2e8f0', color: '#64748b', fontSize: '10.5px', textTransform: 'uppercase', letterSpacing: '0.4px' }}>
+            <div style={{ overflowX: 'auto', WebkitOverflowScrolling: 'touch' }}>
+              <table style={{ width: '100%', minWidth: '700px', borderCollapse: 'collapse', fontSize: '12px', textAlign: 'left' }}>
+                <thead>
+                  <tr style={{ backgroundColor: '#f8fafc', borderBottom: '1px solid #e2e8f0', color: '#64748b', fontSize: '10.5px', textTransform: 'uppercase', letterSpacing: '0.4px', whiteSpace: 'nowrap' }}>
                   <th style={{ padding: '8px 10px' }}>Invited Email</th>
                   <th style={{ padding: '8px 10px' }}>Assigned Role</th>
                   <th style={{ padding: '8px 10px' }}>Branch</th>
@@ -3550,7 +3598,8 @@ function UserManagementView({ branchesList, showToast, setConfirmDialog }) {
                   );
                 })}
               </tbody>
-            </table>
+              </table>
+            </div>
           )}
         </div>
       )}
@@ -3872,7 +3921,7 @@ function UserManagementView({ branchesList, showToast, setConfirmDialog }) {
             )}
 
             <form onSubmit={handleSaveEditUser}>
-              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '14px', marginBottom: '14px' }}>
+              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: '14px', marginBottom: '14px' }}>
                 <div>
                   <label style={{ display: 'block', fontSize: '12px', fontWeight: 600, color: '#334155', marginBottom: '4px' }}>Full Name *</label>
                   <input
@@ -4401,8 +4450,8 @@ function CompanySecurityView({ showToast }) {
 
   return (
     <div style={{ width: '100%', display: 'flex', flexDirection: 'column', gap: '16px' }}>
-      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '12px' }}>
-        <div>
+      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '10px' }}>
+        <div style={{ minWidth: 0 }}>
           <h2 style={{ fontSize: '20px', fontWeight: 700, margin: 0, color: '#0f172a' }}>
             Security &amp; Authentication Policies
           </h2>
@@ -4411,26 +4460,36 @@ function CompanySecurityView({ showToast }) {
           type="button"
           onClick={loadSecurity}
           disabled={loading}
+          title="Refresh"
+          aria-label="Refresh"
           style={{
-            padding: '7px 14px',
+            width: '34px',
+            height: '34px',
+            padding: 0,
+            display: 'inline-flex',
+            alignItems: 'center',
+            justifyContent: 'center',
             borderRadius: '8px',
             border: '1px solid #cbd5e1',
             backgroundColor: '#ffffff',
-            color: '#334155',
-            fontSize: '12.5px',
-            fontWeight: 600,
+            color: '#475569',
             cursor: loading ? 'not-allowed' : 'pointer',
+            flexShrink: 0,
           }}
         >
-          {loading ? 'Refreshing...' : 'Refresh'}
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+            <polyline points="23 4 23 10 17 10" />
+            <polyline points="1 20 1 14 7 14" />
+            <path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15" />
+          </svg>
         </button>
       </div>
 
       {/* Enterprise-Wide MFA Policy Card */}
-      <div style={{ backgroundColor: '#ffffff', borderRadius: '10px', border: '1px solid #e2e8f0', padding: '18px 20px', boxShadow: '0 1px 2px rgba(0,0,0,0.02)' }}>
-        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '16px' }}>
-          <div>
-            <div style={{ display: 'flex', alignItems: 'center', gap: '8px', marginBottom: '3px' }}>
+      <div className="storage-card-body" style={{ backgroundColor: '#ffffff', borderRadius: '10px', border: '1px solid #e2e8f0', padding: '18px 20px', boxShadow: '0 1px 2px rgba(0,0,0,0.02)' }}>
+        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '12px' }}>
+          <div style={{ flex: 1, minWidth: 0 }}>
+            <div style={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: '6px', marginBottom: '3px' }}>
               <h3 style={{ fontSize: '14.5px', fontWeight: 700, margin: 0, color: '#0f172a' }}>
                 Require MFA for All Company Users
               </h3>
@@ -4445,7 +4504,7 @@ function CompanySecurityView({ showToast }) {
                 {policy?.mfa_required_for_all ? 'MANDATORY' : 'OPTIONAL'}
               </span>
             </div>
-            <p style={{ margin: 0, fontSize: '12.5px', color: '#64748b' }}>
+            <p style={{ margin: 0, fontSize: '12.5px', color: '#64748b', textAlign: 'justify' }}>
               Require Branch Admins, Staff, and Uploaders to verify with an authenticator app at login.
             </p>
 
@@ -4490,15 +4549,15 @@ function CompanySecurityView({ showToast }) {
 
       {/* Document Retention Policy Card */}
       {retention && (
-        <div style={{ backgroundColor: '#ffffff', borderRadius: '10px', border: '1px solid #e2e8f0', padding: '18px 20px' }}>
-          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '16px', flexWrap: 'wrap' }}>
-            <div>
-              <div style={{ display: 'flex', alignItems: 'center', gap: '10px', marginBottom: '4px' }}>
+        <div className="storage-card-body" style={{ backgroundColor: '#ffffff', borderRadius: '10px', border: '1px solid #e2e8f0', padding: '18px 20px' }}>
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '14px', flexWrap: 'wrap' }}>
+            <div style={{ flex: '1 1 240px', minWidth: 0 }}>
+              <div style={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: '8px', marginBottom: '4px' }}>
                 <h3 style={{ margin: 0, fontSize: '14.5px', fontWeight: 700, color: '#0f172a' }}>
                   Document Retention
                 </h3>
                 {!retention.is_customized && (
-                  <span style={{ fontSize: '11px', fontWeight: 700, color: '#1d4ed8', backgroundColor: '#eff6ff', padding: '2px 8px', borderRadius: '10px' }}>
+                  <span style={{ fontSize: '11px', fontWeight: 700, color: '#1d4ed8', backgroundColor: '#eff6ff', padding: '2px 8px', borderRadius: '10px', whiteSpace: 'nowrap' }}>
                     Platform Default ({retention.platform_default_days} days)
                   </span>
                 )}
@@ -4512,13 +4571,13 @@ function CompanySecurityView({ showToast }) {
                   </span>
                 )}
               </p>
-              <p style={{ margin: 0, fontSize: '12px', color: '#b91c1c' }}>
+              <p style={{ margin: 0, fontSize: '12px', color: '#b91c1c', textAlign: 'justify' }}>
                 Expired files (all folders, Trash, and invoices) are permanently deleted from storage.
               </p>
             </div>
 
-            <div style={{ display: 'flex', alignItems: 'flex-end', gap: '10px' }}>
-              <div>
+            <div style={{ display: 'flex', alignItems: 'flex-end', gap: '8px', flexWrap: 'wrap', width: '100%', maxWidth: '340px' }}>
+              <div style={{ flex: '1 1 120px', minWidth: 0 }}>
                 <label style={{ display: 'block', fontSize: '12px', fontWeight: 600, color: '#334155', marginBottom: '4px' }}>
                   Retention Period (Days, 1–3650)
                 </label>
@@ -4528,7 +4587,7 @@ function CompanySecurityView({ showToast }) {
                   max={3650}
                   value={retentionInput}
                   onChange={(e) => setRetentionInput(e.target.value)}
-                  style={{ width: '140px', padding: '8px 10px', borderRadius: '6px', border: '1px solid #cbd5e1', fontSize: '13px' }}
+                  style={{ width: '100%', boxSizing: 'border-box', padding: '8px 10px', borderRadius: '6px', border: '1px solid #cbd5e1', fontSize: '13px' }}
                 />
               </div>
               <button
@@ -4555,6 +4614,8 @@ function CompanySecurityView({ showToast }) {
                   fontWeight: 600,
                   border: 'none',
                   cursor: 'pointer',
+                  whiteSpace: 'nowrap',
+                  flexShrink: 0,
                 }}
               >
                 {savingRetention ? 'Saving...' : 'Update Retention'}
@@ -4693,17 +4754,16 @@ function CompanyAuditLogsView({ branchesList, showToast }) {
         backgroundColor: '#ffffff',
         borderRadius: '8px',
         border: '1px solid #e2e8f0',
-        padding: '10px 14px',
-        display: 'flex',
-        alignItems: 'center',
-        flexWrap: 'wrap',
-        gap: '10px',
+        padding: '10px 12px',
+        display: 'grid',
+        gridTemplateColumns: 'repeat(auto-fit, minmax(140px, 1fr))',
+        gap: '8px',
         boxShadow: '0 1px 2px rgba(0,0,0,0.02)',
       }}>
         <select
           value={actionFilter}
           onChange={(e) => { setActionFilter(e.target.value); setPage(1); }}
-          style={{ padding: '6px 10px', borderRadius: '5px', border: '1px solid #cbd5e1', fontSize: '12px', backgroundColor: '#ffffff' }}
+          style={{ width: '100%', minWidth: 0, boxSizing: 'border-box', padding: '7px 8px', borderRadius: '6px', border: '1px solid #cbd5e1', fontSize: '12px', backgroundColor: '#ffffff' }}
         >
           <option value="">All Actions</option>
           <option value="USER_LOGIN">User Login</option>
@@ -4722,7 +4782,7 @@ function CompanyAuditLogsView({ branchesList, showToast }) {
         <select
           value={branchFilter}
           onChange={(e) => { setBranchFilter(e.target.value); setPage(1); }}
-          style={{ padding: '6px 10px', borderRadius: '5px', border: '1px solid #cbd5e1', fontSize: '12px', backgroundColor: '#ffffff' }}
+          style={{ width: '100%', minWidth: 0, boxSizing: 'border-box', padding: '7px 8px', borderRadius: '6px', border: '1px solid #cbd5e1', fontSize: '12px', backgroundColor: '#ffffff' }}
         >
           <option value="">All Branches</option>
           {branchesList.map((b) => (
@@ -4733,7 +4793,7 @@ function CompanyAuditLogsView({ branchesList, showToast }) {
         <select
           value={actorTypeFilter}
           onChange={(e) => { setActorTypeFilter(e.target.value); setPage(1); }}
-          style={{ padding: '6px 10px', borderRadius: '5px', border: '1px solid #cbd5e1', fontSize: '12px', backgroundColor: '#ffffff' }}
+          style={{ width: '100%', minWidth: 0, boxSizing: 'border-box', padding: '7px 8px', borderRadius: '6px', border: '1px solid #cbd5e1', fontSize: '12px', backgroundColor: '#ffffff' }}
         >
           <option value="">All Actor Types</option>
           <option value="user">User</option>
@@ -4744,7 +4804,7 @@ function CompanyAuditLogsView({ branchesList, showToast }) {
         <select
           value={objectTypeFilter}
           onChange={(e) => { setObjectTypeFilter(e.target.value); setPage(1); }}
-          style={{ padding: '6px 10px', borderRadius: '5px', border: '1px solid #cbd5e1', fontSize: '12px', backgroundColor: '#ffffff' }}
+          style={{ width: '100%', minWidth: 0, boxSizing: 'border-box', padding: '7px 8px', borderRadius: '6px', border: '1px solid #cbd5e1', fontSize: '12px', backgroundColor: '#ffffff' }}
         >
           <option value="">All Object Types</option>
           <option value="user">User</option>
@@ -4767,9 +4827,10 @@ function CompanyAuditLogsView({ branchesList, showToast }) {
             No audit events found matching filters.
           </div>
         ) : (
-          <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '12px', textAlign: 'left' }}>
-            <thead>
-              <tr style={{ backgroundColor: '#f8fafc', borderBottom: '1px solid #e2e8f0', color: '#64748b', fontSize: '10.5px', textTransform: 'uppercase', letterSpacing: '0.4px' }}>
+          <div style={{ overflowX: 'auto', WebkitOverflowScrolling: 'touch' }}>
+            <table style={{ width: '100%', minWidth: '700px', borderCollapse: 'collapse', fontSize: '12px', textAlign: 'left' }}>
+              <thead>
+                <tr style={{ backgroundColor: '#f8fafc', borderBottom: '1px solid #e2e8f0', color: '#64748b', fontSize: '10.5px', textTransform: 'uppercase', letterSpacing: '0.4px', whiteSpace: 'nowrap' }}>
                 <th style={{ padding: '8px 12px' }}>Timestamp</th>
                 <th style={{ padding: '8px 12px' }}>Action</th>
                 <th style={{ padding: '8px 12px' }}>Actor</th>
@@ -4793,6 +4854,7 @@ function CompanyAuditLogsView({ branchesList, showToast }) {
                       fontWeight: 600,
                       backgroundColor: '#f1f5f9',
                       color: '#1e293b',
+                      whiteSpace: 'nowrap',
                     }}>
                       {log.action}
                     </span>
@@ -4820,12 +4882,13 @@ function CompanyAuditLogsView({ branchesList, showToast }) {
                 </tr>
               ))}
             </tbody>
-          </table>
+            </table>
+          </div>
         )}
 
         {/* Pagination */}
         {pages > 1 && (
-          <div style={{ padding: '12px 16px', display: 'flex', justifyContent: 'space-between', alignItems: 'center', borderTop: '1px solid #e2e8f0', fontSize: '13px' }}>
+          <div style={{ padding: '12px 14px', display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '8px', borderTop: '1px solid #e2e8f0', fontSize: '12.5px' }}>
             <span style={{ color: '#64748b' }}>Page {page} of {pages} ({total} events)</span>
             <div style={{ display: 'flex', gap: '8px' }}>
               <button
@@ -4849,8 +4912,8 @@ function CompanyAuditLogsView({ branchesList, showToast }) {
 
       {/* Inspect Audit Log Modal */}
       {selectedLog && (
-        <div style={{ position: 'fixed', inset: 0, backgroundColor: 'rgba(15, 23, 42, 0.6)', backdropFilter: 'blur(3px)', display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 100, padding: '20px' }}>
-          <div style={{ backgroundColor: '#ffffff', borderRadius: '12px', maxWidth: '640px', width: '100%', padding: '28px', boxShadow: '0 20px 25px -5px rgba(0,0,0,0.2)' }}>
+        <div style={{ position: 'fixed', inset: 0, backgroundColor: 'rgba(15, 23, 42, 0.6)', backdropFilter: 'blur(3px)', display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 100, padding: '16px' }}>
+          <div style={{ backgroundColor: '#ffffff', borderRadius: '12px', maxWidth: '640px', width: '100%', maxHeight: '85vh', overflowY: 'auto', padding: '20px', boxShadow: '0 20px 25px -5px rgba(0,0,0,0.2)' }}>
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '16px', borderBottom: '1px solid #e2e8f0', paddingBottom: '12px' }}>
               <div>
                 <h3 style={{ fontSize: '16px', fontWeight: 700, margin: '0 0 2px', color: '#0f172a' }}>Audit Event #{selectedLog.id}</h3>
@@ -4859,7 +4922,7 @@ function CompanyAuditLogsView({ branchesList, showToast }) {
               <button onClick={() => setSelectedLog(null)} style={{ background: 'none', border: 'none', fontSize: '20px', cursor: 'pointer', color: '#94a3b8' }}>&times;</button>
             </div>
 
-            <div style={{ fontSize: '13px', marginBottom: '16px', display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '8px' }}>
+            <div style={{ fontSize: '13px', marginBottom: '16px', display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: '8px' }}>
               <div><strong>Actor:</strong> {selectedLog.actor_type} #{selectedLog.actor_id}</div>
               <div><strong>IP:</strong> {selectedLog.ip || '—'}</div>
               <div><strong>Target Object:</strong> {selectedLog.object_type} #{selectedLog.object_id}</div>

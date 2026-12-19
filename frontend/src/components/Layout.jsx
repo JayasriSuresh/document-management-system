@@ -299,9 +299,9 @@ export default function Layout() {
 
           <div className="topnav-divider" />
 
-          <button className="topnav-signout" onClick={handleLogout} title="Sign out">
+          <button className="topnav-signout" onClick={handleLogout} title="Sign out" aria-label="Sign out">
             <IconSignOut />
-            Sign out
+            <span className="topnav-signout-label">Sign out</span>
           </button>
         </div>
       </header>

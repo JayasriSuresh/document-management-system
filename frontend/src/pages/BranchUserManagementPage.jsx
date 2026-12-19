@@ -348,7 +348,7 @@ export default function BranchUserManagementPage() {
   };
 
   return (
-    <div className="branch-user-management" style={{ width: '100%', maxWidth: '100%', boxSizing: 'border-box', padding: '1.5rem 2rem' }}>
+    <div className="branch-user-management page-content">
       {/* ── Toast Feedback ─────────────────────────────────────────────── */}
       {feedback.message && (
         <div style={{

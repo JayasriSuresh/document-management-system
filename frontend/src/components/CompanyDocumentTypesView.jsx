@@ -170,28 +170,28 @@ export default function CompanyDocumentTypesView({ showToast }) {
       )}
 
       <div style={{ backgroundColor: '#ffffff', borderRadius: '12px', border: '1px solid #e2e8f0', overflow: 'hidden', boxShadow: '0 1px 3px rgba(15, 23, 42, 0.05)' }}>
-        <div style={{ padding: '0.9rem 1.25rem', backgroundColor: '#f8fafc', borderBottom: '1px solid #e2e8f0', display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '0.75rem' }}>
-          <div style={{ display: 'flex', gap: '0.65rem', flexWrap: 'wrap', alignItems: 'center', flex: '1 1 280px' }}>
-            <input
-              type="search"
-              value={searchQuery}
-              onChange={(e) => setSearchQuery(e.target.value)}
-              placeholder="Search document types..."
-              style={{ padding: '0.5rem 0.85rem', border: '1px solid #cbd5e1', borderRadius: '8px', backgroundColor: '#ffffff', fontSize: '13px', flex: '1 1 220px', maxWidth: '320px' }}
-            />
+        <div style={{ padding: '0.85rem 1rem', backgroundColor: '#f8fafc', borderBottom: '1px solid #e2e8f0', display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '0.65rem' }}>
+          <input
+            type="search"
+            value={searchQuery}
+            onChange={(e) => setSearchQuery(e.target.value)}
+            placeholder="Search document types..."
+            style={{ padding: '0.5rem 0.85rem', border: '1px solid #cbd5e1', borderRadius: '8px', backgroundColor: '#ffffff', fontSize: '13px', flex: '1 1 220px', minWidth: 0, width: '100%', maxWidth: '340px', boxSizing: 'border-box' }}
+          />
+          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '0.75rem', flex: '1 1 180px' }}>
             <select
               value={statusFilter}
               onChange={(e) => setStatusFilter(e.target.value)}
-              style={{ padding: '0.5rem 0.75rem', border: '1px solid #cbd5e1', borderRadius: '8px', backgroundColor: '#ffffff', fontSize: '13px' }}
+              style={{ padding: '0.5rem 0.75rem', border: '1px solid #cbd5e1', borderRadius: '8px', backgroundColor: '#ffffff', fontSize: '13px', flex: '1 1 auto', maxWidth: '200px', minWidth: 0 }}
             >
               <option value="all">All Statuses</option>
               <option value="active">Active Only</option>
               <option value="inactive">Inactive Only</option>
             </select>
+            <span style={{ fontSize: '12px', fontWeight: 600, color: '#64748b', whiteSpace: 'nowrap', flexShrink: 0 }}>
+              {primaryTypes.length} {primaryTypes.length === 1 ? 'type' : 'types'}
+            </span>
           </div>
-          <span style={{ fontSize: '12px', fontWeight: 600, color: '#64748b' }}>
-            {primaryTypes.length} {primaryTypes.length === 1 ? 'type' : 'types'}
-          </span>
         </div>
 
         {loading ? (
@@ -199,10 +199,10 @@ export default function CompanyDocumentTypesView({ showToast }) {
             Loading document types...
           </div>
         ) : (
-          <div style={{ overflowX: 'auto' }}>
-            <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '13px', textAlign: 'left' }}>
+          <div style={{ overflowX: 'auto', WebkitOverflowScrolling: 'touch' }}>
+            <table style={{ width: '100%', minWidth: '760px', borderCollapse: 'collapse', fontSize: '13px', textAlign: 'left' }}>
               <thead>
-                <tr style={{ backgroundColor: '#f8fafc', borderBottom: '1px solid #e2e8f0', color: '#64748b', fontSize: '11px', textTransform: 'uppercase', letterSpacing: '0.4px' }}>
+                <tr style={{ backgroundColor: '#f8fafc', borderBottom: '1px solid #e2e8f0', color: '#64748b', fontSize: '11px', textTransform: 'uppercase', letterSpacing: '0.4px', whiteSpace: 'nowrap' }}>
                   <th style={{ padding: '11px 20px' }}>Document Type</th>
                   <th style={{ padding: '11px 16px' }}>Processing &amp; Rules</th>
                   <th style={{ padding: '11px 16px', textAlign: 'right' }}>Documents</th>
@@ -227,20 +227,22 @@ export default function CompanyDocumentTypesView({ showToast }) {
                   })
                   .map((t) => (
                     <tr key={t.id} style={{ borderBottom: '1px solid #f1f5f9' }}>
-                      <td style={{ padding: '14px 20px' }}>
+                      <td style={{ padding: '14px 16px', minWidth: '240px' }}>
                         <div style={{ fontWeight: 700, color: '#0f172a', fontSize: '13.5px' }}>{t.name}</div>
                         {t.description && (
-                          <div style={{ fontSize: '12px', color: '#64748b', marginTop: '3px', maxWidth: '400px', lineHeight: 1.4 }}>{t.description}</div>
+                          <div style={{ fontSize: '12px', color: '#64748b', marginTop: '3px', maxWidth: '400px', lineHeight: 1.45, textAlign: 'left' }}>{t.description}</div>
                         )}
                       </td>
-                      <td style={{ padding: '14px 16px' }}>
-                        <div style={{ display: 'flex', flexWrap: 'wrap', gap: '6px', alignItems: 'center' }}>
+                      <td style={{ padding: '14px 16px', whiteSpace: 'nowrap' }}>
+                        <div style={{ display: 'flex', flexDirection: 'column', gap: '5px', alignItems: 'flex-start' }}>
                           {t.supports_invoice_subtype && (
-                            <span style={{ padding: '2px 8px', borderRadius: '999px', fontSize: '11px', fontWeight: 600, backgroundColor: '#fef2f2', color: '#b91c1c', border: '1px solid #fecaca' }}>
+                            <span style={{ display: 'inline-block', whiteSpace: 'nowrap', padding: '2px 8px', borderRadius: '999px', fontSize: '11px', fontWeight: 600, backgroundColor: '#fef2f2', color: '#b91c1c', border: '1px solid #fecaca' }}>
                               GST Invoice Rules
                             </span>
                           )}
                           <span style={{
+                            display: 'inline-block',
+                            whiteSpace: 'nowrap',
                             padding: '2px 8px',
                             borderRadius: '999px',
                             fontSize: '11px',
@@ -256,8 +258,10 @@ export default function CompanyDocumentTypesView({ showToast }) {
                       <td style={{ padding: '14px 16px', textAlign: 'right', fontWeight: 700, color: '#0f172a' }}>
                         {t.document_count ?? 0}
                       </td>
-                      <td style={{ padding: '14px 16px' }}>
+                      <td style={{ padding: '14px 16px', whiteSpace: 'nowrap' }}>
                         <span style={{
+                          display: 'inline-block',
+                          whiteSpace: 'nowrap',
                           padding: '3px 9px',
                           borderRadius: '999px',
                           fontSize: '11.5px',
@@ -314,27 +318,24 @@ export default function CompanyDocumentTypesView({ showToast }) {
 
       {/* Legacy Compatibility Fallback Section */}
       {fallbackTypes.length > 0 && (
-        <div style={{ backgroundColor: '#f8fafc', borderRadius: '12px', border: '1px solid #e2e8f0', padding: '16px 20px' }}>
-          <div style={{ fontSize: '13px', fontWeight: 700, color: '#0f172a', marginBottom: '4px' }}>
-            Legacy API &amp; Historical Compatibility Type
+        <div className="storage-card-body" style={{ backgroundColor: '#f8fafc', borderRadius: '12px', border: '1px solid #e2e8f0', padding: '14px 18px', display: 'flex', flexDirection: 'column', gap: '10px' }}>
+          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: '6px' }}>
+            <span style={{ fontSize: '13px', fontWeight: 700, color: '#0f172a' }}>
+              Legacy Compatibility Type
+            </span>
+            <span style={{ fontSize: '10.5px', fontWeight: 600, padding: '2px 8px', borderRadius: '999px', backgroundColor: '#e2e8f0', color: '#475569', whiteSpace: 'nowrap' }}>
+              Hidden in Upload Dropdown
+            </span>
           </div>
-          <p style={{ fontSize: '12px', color: '#64748b', margin: '0 0 12px 0' }}>
-            Hidden from normal user upload dropdowns so staff select an explicit business category. Historical documents and legacy API uploads omitting <code>document_type_id</code> resolve here safely without forcing GST validation.
-          </p>
           {fallbackTypes.map((t) => (
-            <div key={t.id} style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: '12px', backgroundColor: '#ffffff', padding: '12px 16px', borderRadius: '8px', border: '1px solid #e2e8f0' }}>
-              <div>
-                <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-                  <span style={{ fontWeight: 700, color: '#0f172a', fontSize: '13.5px' }}>{t.name}</span>
-                  <span style={{ fontSize: '11px', fontWeight: 600, padding: '2px 7px', borderRadius: '8px', backgroundColor: '#f1f5f9', color: '#475569' }}>
-                    System Fallback · Hidden in Upload Dropdown
-                  </span>
-                </div>
-                <div style={{ fontSize: '12px', color: '#64748b', marginTop: '3px' }}>
-                  Code: <code>{t.code}</code> &middot; Documents mapped: <strong>{t.document_count ?? 0}</strong> &middot; Extraction: Neutral OCR (existing pinned templates preserved)
+            <div key={t.id} style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: '10px', backgroundColor: '#ffffff', padding: '12px 14px', borderRadius: '8px', border: '1px solid #e2e8f0' }}>
+              <div style={{ minWidth: 0, flex: '1 1 200px' }}>
+                <div style={{ fontWeight: 700, color: '#0f172a', fontSize: '13.5px' }}>{t.name}</div>
+                <div style={{ fontSize: '11.5px', color: '#64748b', marginTop: '3px', overflowWrap: 'anywhere' }}>
+                  <code>{t.code}</code> &middot; <strong>{t.document_count ?? 0}</strong> docs &middot; Neutral OCR
                 </div>
               </div>
-              <div style={{ display: 'flex', gap: '8px' }}>
+              <div style={{ display: 'flex', gap: '8px', width: '100%', maxWidth: '240px' }}>
                 <button
                   type="button"
                   onClick={() => openEditModal(t)}

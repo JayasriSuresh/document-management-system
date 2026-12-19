@@ -222,12 +222,12 @@ export default function CompanyAIProvidersView({ showToast, branchesList = [] })
           <h3 style={{ margin: '0 0 2px 0', fontSize: '15px', fontWeight: 700, color: '#0f172a' }}>
             Approved Models
           </h3>
-          <p style={{ margin: 0, fontSize: '12.5px', color: '#64748b' }}>
+          <p style={{ margin: 0, fontSize: '12.5px', color: '#64748b', textAlign: 'justify' }}>
             Active AI models assigned to your company for automated processing tasks.
           </p>
         </div>
 
-        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(260px, 1fr))', gap: '14px' }}>
+        <div className="dashboard-metrics-row" style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(260px, 1fr))', gap: '14px' }}>
           {[
             { key: 'ocr', title: 'OCR & Document Text', desc: 'Scan and image parsing' },
             { key: 'extraction', title: 'Invoice Data Extraction', desc: 'Line items and tax fields' },
@@ -308,15 +308,16 @@ export default function CompanyAIProvidersView({ showToast, branchesList = [] })
           <h3 style={{ margin: '0 0 2px 0', fontSize: '15px', fontWeight: 700, color: '#0f172a' }}>
             Provider Data Transfer Consents
           </h3>
-          <p style={{ margin: 0, fontSize: '12.5px', color: '#64748b' }}>
+          <p style={{ margin: 0, fontSize: '12.5px', color: '#64748b', textAlign: 'justify' }}>
             Explicit consent required by compliance before routing document scans to external LLMs.
           </p>
         </div>
 
-        <table style={{ width: '100%', borderCollapse: 'collapse', textAlign: 'left', fontSize: '13px' }}>
-          <thead>
-            <tr style={{ backgroundColor: '#f8fafc', borderBottom: '1px solid #e2e8f0', color: '#64748b', fontSize: '12px', fontWeight: 600 }}>
-              <th style={{ padding: '10px 20px' }}>Provider</th>
+        <div style={{ overflowX: 'auto', WebkitOverflowScrolling: 'touch' }}>
+          <table style={{ width: '100%', minWidth: '640px', borderCollapse: 'collapse', textAlign: 'left', fontSize: '13px' }}>
+            <thead>
+              <tr style={{ backgroundColor: '#f8fafc', borderBottom: '1px solid #e2e8f0', color: '#64748b', fontSize: '12px', fontWeight: 600, whiteSpace: 'nowrap' }}>
+                <th style={{ padding: '10px 20px' }}>Provider</th>
               <th style={{ padding: '10px 20px' }}>Status</th>
               <th style={{ padding: '10px 20px' }}>Consent Details</th>
               <th style={{ padding: '10px 20px', textAlign: 'right' }}>Actions</th>
@@ -415,7 +416,8 @@ export default function CompanyAIProvidersView({ showToast, branchesList = [] })
               );
             })}
           </tbody>
-        </table>
+          </table>
+        </div>
       </div>
 
       {/* ── SECTION 3: MODEL ACCESS REQUESTS ──────────────────────────────── */}
@@ -433,16 +435,17 @@ export default function CompanyAIProvidersView({ showToast, branchesList = [] })
             <h3 style={{ margin: '0 0 2px 0', fontSize: '15px', fontWeight: 700, color: '#0f172a' }}>
               Model Access Requests
             </h3>
-            <p style={{ margin: 0, fontSize: '12.5px', color: '#64748b' }}>
+            <p style={{ margin: 0, fontSize: '12.5px', color: '#64748b', textAlign: 'justify' }}>
               Requests submitted to Master Admin for access to additional foundation models.
             </p>
           </div>
         </div>
 
-        <table style={{ width: '100%', borderCollapse: 'collapse', textAlign: 'left', fontSize: '13px' }}>
-          <thead>
-            <tr style={{ backgroundColor: '#f8fafc', borderBottom: '1px solid #e2e8f0', color: '#64748b', fontSize: '12px', fontWeight: 600 }}>
-              <th style={{ padding: '10px 20px' }}>ID / Date</th>
+        <div style={{ overflowX: 'auto', WebkitOverflowScrolling: 'touch' }}>
+          <table style={{ width: '100%', minWidth: '680px', borderCollapse: 'collapse', textAlign: 'left', fontSize: '13px' }}>
+            <thead>
+              <tr style={{ backgroundColor: '#f8fafc', borderBottom: '1px solid #e2e8f0', color: '#64748b', fontSize: '12px', fontWeight: 600, whiteSpace: 'nowrap' }}>
+                <th style={{ padding: '10px 20px' }}>ID / Date</th>
               <th style={{ padding: '10px 20px' }}>Model &amp; Task</th>
               <th style={{ padding: '10px 20px' }}>Justification</th>
               <th style={{ padding: '10px 20px' }}>Status</th>
@@ -528,7 +531,8 @@ export default function CompanyAIProvidersView({ showToast, branchesList = [] })
               </tr>
             )}
           </tbody>
-        </table>
+          </table>
+        </div>
       </div>
 
       {/* ── MODAL: REQUEST ACCESS ─────────────────────────────────────────── */}

@@ -107,7 +107,7 @@ export default function AuditLogsPage() {
   };
 
   return (
-    <div className="page-content" style={{ width: '100%', maxWidth: '100%', boxSizing: 'border-box', padding: '1.5rem 2rem' }}>
+    <div className="page-content">
       {/* Header */}
       <div style={{ marginBottom: '16px', display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', flexWrap: 'wrap', gap: '12px' }}>
         <div>

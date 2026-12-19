@@ -76,7 +76,7 @@ export default function BranchDashboardPage() {
   }
 
   return (
-    <div className="page-content" style={{ width: '100%', maxWidth: '100%', padding: '1.5rem 2rem' }}>
+    <div className="page-content">
       {toastMessage && (
         <div style={{
           position: 'fixed',

@@ -502,7 +502,7 @@ export default function CompanyRbacView({ section = 'roles', branchesList = [], 
                 onChange={(e) => setRoleSearch(e.target.value)}
                 placeholder="Search role name, code, or description..."
                 aria-label="Search roles"
-                style={{ padding: '0.5rem 0.85rem', border: '1px solid #cbd5e1', borderRadius: '8px', backgroundColor: '#ffffff', fontSize: '13px', flex: '1 1 260px', maxWidth: '380px' }}
+                style={{ padding: '0.5rem 0.85rem', border: '1px solid #cbd5e1', borderRadius: '8px', backgroundColor: '#ffffff', fontSize: '13px', flex: '1 1 200px', minWidth: 0, width: '100%', maxWidth: '380px', boxSizing: 'border-box' }}
               />
               <label style={{ display: 'flex', alignItems: 'center', gap: '0.45rem', fontSize: '13px', fontWeight: 500, color: '#334155', cursor: 'pointer' }}>
                 <input
@@ -523,10 +523,10 @@ export default function CompanyRbacView({ section = 'roles', branchesList = [], 
             ) : filteredRoles.length === 0 ? (
               <div style={{ padding: '2.5rem', textAlign: 'center', color: '#64748b', fontSize: '13px' }}>No roles found.</div>
             ) : (
-              <div style={{ overflowX: 'auto' }}>
-                <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '13px' }}>
+              <div style={{ overflowX: 'auto', WebkitOverflowScrolling: 'touch' }}>
+                <table style={{ width: '100%', minWidth: '720px', borderCollapse: 'collapse', fontSize: '13px' }}>
                   <thead>
-                    <tr style={{ textAlign: 'left', backgroundColor: '#f8fafc', borderBottom: '1px solid #e2e8f0', color: '#64748b', fontSize: '11px', textTransform: 'uppercase', letterSpacing: '0.4px' }}>
+                    <tr style={{ textAlign: 'left', backgroundColor: '#f8fafc', borderBottom: '1px solid #e2e8f0', color: '#64748b', fontSize: '11px', textTransform: 'uppercase', letterSpacing: '0.4px', whiteSpace: 'nowrap' }}>
                       <th style={{ padding: '0.75rem 1.25rem' }}>Role</th>
                       <th style={{ padding: '0.75rem 1rem' }}>Scope &amp; Type</th>
                       <th style={{ padding: '0.75rem 1rem' }}>Status</th>
@@ -549,9 +549,11 @@ export default function CompanyRbacView({ section = 'roles', branchesList = [], 
                               <div style={{ fontFamily: 'ui-monospace, monospace', fontSize: '11px', color: '#94a3b8', marginTop: '2px' }}>{r.code}</div>
                             )}
                           </td>
-                          <td style={{ padding: '0.85rem 1rem' }}>
-                            <div style={{ display: 'flex', flexWrap: 'wrap', gap: '4px', alignItems: 'center' }}>
+                          <td style={{ padding: '0.85rem 1rem', whiteSpace: 'nowrap' }}>
+                            <div style={{ display: 'flex', flexWrap: 'nowrap', gap: '4px', alignItems: 'center' }}>
                               <span style={{
+                                display: 'inline-block',
+                                whiteSpace: 'nowrap',
                                 padding: '2px 8px',
                                 borderRadius: '999px',
                                 backgroundColor: r.scope_type === 'company' ? '#fef2f2' : '#eff6ff',
@@ -563,6 +565,8 @@ export default function CompanyRbacView({ section = 'roles', branchesList = [], 
                                 {scopeLabel}
                               </span>
                               <span style={{
+                                display: 'inline-block',
+                                whiteSpace: 'nowrap',
                                 padding: '2px 8px',
                                 borderRadius: '999px',
                                 backgroundColor: isSystem ? '#f1f5f9' : '#f5f3ff',
@@ -758,33 +762,33 @@ export default function CompanyRbacView({ section = 'roles', branchesList = [], 
           </div>
 
           <div style={{ backgroundColor: '#ffffff', border: '1px solid #e2e8f0', borderRadius: '12px', overflow: 'hidden', boxShadow: '0 1px 3px rgba(15, 23, 42, 0.05)' }}>
-            <div style={{ padding: '0.9rem 1.25rem', backgroundColor: '#f8fafc', borderBottom: '1px solid #e2e8f0', display: 'flex', gap: '0.65rem', flexWrap: 'wrap', alignItems: 'center' }}>
+            <div style={{ padding: '12px 14px', backgroundColor: '#f8fafc', borderBottom: '1px solid #e2e8f0', display: 'flex', gap: '8px', flexWrap: 'wrap', alignItems: 'center' }}>
               <input
                 type="search"
                 value={userSearch}
                 onChange={(e) => { setUserSearch(e.target.value); setUsersPage(1); }}
                 placeholder="Search name or email..."
                 aria-label="Search company users"
-                style={{ padding: '0.5rem 0.85rem', border: '1px solid #cbd5e1', borderRadius: '8px', backgroundColor: '#ffffff', fontSize: '13px', flex: '1 1 220px', maxWidth: '280px' }}
+                style={{ padding: '0.5rem 0.85rem', border: '1px solid #cbd5e1', borderRadius: '8px', backgroundColor: '#ffffff', fontSize: '13px', flex: '1 1 200px', minWidth: 0, width: '100%', boxSizing: 'border-box' }}
               />
-              <select value={userStatusFilter} onChange={(e) => { setUserStatusFilter(e.target.value); setUsersPage(1); }} aria-label="Filter by user status" style={{ padding: '0.5rem 0.75rem', border: '1px solid #cbd5e1', borderRadius: '8px', backgroundColor: '#ffffff', fontSize: '13px' }}>
+              <select value={userStatusFilter} onChange={(e) => { setUserStatusFilter(e.target.value); setUsersPage(1); }} aria-label="Filter by user status" style={{ padding: '0.5rem 0.75rem', border: '1px solid #cbd5e1', borderRadius: '8px', backgroundColor: '#ffffff', fontSize: '13px', flex: '1 1 135px', minWidth: 0, boxSizing: 'border-box' }}>
                 <option value="">All User Statuses</option>
                 <option value="active">Active</option>
                 <option value="inactive">Inactive</option>
               </select>
-              <select value={userBranchFilter} onChange={(e) => { setUserBranchFilter(e.target.value); setUsersPage(1); }} aria-label="Filter by branch" style={{ padding: '0.5rem 0.75rem', border: '1px solid #cbd5e1', borderRadius: '8px', backgroundColor: '#ffffff', fontSize: '13px' }}>
+              <select value={userBranchFilter} onChange={(e) => { setUserBranchFilter(e.target.value); setUsersPage(1); }} aria-label="Filter by branch" style={{ padding: '0.5rem 0.75rem', border: '1px solid #cbd5e1', borderRadius: '8px', backgroundColor: '#ffffff', fontSize: '13px', flex: '1 1 135px', minWidth: 0, boxSizing: 'border-box' }}>
                 <option value="">All Branches</option>
                 {(branchesList || []).map((b) => (
                   <option key={b.id} value={b.id}>{b.name}</option>
                 ))}
               </select>
-              <select value={userRoleFilter} onChange={(e) => { setUserRoleFilter(e.target.value); setUsersPage(1); }} aria-label="Filter by role" style={{ padding: '0.5rem 0.75rem', border: '1px solid #cbd5e1', borderRadius: '8px', backgroundColor: '#ffffff', fontSize: '13px', maxWidth: '220px' }}>
+              <select value={userRoleFilter} onChange={(e) => { setUserRoleFilter(e.target.value); setUsersPage(1); }} aria-label="Filter by role" style={{ padding: '0.5rem 0.75rem', border: '1px solid #cbd5e1', borderRadius: '8px', backgroundColor: '#ffffff', fontSize: '13px', flex: '1 1 135px', minWidth: 0, boxSizing: 'border-box' }}>
                 <option value="">All Roles</option>
                 {roles.map((r) => (
                   <option key={r.id} value={r.id}>{r.name} ({r.code})</option>
                 ))}
               </select>
-              <label style={{ display: 'flex', alignItems: 'center', gap: '0.4rem', fontSize: '13px', fontWeight: 500, color: '#334155', cursor: 'pointer', marginLeft: 'auto' }}>
+              <label style={{ display: 'flex', alignItems: 'center', gap: '0.4rem', fontSize: '13px', fontWeight: 500, color: '#334155', cursor: 'pointer' }}>
                 <input
                   type="checkbox"
                   checked={missingOnly}
@@ -803,10 +807,10 @@ export default function CompanyRbacView({ section = 'roles', branchesList = [], 
             ) : users.length === 0 ? (
               <div style={{ padding: '2.5rem', textAlign: 'center', color: '#64748b', fontSize: '13px' }}>No users match your filters.</div>
             ) : (
-              <div style={{ overflowX: 'auto' }}>
-                <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '13px' }}>
+              <div style={{ overflowX: 'auto', WebkitOverflowScrolling: 'touch' }}>
+                <table style={{ width: '100%', minWidth: '820px', borderCollapse: 'collapse', fontSize: '13px' }}>
                   <thead>
-                    <tr style={{ textAlign: 'left', backgroundColor: '#f8fafc', borderBottom: '1px solid #e2e8f0', color: '#64748b', fontSize: '11px', textTransform: 'uppercase', letterSpacing: '0.4px' }}>
+                    <tr style={{ textAlign: 'left', backgroundColor: '#f8fafc', borderBottom: '1px solid #e2e8f0', color: '#64748b', fontSize: '11px', textTransform: 'uppercase', letterSpacing: '0.4px', whiteSpace: 'nowrap' }}>
                       <th style={{ padding: '0.75rem 1.25rem' }}>User</th>
                       <th style={{ padding: '0.75rem 1rem' }}>Role</th>
                       <th style={{ padding: '0.75rem 1rem' }}>Assignment Status</th>
@@ -826,10 +830,11 @@ export default function CompanyRbacView({ section = 'roles', branchesList = [], 
                             <div style={{ fontWeight: 700, color: '#0f172a', fontSize: '13.5px' }}>{u.name}</div>
                             <div style={{ fontSize: '12px', color: '#64748b', marginTop: '2px' }}>{u.email} · {u.status}</div>
                           </td>
-                          <td style={{ padding: '0.85rem 1rem' }}>
+                          <td style={{ padding: '0.85rem 1rem', whiteSpace: 'nowrap' }}>
                             {u.role_code ? (
                               <span style={{
                                 display: 'inline-block',
+                                whiteSpace: 'nowrap',
                                 padding: '3px 9px',
                                 borderRadius: '6px',
                                 fontSize: '12px',
@@ -844,8 +849,8 @@ export default function CompanyRbacView({ section = 'roles', branchesList = [], 
                               <span style={{ color: '#94a3b8', fontStyle: 'italic', fontSize: '12px' }}>No role assigned</span>
                             )}
                           </td>
-                          <td style={{ padding: '0.85rem 1rem' }}>
-                            <span style={{ padding: '3px 9px', borderRadius: '999px', backgroundColor: badge.bg, color: badge.color, fontSize: '11.5px', fontWeight: 700 }}>
+                          <td style={{ padding: '0.85rem 1rem', whiteSpace: 'nowrap' }}>
+                            <span style={{ display: 'inline-block', whiteSpace: 'nowrap', padding: '3px 9px', borderRadius: '999px', backgroundColor: badge.bg, color: badge.color, fontSize: '11.5px', fontWeight: 700 }}>
                               {badge.label}
                             </span>
                           </td>
@@ -907,33 +912,49 @@ export default function CompanyRbacView({ section = 'roles', branchesList = [], 
 
       {/* ── SECTION: ROLE CHANGE REQUESTS ───────────────────────────────── */}
       {section === 'requests' && (
-        <div className="card" style={{ padding: '1rem 1.25rem', display: 'flex', flexDirection: 'column', gap: '0.9rem' }}>
-          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '0.75rem' }}>
-            <div>
-              <h2 style={{ margin: 0, fontSize: '1.125rem', fontWeight: 700 }}>Role Change Request Queue</h2>
+        <div style={{ display: 'flex', flexDirection: 'column', gap: '1rem' }}>
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '10px' }}>
+            <h2 style={{ margin: 0, fontSize: '20px', fontWeight: 700, color: '#0f172a', letterSpacing: '-0.01em' }}>
+              Role Change Request Queue
+            </h2>
+            <div style={{ display: 'flex', gap: '8px', alignItems: 'center', width: '100%', maxWidth: '300px' }}>
+              <select
+                value={requestStatusFilter}
+                onChange={(e) => { setRequestStatusFilter(e.target.value); setRequestsPage(1); }}
+                aria-label="Filter requests by status"
+                style={{ flex: 1, minWidth: 0, padding: '8px 12px', border: '1px solid #cbd5e1', borderRadius: '8px', backgroundColor: '#ffffff', fontSize: '13px', boxSizing: 'border-box' }}
+              >
+                <option value="pending_review">Pending Review</option>
+                <option value="applied">Approved</option>
+                <option value="rejected">Rejected</option>
+                <option value="withdrawn">Withdrawn</option>
+                <option value="">All Statuses</option>
+              </select>
+              <button
+                type="button"
+                onClick={loadRequests}
+                title="Refresh"
+                aria-label="Refresh"
+                style={{ width: '36px', height: '36px', padding: 0, display: 'inline-flex', alignItems: 'center', justifyContent: 'center', borderRadius: '8px', border: '1px solid #cbd5e1', backgroundColor: '#ffffff', color: '#475569', cursor: 'pointer', flexShrink: 0 }}
+              >
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                  <polyline points="23 4 23 10 17 10" />
+                  <polyline points="1 20 1 14 7 14" />
+                  <path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15" />
+                </svg>
+              </button>
             </div>
-            <select
-              value={requestStatusFilter}
-              onChange={(e) => { setRequestStatusFilter(e.target.value); setRequestsPage(1); }}
-              aria-label="Filter requests by status"
-              style={{ padding: '0.45rem 0.7rem', border: '1px solid #cbd5e1', borderRadius: '6px' }}
-            >
-              <option value="pending_review">Pending Review</option>
-              <option value="applied">Approved</option>
-              <option value="rejected">Rejected</option>
-              <option value="withdrawn">Withdrawn</option>
-              <option value="">All Statuses</option>
-            </select>
           </div>
 
+          <div style={{ backgroundColor: '#ffffff', border: '1px solid #e2e8f0', borderRadius: '12px', padding: '14px', boxShadow: '0 1px 3px rgba(15, 23, 42, 0.05)' }}>
           {requestsLoading ? (
-            <div style={{ padding: '2rem', textAlign: 'center', color: '#64748b' }}>Loading requests...</div>
+            <div style={{ padding: '2rem', textAlign: 'center', color: '#64748b', fontSize: '13px' }}>Loading requests...</div>
           ) : requestsError ? (
-            <div style={{ padding: '1rem', color: '#991b1b' }}>
+            <div style={{ padding: '1rem', color: '#991b1b', fontSize: '13px' }}>
               {requestsError} <button type="button" className="btn btn-secondary" onClick={loadRequests}>Retry</button>
             </div>
           ) : requests.length === 0 ? (
-            <div style={{ padding: '2rem', textAlign: 'center', color: '#64748b' }}>No role change requests in this status.</div>
+            <div style={{ padding: '2.5rem 1rem', textAlign: 'center', color: '#64748b', fontSize: '13px' }}>No role change requests in this status.</div>
           ) : (
             <div style={{ display: 'flex', flexDirection: 'column', gap: '0.85rem' }}>
               {requests.map((req) => {
@@ -1068,7 +1089,7 @@ export default function CompanyRbacView({ section = 'roles', branchesList = [], 
                             ))}
                           </div>
                         ) : (
-                          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(240px, 1fr))', gap: '0.5rem' }}>
+                          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(220px, 100%), 1fr))', gap: '0.5rem' }}>
                             {groupedPerms.map(({ category, items }) => (
                               <div
                                 key={category}
@@ -1104,6 +1125,7 @@ export default function CompanyRbacView({ section = 'roles', branchesList = [], 
               })}
             </div>
           )}
+          </div>
         </div>
       )}
 

@@ -437,10 +437,108 @@ export default function MasterAdminAIManagementView({ showToast }) {
     </div>
   );
 
+  const subTabs = [
+    {
+      id: 'providers',
+      label: 'AI Providers & Keys',
+      icon: (
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+          <rect x="3" y="11" width="18" height="11" rx="2" ry="2" />
+          <path d="M7 11V7a5 5 0 0 1 10 0v4" />
+        </svg>
+      ),
+    },
+    {
+      id: 'models',
+      label: 'Model Catalogue',
+      icon: (
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+          <rect x="4" y="4" width="16" height="16" rx="2" />
+          <rect x="9" y="9" width="6" height="6" />
+          <line x1="9" y1="1" x2="9" y2="4" />
+          <line x1="15" y1="1" x2="15" y2="4" />
+          <line x1="9" y1="20" x2="9" y2="23" />
+          <line x1="15" y1="20" x2="15" y2="23" />
+          <line x1="20" y1="9" x2="23" y2="9" />
+          <line x1="20" y1="14" x2="23" y2="14" />
+          <line x1="1" y1="9" x2="4" y2="9" />
+          <line x1="1" y1="14" x2="4" y2="14" />
+        </svg>
+      ),
+    },
+    {
+      id: 'assignments',
+      label: 'Company Assignments',
+      icon: (
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+          <path d="M3 21h18" />
+          <path d="M5 21V7l8-4v18" />
+          <path d="M19 21V11l-6-4" />
+          <path d="M9 9v.01" />
+          <path d="M9 12v.01" />
+          <path d="M9 15v.01" />
+          <path d="M9 18v.01" />
+        </svg>
+      ),
+    },
+    {
+      id: 'requests',
+      label: 'Model Requests',
+      badge: aiRequests.filter((r) => r.status === 'pending').length,
+      icon: (
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+          <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" />
+          <polyline points="14 2 14 8 20 8" />
+          <line x1="16" y1="13" x2="8" y2="13" />
+          <line x1="16" y1="17" x2="8" y2="17" />
+        </svg>
+      ),
+    },
+    {
+      id: 'usage',
+      label: 'Usage & Budgets',
+      icon: (
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+          <line x1="18" y1="20" x2="18" y2="10" />
+          <line x1="12" y1="20" x2="12" y2="4" />
+          <line x1="6" y1="20" x2="6" y2="14" />
+        </svg>
+      ),
+    },
+  ];
+
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: '20px' }}>
-      {/* ── Sub-navigation Header ─────────────────────────────────────────── */}
+      {/* ── Mobile Section Dropdown (<= 768px) ────────────────────────────── */}
+      <div className="subnav-mobile-select">
+        <select
+          aria-label="AI Governance Section"
+          value={activeSubTab}
+          onChange={(e) => setActiveSubTab(e.target.value)}
+          style={{
+            width: '100%',
+            padding: '10px 14px',
+            borderRadius: '10px',
+            border: '1.5px solid #cbd5e1',
+            backgroundColor: '#ffffff',
+            color: '#0f172a',
+            fontSize: '14px',
+            fontWeight: 600,
+            boxShadow: '0 1px 3px rgba(0,0,0,0.04)',
+            boxSizing: 'border-box',
+          }}
+        >
+          {subTabs.map((tab) => (
+            <option key={tab.id} value={tab.id}>
+              {tab.label}{tab.badge > 0 ? ` (${tab.badge})` : ''}
+            </option>
+          ))}
+        </select>
+      </div>
+
+      {/* ── Desktop Sub-navigation Header (> 768px) ───────────────────────── */}
       <div
+        className="subnav-desktop-tabs"
         style={{
           display: 'flex',
           alignItems: 'center',
@@ -453,75 +551,7 @@ export default function MasterAdminAIManagementView({ showToast }) {
           boxShadow: '0 2px 6px rgba(0,0,0,0.03)',
         }}
       >
-        {[
-          {
-            id: 'providers',
-            label: 'AI Providers & Keys',
-            icon: (
-              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
-                <rect x="3" y="11" width="18" height="11" rx="2" ry="2" />
-                <path d="M7 11V7a5 5 0 0 1 10 0v4" />
-              </svg>
-            ),
-          },
-          {
-            id: 'models',
-            label: 'Model Catalogue',
-            icon: (
-              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
-                <rect x="4" y="4" width="16" height="16" rx="2" />
-                <rect x="9" y="9" width="6" height="6" />
-                <line x1="9" y1="1" x2="9" y2="4" />
-                <line x1="15" y1="1" x2="15" y2="4" />
-                <line x1="9" y1="20" x2="9" y2="23" />
-                <line x1="15" y1="20" x2="15" y2="23" />
-                <line x1="20" y1="9" x2="23" y2="9" />
-                <line x1="20" y1="14" x2="23" y2="14" />
-                <line x1="1" y1="9" x2="4" y2="9" />
-                <line x1="1" y1="14" x2="4" y2="14" />
-              </svg>
-            ),
-          },
-          {
-            id: 'assignments',
-            label: 'Company Assignments',
-            icon: (
-              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
-                <path d="M3 21h18" />
-                <path d="M5 21V7l8-4v18" />
-                <path d="M19 21V11l-6-4" />
-                <path d="M9 9v.01" />
-                <path d="M9 12v.01" />
-                <path d="M9 15v.01" />
-                <path d="M9 18v.01" />
-              </svg>
-            ),
-          },
-          {
-            id: 'requests',
-            label: 'Model Requests',
-            badge: aiRequests.filter((r) => r.status === 'pending').length,
-            icon: (
-              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
-                <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" />
-                <polyline points="14 2 14 8 20 8" />
-                <line x1="16" y1="13" x2="8" y2="13" />
-                <line x1="16" y1="17" x2="8" y2="17" />
-              </svg>
-            ),
-          },
-          {
-            id: 'usage',
-            label: 'Usage & Budgets',
-            icon: (
-              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
-                <line x1="18" y1="20" x2="18" y2="10" />
-                <line x1="12" y1="20" x2="12" y2="4" />
-                <line x1="6" y1="20" x2="6" y2="14" />
-              </svg>
-            ),
-          },
-        ].map((tab) => {
+        {subTabs.map((tab) => {
           const isActive = activeSubTab === tab.id;
           return (
             <button
@@ -621,7 +651,7 @@ export default function MasterAdminAIManagementView({ showToast }) {
       {/* ── SUB-TAB 1: PROVIDERS & CREDENTIALS ────────────────────────────── */}
       {activeSubTab === 'providers' && (
         <div style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}>
-          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '10px' }}>
             <div>
               <h3 style={{ margin: 0, fontSize: '15px', fontWeight: 700, color: '#1e293b' }}>
                 Platform Foundation AI Providers
@@ -638,13 +668,15 @@ export default function MasterAdminAIManagementView({ showToast }) {
                 fontWeight: 600,
                 border: 'none',
                 cursor: 'pointer',
+                whiteSpace: 'nowrap',
+                flexShrink: 0,
               }}
             >
               + Add Provider
             </button>
           </div>
 
-          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(360px, 1fr))', gap: '16px' }}>
+          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(260px, 1fr))', gap: '16px' }}>
             {providers.map((p) => {
               const cred = credentials.find((c) => c.provider_key === p.provider_key);
               const testState = testingConn[p.provider_key];
@@ -1098,7 +1130,7 @@ export default function MasterAdminAIManagementView({ showToast }) {
                     Exclusive Task-to-Model Mappings
                   </h4>
 
-                  <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(300px, 1fr))', gap: '16px' }}>
+                  <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(260px, 1fr))', gap: '16px' }}>
                     {[
                       { key: 'ocr', title: 'OCR & Document Text Extraction', desc: 'Converts scanned invoices and PDFs into machine-readable text.' },
                       { key: 'extraction', title: 'Structured Invoice Data Extraction', desc: 'Extracts invoice lines, vendor details, tax amounts, and totals.' },
@@ -1849,7 +1881,7 @@ export default function MasterAdminAIManagementView({ showToast }) {
                 </div>
               </div>
 
-              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '12px' }}>
+              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(200px, 1fr))', gap: '12px' }}>
                 <div>
                   <label style={{ display: 'block', fontSize: '12px', fontWeight: 600, color: '#334155', marginBottom: '4px' }}>Cost / 1k Input ($)</label>
                   <input

@@ -399,7 +399,34 @@ export default function MasterAdminRbacView({ companies: propCompanies = null, o
             Create roles for companies or branches, browse the read-only permission list, and manage Company Admin policies.
           </p>
         </div>
-        <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap' }} role="tablist" aria-label="Master Admin RBAC sections">
+        <div className="subnav-mobile-select" style={{ width: '100%' }}>
+          <select
+            aria-label="Master Admin RBAC sections"
+            value={subTab}
+            onChange={(e) => setSubTab(e.target.value)}
+            style={{
+              width: '100%',
+              padding: '0.6rem 0.85rem',
+              borderRadius: '10px',
+              border: '1.5px solid #cbd5e1',
+              backgroundColor: '#ffffff',
+              color: '#0f172a',
+              fontSize: '0.875rem',
+              fontWeight: 600,
+              boxSizing: 'border-box',
+            }}
+          >
+            {[
+              { id: 'create_role', label: 'Role Creator' },
+              { id: 'catalogue', label: `Permissions List (${catalogue.filter((c) => !c.platform_prohibited).length})` },
+              { id: 'policy', label: 'Company Admin Policies' },
+              { id: 'approvals', label: 'Platform Request Approval' },
+            ].map((t) => (
+              <option key={t.id} value={t.id}>{t.label}</option>
+            ))}
+          </select>
+        </div>
+        <div className="subnav-desktop-tabs" style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap' }} role="tablist" aria-label="Master Admin RBAC sections">
           {[
             { id: 'create_role', label: 'Role Creator' },
             { id: 'catalogue', label: `Permissions List (${catalogue.filter((c) => !c.platform_prohibited).length})` },
@@ -481,12 +508,12 @@ export default function MasterAdminRbacView({ companies: propCompanies = null, o
             </div>
 
             {/* Target Scope Selector */}
-            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(190px, 1fr))', gap: '0.6rem' }}>
+            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(145px, 1fr))', gap: '0.5rem' }}>
               {[
-                { id: 'all_companies', title: 'All Companies', desc: 'Company-wide role across all active companies' },
-                { id: 'specific_company', title: 'Specific Company', desc: 'Company-wide role for one company' },
-                { id: 'all_branches', title: 'All Branches', desc: 'Branch-scoped role for all branches' },
-                { id: 'specific_branch', title: 'Specific Branch', desc: 'Branch-scoped role for one branch only' },
+                { id: 'all_companies', title: 'All Companies', desc: 'Company-wide across all companies' },
+                { id: 'specific_company', title: 'Specific Company', desc: 'Company-wide for one company' },
+                { id: 'all_branches', title: 'All Branches', desc: 'Branch-scoped for all branches' },
+                { id: 'specific_branch', title: 'Specific Branch', desc: 'Branch-scoped for one branch' },
               ].map((opt) => {
                 const active = roleTarget === opt.id;
                 return (
@@ -506,15 +533,15 @@ export default function MasterAdminRbacView({ companies: propCompanies = null, o
                     }}
                     style={{
                       textAlign: 'left',
-                      padding: '0.7rem 0.85rem',
+                      padding: '0.55rem 0.65rem',
                       borderRadius: '8px',
                       border: active ? '2px solid #dc2626' : '1px solid #cbd5e1',
                       backgroundColor: active ? '#fef2f2' : '#ffffff',
                       cursor: 'pointer',
                     }}
                   >
-                    <div style={{ fontWeight: 700, fontSize: '13px', color: active ? '#b91c1c' : '#0f172a' }}>{opt.title}</div>
-                    <div style={{ fontSize: '11.5px', color: '#64748b', marginTop: '2px' }}>{opt.desc}</div>
+                    <div style={{ fontWeight: 700, fontSize: '12.5px', color: active ? '#b91c1c' : '#0f172a' }}>{opt.title}</div>
+                    <div style={{ fontSize: '11px', color: '#64748b', marginTop: '2px', lineHeight: 1.3 }}>{opt.desc}</div>
                   </button>
                 );
               })}
@@ -600,7 +627,7 @@ export default function MasterAdminRbacView({ companies: propCompanies = null, o
                 placeholder="Optional description..."
                 value={roleDescription}
                 onChange={(e) => setRoleDescription(e.target.value)}
-                style={{ flex: 1, minWidth: '220px', padding: '0.45rem 0.65rem', border: '1px solid #cbd5e1', borderRadius: '8px', fontSize: '13px' }}
+                style={{ flex: '1 1 200px', minWidth: 0, width: '100%', padding: '0.45rem 0.65rem', border: '1px solid #cbd5e1', borderRadius: '8px', fontSize: '13px', boxSizing: 'border-box' }}
               />
               {roleScopeType === 'branch' && (
                 <label style={{ display: 'inline-flex', alignItems: 'center', gap: '0.4rem', fontSize: '12.5px', fontWeight: 600, color: '#334155', cursor: 'pointer' }}>
@@ -611,8 +638,8 @@ export default function MasterAdminRbacView({ companies: propCompanies = null, o
             </div>
 
             {/* Permission Checkboxes */}
-            <div style={{ border: '1px solid #e2e8f0', borderRadius: '10px', padding: '0.9rem', backgroundColor: '#f8fafc' }}>
-              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '0.75rem', flexWrap: 'wrap', marginBottom: '0.75rem' }}>
+            <div style={{ border: '1px solid #e2e8f0', borderRadius: '10px', padding: '0.75rem', backgroundColor: '#f8fafc', minWidth: 0, overflow: 'hidden' }}>
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '0.5rem', flexWrap: 'wrap', marginBottom: '0.75rem' }}>
                 <div style={{ fontWeight: 700, fontSize: '13px', color: '#0f172a' }}>
                   Select Permissions ({roleSelectedPerms.length} selected)
                 </div>
@@ -621,20 +648,20 @@ export default function MasterAdminRbacView({ companies: propCompanies = null, o
                   placeholder="Filter permissions..."
                   value={rolePermSearch}
                   onChange={(e) => setRolePermSearch(e.target.value)}
-                  style={{ padding: '0.35rem 0.65rem', border: '1px solid #cbd5e1', borderRadius: '6px', fontSize: '12.5px', minWidth: '220px' }}
+                  style={{ padding: '0.35rem 0.65rem', border: '1px solid #cbd5e1', borderRadius: '6px', fontSize: '12.5px', flex: '1 1 180px', minWidth: 0, maxWidth: '260px', width: '100%', boxSizing: 'border-box' }}
                 />
               </div>
-              <div style={{ maxHeight: '380px', overflowY: 'auto', paddingRight: '4px' }}>
+              <div style={{ maxHeight: '380px', overflowY: 'auto', overflowX: 'hidden', paddingRight: '2px' }}>
                 {creatorPermissionsGrouped.map(({ category, perms }) => (
-                  <div key={category} style={{ backgroundColor: '#ffffff', border: '1px solid #e2e8f0', borderRadius: '8px', marginBottom: '0.65rem' }}>
+                  <div key={category} style={{ backgroundColor: '#ffffff', border: '1px solid #e2e8f0', borderRadius: '8px', marginBottom: '0.65rem', overflow: 'hidden' }}>
                     <div style={{ padding: '0.4rem 0.75rem', backgroundColor: '#f1f5f9', fontWeight: 700, fontSize: '12px', color: '#334155' }}>
                       {category}
                     </div>
-                    <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(260px, 1fr))', gap: '0.25rem', padding: '0.5rem 0.75rem' }}>
+                    <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(220px, 100%), 1fr))', gap: '0.25rem', padding: '0.5rem 0.75rem' }}>
                       {perms.map((p) => {
                         const checked = roleSelectedPerms.includes(p.code);
                         return (
-                          <label key={p.code} style={{ display: 'flex', alignItems: 'flex-start', gap: '0.45rem', fontSize: '12.5px', cursor: 'pointer', padding: '0.25rem 0' }}>
+                          <label key={p.code} style={{ display: 'flex', alignItems: 'flex-start', gap: '0.45rem', fontSize: '12.5px', cursor: 'pointer', padding: '0.25rem 0', minWidth: 0 }}>
                             <input
                               type="checkbox"
                               checked={checked}
@@ -643,9 +670,9 @@ export default function MasterAdminRbacView({ companies: propCompanies = null, o
                                   e.target.checked ? [...prev, p.code] : prev.filter((x) => x !== p.code)
                                 );
                               }}
-                              style={{ marginTop: '2px' }}
+                              style={{ marginTop: '2px', flexShrink: 0 }}
                             />
-                            <span style={{ color: '#0f172a' }}>{p.description || p.code}</span>
+                            <span style={{ color: '#0f172a', overflowWrap: 'anywhere' }}>{p.description || p.code}</span>
                           </label>
                         );
                       })}
@@ -671,7 +698,7 @@ export default function MasterAdminRbacView({ companies: propCompanies = null, o
               {loadingCompanyRoles ? (
                 <div style={{ fontSize: '13px', color: '#64748b' }}>Loading roles...</div>
               ) : (
-                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(260px, 1fr))', gap: '0.65rem' }}>
+                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(220px, 100%), 1fr))', gap: '0.65rem' }}>
                   {companyRolesData.roles.map((r) => (
                     <div key={r.id} style={{ border: '1px solid #e2e8f0', borderRadius: '8px', padding: '0.65rem 0.8rem', backgroundColor: '#f8fafc' }}>
                       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '0.5rem' }}>
@@ -718,8 +745,8 @@ export default function MasterAdminRbacView({ companies: propCompanies = null, o
                   <div style={{ padding: '0.5rem 0.9rem', backgroundColor: '#f8fafc', fontWeight: 700, fontSize: '0.8125rem', color: '#334155', borderBottom: '1px solid #e2e8f0' }}>
                     {category} ({perms.length})
                   </div>
-                  <div style={{ overflowX: 'auto' }}>
-                    <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '0.8125rem' }}>
+                  <div style={{ overflowX: 'auto', WebkitOverflowScrolling: 'touch' }}>
+                    <table style={{ width: '100%', minWidth: '460px', borderCollapse: 'collapse', fontSize: '0.8125rem' }}>
                       <thead>
                         <tr style={{ textAlign: 'left', borderBottom: '1px solid #e2e8f0', color: '#64748b' }}>
                           <th style={{ padding: '0.5rem 0.75rem' }}>Permission</th>
@@ -799,8 +826,8 @@ export default function MasterAdminRbacView({ companies: propCompanies = null, o
           ) : adminRequests.length === 0 ? (
             <div style={{ padding: '2rem', textAlign: 'center', color: '#64748b' }}>No escalated role requests found.</div>
           ) : (
-            <div style={{ overflowX: 'auto' }}>
-              <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '0.8125rem' }}>
+            <div style={{ overflowX: 'auto', WebkitOverflowScrolling: 'touch' }}>
+              <table style={{ width: '100%', minWidth: '640px', borderCollapse: 'collapse', fontSize: '0.8125rem' }}>
                 <thead>
                   <tr style={{ textAlign: 'left', borderBottom: '1px solid #e2e8f0', color: '#64748b' }}>
                     <th style={{ padding: '0.5rem 0.75rem' }}>Request</th>
@@ -956,7 +983,7 @@ export default function MasterAdminRbacView({ companies: propCompanies = null, o
                   onChange={(e) => setPermSearch(e.target.value)}
                   placeholder="Filter permissions by description, category, or code..."
                   aria-label="Filter policy permissions"
-                  style={{ padding: '0.5rem 0.85rem', border: '1px solid #cbd5e1', borderRadius: '8px', backgroundColor: '#ffffff', fontSize: '13px', flex: '1 1 280px', maxWidth: '380px' }}
+                  style={{ padding: '0.5rem 0.85rem', border: '1px solid #cbd5e1', borderRadius: '8px', backgroundColor: '#ffffff', fontSize: '13px', flex: '1 1 200px', minWidth: 0, maxWidth: '380px', boxSizing: 'border-box' }}
                 />
                 <div style={{ display: 'flex', gap: '0.65rem', alignItems: 'center', flexWrap: 'wrap', justifyContent: 'flex-end' }}>
                   <button
@@ -976,8 +1003,8 @@ export default function MasterAdminRbacView({ companies: propCompanies = null, o
                   <div style={{ padding: '0.5rem 0.9rem', backgroundColor: '#f8fafc', fontWeight: 700, fontSize: '0.8125rem', color: '#334155', borderBottom: '1px solid #e2e8f0' }}>
                     {category}
                   </div>
-                  <div style={{ overflow: 'hidden' }}>
-                    <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '0.8125rem', tableLayout: 'fixed' }}>
+                  <div style={{ overflowX: 'auto', WebkitOverflowScrolling: 'touch' }}>
+                    <table style={{ width: '100%', minWidth: '680px', borderCollapse: 'collapse', fontSize: '0.8125rem', tableLayout: 'fixed' }}>
                       <thead>
                         <tr style={{ textAlign: 'left', borderBottom: '1px solid #e2e8f0', color: '#64748b' }}>
                           <th style={{ padding: '0.5rem 0.75rem' }}>Permission</th>

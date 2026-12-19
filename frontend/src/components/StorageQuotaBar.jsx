@@ -50,6 +50,7 @@ export default function StorageQuotaBar({
 
   return (
     <div
+      className="storage-quota-card"
       style={{
         backgroundColor: bgTint,
         border: `1px solid ${borderColor}`,
@@ -157,7 +158,7 @@ export default function StorageQuotaBar({
       )}
 
       {showBreakdown && breakdownEntries.length > 0 && (
-        <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, marginTop: 10, paddingTop: 8, borderTop: `1px solid ${borderColor}` }}>
+        <div className="filter-pills-row" style={{ display: 'flex', flexWrap: 'wrap', gap: 6, marginTop: 10, paddingTop: 8, borderTop: `1px solid ${borderColor}` }}>
           {breakdownEntries.map(([cat, info]) => (
             <span
               key={cat}

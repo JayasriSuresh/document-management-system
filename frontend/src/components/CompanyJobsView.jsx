@@ -125,27 +125,34 @@ export default function CompanyJobsView({ branchesList = [], showToast }) {
           <button
             onClick={loadJobs}
             style={{
-              padding: '6px 12px',
+              width: '32px',
+              height: '32px',
+              padding: 0,
               borderRadius: '6px',
               border: '1px solid #cbd5e1',
               backgroundColor: '#ffffff',
               color: '#334155',
-              fontSize: '12px',
+              fontSize: '15px',
               fontWeight: 600,
               cursor: 'pointer',
+              display: 'inline-flex',
+              alignItems: 'center',
+              justifyContent: 'center',
+              flexShrink: 0,
             }}
             title="Refresh"
+            aria-label="Refresh"
           >
-            &#x21bb; Refresh
+            &#x21bb;
           </button>
         </div>
       </div>
 
       {/* ── Primary Scope Tabs: Needs Processing vs Job History ───────── */}
-      <div style={{ display: 'flex', gap: '8px', borderBottom: '1px solid #e2e8f0', paddingBottom: '10px', flexWrap: 'wrap' }}>
+      <div style={{ display: 'flex', gap: '8px', borderBottom: '1px solid #e2e8f0', paddingBottom: '10px', flexWrap: 'nowrap' }}>
         {[
-          { id: 'actionable', label: 'Remaining to Process', count: counts.actionable },
-          { id: 'history', label: 'Processing History', count: counts.history },
+          { id: 'actionable', label: 'Remaining to Process', shortLabel: 'Remaining', count: counts.actionable },
+          { id: 'history', label: 'Processing History', shortLabel: 'History', count: counts.history },
         ].map((tab) => {
           const active = scopeTab === tab.id;
           return (
@@ -154,20 +161,25 @@ export default function CompanyJobsView({ branchesList = [], showToast }) {
               type="button"
               onClick={() => { setScopeTab(tab.id); setStatusFilter('all'); setPage(1); }}
               style={{
+                flex: 1,
+                minWidth: 0,
                 display: 'inline-flex',
                 alignItems: 'center',
-                gap: '8px',
-                padding: '8px 14px',
+                justifyContent: 'center',
+                gap: '6px',
+                padding: '8px 10px',
                 borderRadius: '8px',
                 border: active ? '1px solid #ef233c' : '1px solid #cbd5e1',
                 backgroundColor: active ? '#fef2f2' : '#ffffff',
                 color: active ? '#b91c1c' : '#334155',
-                fontSize: '13px',
+                fontSize: '12.5px',
                 fontWeight: 700,
                 cursor: 'pointer',
+                whiteSpace: 'nowrap',
               }}
             >
-              <span>{tab.label}</span>
+              <span className="jobs-tab-label-full">{tab.label}</span>
+              <span className="jobs-tab-label-short" style={{ display: 'none' }}>{tab.shortLabel}</span>
               {tab.count !== undefined && (
                 <span style={{
                   padding: '1px 7px',
@@ -176,6 +188,7 @@ export default function CompanyJobsView({ branchesList = [], showToast }) {
                   fontWeight: 700,
                   backgroundColor: active ? '#ef233c' : '#f1f5f9',
                   color: active ? '#ffffff' : '#475569',
+                  flexShrink: 0,
                 }}>
                   {tab.count}
                 </span>
@@ -198,45 +211,52 @@ export default function CompanyJobsView({ branchesList = [], showToast }) {
         gap: '10px',
       }}>
         {/* Status Pills */}
-        <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap' }}>
-          <span style={{ fontSize: '12px', fontWeight: 600, color: '#475569', marginRight: '4px' }}>Status:</span>
-          {statusOptions.map(st => (
-            <button
-              key={st.id}
-              onClick={() => { setStatusFilter(st.id); setPage(1); }}
-              style={{
-                padding: '4px 10px',
-                borderRadius: '5px',
-                fontSize: '11.5px',
-                fontWeight: 600,
-                border: '1px solid',
-                cursor: 'pointer',
-                backgroundColor: statusFilter === st.id ? '#ef233c' : '#ffffff',
-                borderColor: statusFilter === st.id ? '#ef233c' : '#cbd5e1',
-                color: statusFilter === st.id ? '#ffffff' : '#475569',
-                transition: 'all 0.15s ease',
-              }}
-            >
-              {st.label}
-            </button>
-          ))}
+        <div style={{ display: 'flex', flexDirection: 'column', gap: '8px', width: '100%', minWidth: 0, flex: '1 1 280px' }}>
+          <span style={{ fontSize: '11.5px', fontWeight: 600, color: '#475569' }}>Status</span>
+          <div className="filter-pills-row" style={{ display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap' }}>
+            {statusOptions.map(st => (
+              <button
+                key={st.id}
+                onClick={() => { setStatusFilter(st.id); setPage(1); }}
+                style={{
+                  padding: '5px 10px',
+                  borderRadius: '6px',
+                  fontSize: '11px',
+                  fontWeight: 600,
+                  border: '1px solid',
+                  cursor: 'pointer',
+                  backgroundColor: statusFilter === st.id ? '#ef233c' : '#ffffff',
+                  borderColor: statusFilter === st.id ? '#ef233c' : '#cbd5e1',
+                  color: statusFilter === st.id ? '#ffffff' : '#475569',
+                  transition: 'all 0.15s ease',
+                  whiteSpace: 'nowrap',
+                  flexShrink: 0,
+                }}
+              >
+                {st.label}
+              </button>
+            ))}
+          </div>
         </div>
 
         {/* Branch Filter */}
-        <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
-          <label style={{ fontSize: '12px', fontWeight: 600, color: '#475569' }}>Branch:</label>
+        <div style={{ display: 'flex', alignItems: 'center', gap: '8px', width: '100%', maxWidth: '280px', minWidth: 0 }}>
+          <label style={{ fontSize: '12px', fontWeight: 600, color: '#475569', flexShrink: 0 }}>Branch:</label>
           <select
             value={selectedBranch}
             onChange={e => { setSelectedBranch(e.target.value); setPage(1); }}
             style={{
-              padding: '5px 10px',
-              borderRadius: '5px',
+              flex: 1,
+              minWidth: 0,
+              width: '100%',
+              boxSizing: 'border-box',
+              padding: '6px 10px',
+              borderRadius: '6px',
               border: '1px solid #cbd5e1',
               backgroundColor: '#ffffff',
               fontSize: '12px',
               color: '#1e293b',
               fontWeight: 500,
-              minWidth: '150px',
             }}
           >
             <option value="">All Branches</option>
@@ -265,7 +285,7 @@ export default function CompanyJobsView({ branchesList = [], showToast }) {
             </div>
           </div>
         ) : jobs.length === 0 ? (
-          <div style={{ textAlign: 'center', padding: '50px 20px', color: '#64748b' }}>
+          <div style={{ textAlign: 'center', padding: '32px 16px', color: '#64748b' }}>
             <svg width="36" height="36" viewBox="0 0 24 24" fill="none" stroke="#94a3b8" strokeWidth="1.5" style={{ margin: '0 auto 10px', display: 'block' }}>
               <path d="M22 11.08V12a10 10 0 1 1-5.93-9.14" />
               <polyline points="22 4 12 14.01 9 11.01" />
@@ -279,10 +299,10 @@ export default function CompanyJobsView({ branchesList = [], showToast }) {
           </div>
         ) : (
           <>
-            <div style={{ overflowX: 'hidden' }}>
-              <table style={{ width: '100%', tableLayout: 'fixed', borderCollapse: 'collapse', fontSize: '12.5px', textAlign: 'left' }}>
+            <div style={{ overflowX: 'auto', WebkitOverflowScrolling: 'touch' }}>
+              <table style={{ width: '100%', minWidth: '780px', tableLayout: 'fixed', borderCollapse: 'collapse', fontSize: '12.5px', textAlign: 'left' }}>
                 <thead>
-                  <tr style={{ borderBottom: '1px solid #e2e8f0', color: '#64748b', fontSize: '11px', textTransform: 'uppercase', letterSpacing: '0.4px' }}>
+                  <tr style={{ borderBottom: '1px solid #e2e8f0', color: '#64748b', fontSize: '11px', textTransform: 'uppercase', letterSpacing: '0.4px', whiteSpace: 'nowrap' }}>
                     <th style={{ padding: '8px 6px', width: '7%' }}>Job ID</th>
                     <th style={{ padding: '8px 8px', width: '21%' }}>Document</th>
                     <th style={{ padding: '8px 6px', width: '12%' }}>Branch</th>

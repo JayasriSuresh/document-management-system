@@ -168,6 +168,7 @@ function SchemaFieldsEditor({ fields, onChange, depth = 0 }) {
             }}
           >
             <div
+              className="schema-field-row"
               style={{
                 display: 'grid',
                 gridTemplateColumns: '1.15fr 1.15fr 1fr auto auto',
@@ -703,18 +704,21 @@ export default function TemplateManagementView({ branchesList = [], showToast })
           </h2>
         </div>
 
-        <div style={{ display: 'flex', gap: '0.75rem', alignItems: 'center' }}>
+        <div style={{ display: 'flex', gap: '0.5rem', alignItems: 'center', flexWrap: 'wrap', width: '100%', maxWidth: '520px' }}>
           {branchesList.length > 0 && (
             <select
               value={selectedBranch}
               onChange={(e) => setSelectedBranch(e.target.value)}
               style={{
+                flex: '1 1 200px',
+                minWidth: 0,
                 padding: '0.5rem 0.75rem',
                 borderRadius: '6px',
                 border: '1px solid #cbd5e1',
                 fontSize: '0.875rem',
                 backgroundColor: '#ffffff',
                 color: '#334155',
+                boxSizing: 'border-box',
               }}
             >
               <option value="">All Scopes (Company & Branches)</option>
@@ -728,17 +732,20 @@ export default function TemplateManagementView({ branchesList = [], showToast })
             type="button"
             onClick={() => setShowCreateModal(true)}
             style={{
-              display: 'flex',
+              display: 'inline-flex',
               alignItems: 'center',
-              gap: '0.5rem',
+              justifyContent: 'center',
+              gap: '0.4rem',
               backgroundColor: '#dc2626',
               color: '#ffffff',
-              padding: '0.5rem 1rem',
+              padding: '0.5rem 0.9rem',
               borderRadius: '6px',
               border: 'none',
               fontWeight: 600,
-              fontSize: '0.875rem',
+              fontSize: '0.84rem',
               cursor: 'pointer',
+              whiteSpace: 'nowrap',
+              flexShrink: 0,
             }}
           >
             <span>+</span> New Extraction Template
@@ -782,7 +789,7 @@ export default function TemplateManagementView({ branchesList = [], showToast })
           </button>
         </div>
       ) : (
-        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(340px, 1fr))', gap: '1rem' }}>
+        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(280px, 100%), 1fr))', gap: '1rem' }}>
           {templates.map((tmpl) => (
             <div
               key={tmpl.id}
@@ -790,27 +797,30 @@ export default function TemplateManagementView({ branchesList = [], showToast })
                 backgroundColor: '#ffffff',
                 border: '1px solid #e2e8f0',
                 borderRadius: '8px',
-                padding: '1.25rem',
+                padding: '1rem',
                 boxShadow: '0 1px 3px rgba(0,0,0,0.05)',
                 display: 'flex',
                 flexDirection: 'column',
                 justifyContent: 'space-between',
+                minWidth: 0,
               }}
             >
               <div>
-                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', marginBottom: '0.5rem' }}>
-                  <h3 style={{ fontSize: '1rem', fontWeight: 700, color: '#0f172a', margin: 0 }}>
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: '8px', marginBottom: '0.5rem' }}>
+                  <h3 style={{ fontSize: '1rem', fontWeight: 700, color: '#0f172a', margin: 0, minWidth: 0 }}>
                     {tmpl.name}
                   </h3>
                   <span
                     style={{
-                      fontSize: '0.75rem',
+                      fontSize: '0.72rem',
                       fontWeight: 700,
                       padding: '2px 8px',
                       borderRadius: '12px',
                       backgroundColor: tmpl.status === 'active' ? '#ecfdf5' : '#f1f5f9',
                       color: tmpl.status === 'active' ? '#047857' : '#64748b',
                       textTransform: 'uppercase',
+                      flexShrink: 0,
+                      whiteSpace: 'nowrap',
                     }}
                   >
                     {tmpl.status}
@@ -866,11 +876,13 @@ export default function TemplateManagementView({ branchesList = [], showToast })
                 display: 'flex',
                 justifyContent: 'space-between',
                 alignItems: 'center',
+                flexWrap: 'wrap',
+                gap: '0.5rem',
                 borderTop: '1px solid #f1f5f9',
                 paddingTop: '0.75rem',
                 marginTop: '0.5rem',
               }}>
-                <div style={{ display: 'flex', gap: '0.5rem' }}>
+                <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap' }}>
                   {tmpl.published_version && (
                     <button
                       type="button"
@@ -1032,7 +1044,7 @@ export default function TemplateManagementView({ branchesList = [], showToast })
 
             {/* Modal Form Body */}
             <form onSubmit={handleCreateTemplate} style={{ overflowY: 'auto', padding: '1.5rem', display: 'flex', flexDirection: 'column', gap: '1.25rem' }}>
-              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '1rem' }}>
+              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(220px, 100%), 1fr))', gap: '1rem' }}>
                 <div>
                   <label style={{ display: 'block', fontSize: '0.8125rem', fontWeight: 600, color: '#334155', marginBottom: '0.25rem' }}>
                     Template Name *
@@ -1062,7 +1074,7 @@ export default function TemplateManagementView({ branchesList = [], showToast })
                 </div>
               </div>
 
-              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '1rem' }}>
+              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(220px, 100%), 1fr))', gap: '1rem' }}>
                 <div>
                   <label style={{ display: 'block', fontSize: '0.8125rem', fontWeight: 600, color: '#334155', marginBottom: '0.25rem' }}>
                     Scope
@@ -1109,7 +1121,7 @@ export default function TemplateManagementView({ branchesList = [], showToast })
               {/* ── Fields Definition ── */}
               <div>
                 <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '0.5rem', gap: '0.5rem', flexWrap: 'wrap' }}>
-                  <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', flexWrap: 'wrap' }}>
                     <label style={{ fontSize: '0.875rem', fontWeight: 700, color: '#0f172a' }}>
                       Extracted Schema Fields
                     </label>
@@ -1123,6 +1135,7 @@ export default function TemplateManagementView({ branchesList = [], showToast })
                           fontSize: '0.75rem',
                           fontWeight: 600,
                           cursor: 'pointer',
+                          whiteSpace: 'nowrap',
                           backgroundColor: createSchemaMode === 'visual' ? '#0f172a' : '#f8fafc',
                           color: createSchemaMode === 'visual' ? '#ffffff' : '#475569',
                         }}
@@ -1138,6 +1151,7 @@ export default function TemplateManagementView({ branchesList = [], showToast })
                           fontSize: '0.75rem',
                           fontWeight: 600,
                           cursor: 'pointer',
+                          whiteSpace: 'nowrap',
                           backgroundColor: createSchemaMode === 'json' ? '#0f172a' : '#f8fafc',
                           color: createSchemaMode === 'json' ? '#ffffff' : '#475569',
                         }}
@@ -1337,7 +1351,7 @@ export default function TemplateManagementView({ branchesList = [], showToast })
 
             {/* Modal Form Body */}
             <form onSubmit={handleSaveEdit} style={{ overflowY: 'auto', padding: '1.5rem', display: 'flex', flexDirection: 'column', gap: '1.25rem' }}>
-              <div style={{ display: 'grid', gridTemplateColumns: '1.4fr 1fr', gap: '1rem' }}>
+              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(220px, 100%), 1fr))', gap: '1rem' }}>
                 <div>
                   <label style={{ display: 'block', fontSize: '0.8125rem', fontWeight: 600, color: '#334155', marginBottom: '0.25rem' }}>
                     Template Name *
@@ -1365,7 +1379,7 @@ export default function TemplateManagementView({ branchesList = [], showToast })
                 </div>
               </div>
 
-              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1.4fr', gap: '1rem' }}>
+              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(220px, 100%), 1fr))', gap: '1rem' }}>
                 <div>
                   <label style={{ display: 'block', fontSize: '0.8125rem', fontWeight: 600, color: '#334155', marginBottom: '0.25rem' }}>
                     Scope
@@ -1676,7 +1690,7 @@ export default function TemplateManagementView({ branchesList = [], showToast })
                   }}
                 >
                   <div>
-                    <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', flexWrap: 'wrap' }}>
                       <span style={{ fontWeight: 700, fontSize: '0.875rem' }}>v{v.version_number}</span>
                       <span style={{
                         fontSize: '0.7rem',

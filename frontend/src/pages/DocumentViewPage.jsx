@@ -213,6 +213,7 @@ export default function DocumentViewPage() {
 
   // Review & Edit state
   const [isEditing, setIsEditing] = useState(false);
+  const [mobileActionsOpen, setMobileActionsOpen] = useState(false);
   const [saving, setSaving] = useState(false);
   const [approving, setApproving] = useState(false);
   const [reprocessing, setReprocessing] = useState(false);
@@ -702,7 +703,7 @@ export default function DocumentViewPage() {
     : `Document #${doc.id}`;
 
   return (
-    <div className="page-content" style={{ width: '100%', maxWidth: '100%', boxSizing: 'border-box', padding: '1.5rem 2rem' }}>
+    <div className="page-content">
       {/* Toast Notification */}
       {toast && (
         <div
@@ -896,8 +897,8 @@ export default function DocumentViewPage() {
             </div>
           </div>
 
-          {/* Right: Action Toolbar */}
-          <div className="doc-header-actions">
+          {/* Right: Action Toolbar (Desktop) */}
+          <div className="doc-header-actions doc-actions-desktop">
             {canMoveHere && (
               <button
                 type="button"
@@ -1037,6 +1038,161 @@ export default function DocumentViewPage() {
               </button>
             )}
           </div>
+
+          {/* Mobile Compact Action Bar (<= 960px) */}
+          <div className="doc-actions-mobile">
+            {doc.ocr_status === 'COMPLETED' && isEditing ? (
+              <>
+                <button
+                  type="button"
+                  className="btn btn-secondary"
+                  onClick={() => {
+                    setFormData(extraction?.data || {});
+                    setIsEditing(false);
+                  }}
+                  disabled={saving}
+                  style={{ fontSize: '0.8125rem', flex: 1 }}
+                >
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-primary"
+                  onClick={handleSaveCorrections}
+                  disabled={saving}
+                  style={{ fontSize: '0.8125rem', flex: 1 }}
+                >
+                  {saving ? 'Saving…' : 'Save Changes'}
+                </button>
+              </>
+            ) : (
+              <>
+                {doc.ocr_status === 'COMPLETED' && !isApproved && (
+                  <button
+                    type="button"
+                    className="btn btn-primary"
+                    onClick={() => {
+                      if (hasErrors) {
+                        setShowOverrideModal(true);
+                      } else {
+                        handleApprove(false);
+                      }
+                    }}
+                    disabled={approving}
+                    style={{ fontSize: '0.8125rem', flex: 1, whiteSpace: 'nowrap' }}
+                  >
+                    {approving ? 'Approving…' : hasErrors ? 'Override & Approve' : 'Approve Extraction'}
+                  </button>
+                )}
+
+                {doc.ocr_status === 'COMPLETED' && !isApproved && (
+                  <button
+                    type="button"
+                    className="btn btn-secondary"
+                    onClick={() => setIsEditing(true)}
+                    style={{ fontSize: '0.8125rem', whiteSpace: 'nowrap' }}
+                  >
+                    Edit Fields
+                  </button>
+                )}
+
+                {(canMoveHere || canCopyHere || canReclassify || canReprocess || doc.ocr_status === 'COMPLETED' || canDelete) && (
+                  <div style={{ position: 'relative', marginLeft: doc.ocr_status === 'COMPLETED' && !isApproved ? 0 : 'auto' }}>
+                    <button
+                      type="button"
+                      className="btn btn-secondary"
+                      onClick={() => setMobileActionsOpen((v) => !v)}
+                      style={{ fontSize: '0.8125rem', whiteSpace: 'nowrap', display: 'inline-flex', alignItems: 'center', gap: '4px' }}
+                    >
+                      <span>Actions</span>
+                      <span style={{ fontSize: '10px', opacity: 0.7 }}>▾</span>
+                    </button>
+
+                    {mobileActionsOpen && (
+                      <div
+                        style={{
+                          position: 'absolute',
+                          right: 0,
+                          top: 'calc(100% + 6px)',
+                          minWidth: '190px',
+                          backgroundColor: '#ffffff',
+                          border: '1px solid #e2e8f0',
+                          borderRadius: '10px',
+                          boxShadow: '0 10px 25px -5px rgba(15, 23, 42, 0.14)',
+                          padding: '6px',
+                          zIndex: 60,
+                          display: 'flex',
+                          flexDirection: 'column',
+                          gap: '2px',
+                        }}
+                      >
+                        {canMoveHere && (
+                          <button
+                            type="button"
+                            onClick={() => { setMobileActionsOpen(false); setShowMoveModal(true); }}
+                            style={{ textAlign: 'left', padding: '8px 10px', borderRadius: '6px', border: 'none', background: 'transparent', fontSize: '13px', fontWeight: 500, color: '#334155', cursor: 'pointer' }}
+                          >
+                            Move to Folder
+                          </button>
+                        )}
+                        {canCopyHere && (() => {
+                          const copyReady = isDocumentCopyReady(doc);
+                          return (
+                            <button
+                              type="button"
+                              disabled={!copyReady}
+                              onClick={() => { if (copyReady) { setMobileActionsOpen(false); setShowCopyModal(true); } }}
+                              style={{ textAlign: 'left', padding: '8px 10px', borderRadius: '6px', border: 'none', background: 'transparent', fontSize: '13px', fontWeight: 500, color: copyReady ? '#334155' : '#94a3b8', cursor: copyReady ? 'pointer' : 'not-allowed' }}
+                            >
+                              Copy Document
+                            </button>
+                          );
+                        })()}
+                        {canReclassify && (
+                          <button
+                            type="button"
+                            onClick={() => { setMobileActionsOpen(false); openReclassifyModal(); }}
+                            style={{ textAlign: 'left', padding: '8px 10px', borderRadius: '6px', border: 'none', background: 'transparent', fontSize: '13px', fontWeight: 500, color: '#334155', cursor: 'pointer' }}
+                          >
+                            Reclassify
+                          </button>
+                        )}
+                        {canReprocess && (
+                          <button
+                            type="button"
+                            disabled={reprocessing || doc.ocr_status === 'PROCESSING' || doc.ocr_status === 'UPLOADED'}
+                            onClick={() => { setMobileActionsOpen(false); handleReprocess(); }}
+                            style={{ textAlign: 'left', padding: '8px 10px', borderRadius: '6px', border: 'none', background: 'transparent', fontSize: '13px', fontWeight: 500, color: '#334155', cursor: 'pointer' }}
+                          >
+                            {reprocessing ? 'Reprocessing…' : 'Re-process OCR'}
+                          </button>
+                        )}
+                        {doc.ocr_status === 'COMPLETED' && (
+                          <button
+                            type="button"
+                            onClick={() => { setMobileActionsOpen(false); setViewMode(viewMode === 'standardised' ? 'original' : 'standardised'); }}
+                            style={{ textAlign: 'left', padding: '8px 10px', borderRadius: '6px', border: 'none', background: 'transparent', fontSize: '13px', fontWeight: 500, color: '#334155', cursor: 'pointer' }}
+                          >
+                            {viewMode === 'standardised' ? 'Original Document' : 'Standardised Invoice'}
+                          </button>
+                        )}
+                        {canDelete && (
+                          <button
+                            type="button"
+                            disabled={deleting}
+                            onClick={() => { setMobileActionsOpen(false); handleDelete(); }}
+                            style={{ textAlign: 'left', padding: '8px 10px', borderRadius: '6px', border: 'none', background: 'transparent', fontSize: '13px', fontWeight: 600, color: '#dc2626', cursor: 'pointer', borderTop: '1px solid #f1f5f9', marginTop: '2px', paddingTop: '9px' }}
+                          >
+                            Delete
+                          </button>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                )}
+              </>
+            )}
+          </div>
         </div>
       </div>
 
@@ -1152,6 +1308,7 @@ export default function DocumentViewPage() {
                   </a>
                 )
               ) : (
+                <>
                 <a
                   href={selectedCopyVersion ? api.getDocumentCopyPdfUrl(id, selectedCopyVersion, true) : `${api.getInvoiceUrl(id)}&download=true`}
                   target="_blank"
@@ -1174,6 +1331,20 @@ export default function DocumentViewPage() {
                 >
                   Download PDF
                 </a>
+                <a
+                  href={
+                    selectedCopyVersion
+                      ? api.getDocumentCopyPdfUrl(id, selectedCopyVersion)
+                      : api.getInvoiceUrl(id)
+                  }
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  style={{ fontSize: '0.75rem', color: '#334155', textDecoration: 'none', fontWeight: 600, padding: '0.2rem 0.45rem', borderRadius: '4px', backgroundColor: '#f1f5f9', border: '1px solid #cbd5e1', cursor: 'pointer' }}
+                  title="Open PDF in full screen tab"
+                >
+                  Open PDF
+                </a>
+                </>
               )}
             </div>
 
@@ -1303,8 +1474,8 @@ export default function DocumentViewPage() {
                   </div>
                 </div>
               ) : isPdf ? (
-                <div style={{ width: '100%', height: '100%', minHeight: '520px' }}>
-                  <iframe src={`${fileUrl}#toolbar=0`} title={doc.original_filename} className="pdf-iframe" style={{ width: '100%', height: '100%', border: 'none', borderRadius: '6px', backgroundColor: '#ffffff' }} />
+                <div className="pdf-frame-wrap" style={{ width: '100%', height: '100%', minHeight: '520px' }}>
+                  <iframe src={`${fileUrl}#toolbar=0&view=FitH`} title={doc.original_filename} className="pdf-iframe" style={{ width: '100%', height: '100%', border: 'none', borderRadius: '6px', backgroundColor: '#ffffff' }} />
                 </div>
               ) : (
                 <div
@@ -1334,12 +1505,12 @@ export default function DocumentViewPage() {
                 </div>
               )
             ) : (
-              <div style={{ width: '100%', height: '100%', minHeight: '520px' }}>
+              <div className="pdf-frame-wrap" style={{ width: '100%', height: '100%', minHeight: '520px' }}>
                 <iframe
                   src={
                     selectedCopyVersion
-                      ? `${api.getDocumentCopyPdfUrl(id, selectedCopyVersion)}#toolbar=0`
-                      : `${api.getInvoiceUrl(id)}#toolbar=0`
+                      ? `${api.getDocumentCopyPdfUrl(id, selectedCopyVersion)}#toolbar=0&view=FitH`
+                      : `${api.getInvoiceUrl(id)}#toolbar=0&view=FitH`
                   }
                   title="Standardised Supplier Copy"
                   style={{ width: '100%', height: '100%', border: 'none', borderRadius: '6px', backgroundColor: '#ffffff' }}
@@ -2397,14 +2568,14 @@ export default function DocumentViewPage() {
                         {doc.sha256 && (
                           <>
                             <dt style={{ fontWeight: 600, color: 'var(--text-muted)', fontSize: '0.75rem' }}>SHA-256 Hash</dt>
-                            <dd style={{ margin: 0, fontSize: '0.8125rem', display: 'flex', alignItems: 'center', gap: '0.4rem' }}>
-                              <span style={{ fontFamily: 'monospace', fontSize: '0.75rem', wordBreak: 'break-all' }}>
+                            <dd style={{ margin: 0, fontSize: '0.8125rem', display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: '0.4rem', minWidth: 0 }}>
+                              <span style={{ fontFamily: 'monospace', fontSize: '0.75rem', wordBreak: 'break-all', backgroundColor: '#f8fafc', padding: '0.2rem 0.4rem', borderRadius: '4px', border: '1px solid #e2e8f0', maxWidth: '100%' }}>
                                 {doc.sha256}
                               </span>
                               <button
                                 type="button"
                                 className="btn btn-ghost"
-                                style={{ padding: '0.1rem 0.35rem', fontSize: '0.72rem' }}
+                                style={{ padding: '0.15rem 0.45rem', fontSize: '0.72rem', flexShrink: 0, whiteSpace: 'nowrap' }}
                                 onClick={() => {
                                   navigator.clipboard.writeText(doc.sha256);
                                   setCopiedHash(true);
@@ -2645,8 +2816,8 @@ export default function DocumentViewPage() {
                   {doc.sha256 && (
                     <>
                       <dt style={{ fontWeight: 600, color: 'var(--text-muted)', fontSize: '0.75rem', textTransform: 'uppercase' }}>SHA-256 Hash</dt>
-                      <dd style={{ margin: 0, fontSize: '0.84rem', display: 'flex', alignItems: 'center', gap: '0.5rem', flexWrap: 'wrap' }}>
-                        <span style={{ fontFamily: 'monospace', fontSize: '0.78rem', wordBreak: 'break-all', backgroundColor: '#f8fafc', padding: '0.2rem 0.4rem', borderRadius: '4px', border: '1px solid #e2e8f0' }}>
+                      <dd style={{ margin: 0, fontSize: '0.84rem', display: 'flex', alignItems: 'center', gap: '0.5rem', flexWrap: 'wrap', minWidth: 0 }}>
+                        <span style={{ fontFamily: 'monospace', fontSize: '0.78rem', wordBreak: 'break-all', backgroundColor: '#f8fafc', padding: '0.2rem 0.4rem', borderRadius: '4px', border: '1px solid #e2e8f0', maxWidth: '100%', boxSizing: 'border-box' }}>
                           {doc.sha256}
                         </span>
                         <button
@@ -2899,7 +3070,7 @@ export default function DocumentViewPage() {
           >
             {isPdf ? (
               <iframe
-                src={`${fileUrl}#toolbar=0`}
+                src={`${fileUrl}#toolbar=0&view=FitH`}
                 title={doc.original_filename}
                 style={{ width: '90%', height: '90%', border: 'none', backgroundColor: '#ffffff', borderRadius: '8px' }}
               />

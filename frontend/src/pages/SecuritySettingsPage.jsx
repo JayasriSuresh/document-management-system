@@ -190,7 +190,7 @@ export default function SecuritySettingsPage() {
   };
 
   return (
-    <div style={{ width: '100%', maxWidth: '100%', boxSizing: 'border-box', padding: '1.5rem 2rem', fontFamily: "'Inter', -apple-system, BlinkMacSystemFont, sans-serif" }}>
+    <div className="page-content" style={{ fontFamily: "'Inter', -apple-system, BlinkMacSystemFont, sans-serif" }}>
       {/* Header */}
       <div style={{ marginBottom: '16px' }}>
         <h1 style={{ fontSize: '20px', fontWeight: 700, color: '#0f172a', margin: 0, letterSpacing: '-0.01em' }}>
@@ -255,75 +255,76 @@ export default function SecuritySettingsPage() {
         marginBottom: '24px',
       }}>
         <div style={{
-          padding: '24px',
+          padding: '16px',
           borderBottom: '1px solid #f1f5f9',
           display: 'flex',
-          alignItems: 'center',
-          justifyContent: 'space-between',
-          flexWrap: 'wrap',
-          gap: '16px',
+          flexDirection: 'column',
+          gap: '10px',
         }}>
-          <div style={{ display: 'flex', alignItems: 'center', gap: '16px' }}>
-            <div style={{
-              width: '48px',
-              height: '48px',
-              borderRadius: '12px',
-              display: 'flex',
-              alignItems: 'center',
-              justifyContent: 'center',
-              backgroundColor: status?.enabled ? '#ecfdf5' : '#f1f5f9',
-              color: status?.enabled ? '#059669' : '#64748b',
-            }}>
-              <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-                <rect x="3" y="11" width="18" height="11" rx="2" ry="2"/>
-                <path d="M7 11V7a5 5 0 0 1 10 0v4"/>
-              </svg>
-            </div>
-            <div>
-              <h2 style={{ fontSize: '17px', fontWeight: 600, color: '#0f172a', margin: '0 0 4px 0' }}>
+          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '10px', flexWrap: 'wrap' }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: '12px', minWidth: 0, flex: '1 1 200px' }}>
+              <div style={{
+                width: '40px',
+                height: '40px',
+                borderRadius: '10px',
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'center',
+                flexShrink: 0,
+                backgroundColor: status?.enabled ? '#ecfdf5' : '#f1f5f9',
+                color: status?.enabled ? '#059669' : '#64748b',
+              }}>
+                <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                  <rect x="3" y="11" width="18" height="11" rx="2" ry="2"/>
+                  <path d="M7 11V7a5 5 0 0 1 10 0v4"/>
+                </svg>
+              </div>
+              <h2 style={{ fontSize: '15.5px', fontWeight: 600, color: '#0f172a', margin: 0, lineHeight: 1.3 }}>
                 Two-Factor Authentication (TOTP)
               </h2>
-              <p style={{ fontSize: '13px', color: '#64748b', margin: 0 }}>
-                Protect your account with an extra verification step using Google Authenticator or Microsoft Authenticator.
-              </p>
+            </div>
+            <div style={{ flexShrink: 0 }}>
+              {status?.enabled ? (
+                <span style={{
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: '6px',
+                  padding: '3px 10px',
+                  borderRadius: '20px',
+                  fontSize: '11.5px',
+                  fontWeight: 600,
+                  backgroundColor: '#ecfdf5',
+                  color: '#065f46',
+                  border: '1px solid #a7f3d0',
+                  whiteSpace: 'nowrap',
+                }}>
+                  <span style={{ width: '6px', height: '6px', borderRadius: '50%', backgroundColor: '#059669' }} />
+                  Active
+                </span>
+              ) : (
+                <span style={{
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  padding: '3px 10px',
+                  borderRadius: '20px',
+                  fontSize: '11.5px',
+                  fontWeight: 600,
+                  backgroundColor: '#f1f5f9',
+                  color: '#475569',
+                  border: '1px solid #e2e8f0',
+                  whiteSpace: 'nowrap',
+                }}>
+                  Disabled
+                </span>
+              )}
             </div>
           </div>
-          <div>
-            {status?.enabled ? (
-              <span style={{
-                display: 'inline-flex',
-                alignItems: 'center',
-                gap: '6px',
-                padding: '4px 12px',
-                borderRadius: '20px',
-                fontSize: '12px',
-                fontWeight: 600,
-                backgroundColor: '#ecfdf5',
-                color: '#065f46',
-                border: '1px solid #a7f3d0',
-              }}>
-                <span style={{ width: '6px', height: '6px', borderRadius: '50%', backgroundColor: '#059669' }} />
-                Active
-              </span>
-            ) : (
-              <span style={{
-                display: 'inline-flex',
-                alignItems: 'center',
-                padding: '4px 12px',
-                borderRadius: '20px',
-                fontSize: '12px',
-                fontWeight: 600,
-                backgroundColor: '#f1f5f9',
-                color: '#475569',
-                border: '1px solid #e2e8f0',
-              }}>
-                Disabled
-              </span>
-            )}
-          </div>
+          <p style={{ fontSize: '12.5px', color: '#64748b', margin: 0, lineHeight: 1.45, textAlign: 'justify' }}>
+            Protect your account with an extra verification step using Google Authenticator or Microsoft Authenticator.
+          </p>
         </div>
 
-        <div style={{ padding: '24px' }}>
+        <div style={{ padding: '16px' }}>
           {loading ? (
             <div style={{ fontSize: '13px', color: '#94a3b8', padding: '16px 0' }}>Checking MFA status...</div>
           ) : status?.enabled ? (
@@ -425,7 +426,7 @@ export default function SecuritySettingsPage() {
                       maxWidth: '520px',
                     }}>
                       <div style={{ fontSize: '13px', fontWeight: 700, color: '#991b1b' }}>Confirm Disabling 2FA</div>
-                      <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '12px' }}>
+                      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(180px, 1fr))', gap: '12px' }}>
                         <div>
                           <label style={{ display: 'block', fontSize: '12px', fontWeight: 600, color: '#334155', marginBottom: '4px' }}>
                             Your Password
@@ -511,7 +512,7 @@ export default function SecuritySettingsPage() {
             </div>
           ) : isStaffOrUploader ? (
             <div style={{ display: 'flex', flexDirection: 'column', gap: '14px' }}>
-              <p style={{ fontSize: '13px', color: '#475569', margin: 0, lineHeight: 1.5 }}>
+              <p style={{ fontSize: '13px', color: '#475569', margin: 0, lineHeight: 1.5, textAlign: 'justify' }}>
                 Two-Factor Authentication (TOTP) is centrally managed by your organization's administrators.
               </p>
               {status?.mandatory ? (
@@ -543,7 +544,7 @@ export default function SecuritySettingsPage() {
             </div>
           ) : (
             <div style={{ display: 'flex', flexDirection: 'column', gap: '14px' }}>
-              <p style={{ fontSize: '13px', color: '#475569', margin: 0, lineHeight: 1.5 }}>
+              <p style={{ fontSize: '13px', color: '#475569', margin: 0, lineHeight: 1.5, textAlign: 'justify' }}>
                 You have not enabled two-factor authentication on your account yet. When enabled, signing in will require your password and a temporary verification code from your mobile device.
               </p>
               <div>
@@ -554,10 +555,13 @@ export default function SecuritySettingsPage() {
                     backgroundColor: '#2563eb',
                     color: '#ffffff',
                     border: 'none',
-                    padding: '10px 20px',
-                    fontSize: '13px',
+                    padding: '10px 16px',
+                    fontSize: '12.5px',
                     fontWeight: 600,
                     borderRadius: '8px',
+                    width: '100%',
+                    maxWidth: '300px',
+                    whiteSpace: 'nowrap',
                     cursor: 'pointer',
                     boxShadow: '0 2px 8px rgba(37,99,235,0.25)',
                   }}
@@ -577,16 +581,16 @@ export default function SecuritySettingsPage() {
           borderRadius: '14px',
           border: '1px solid #e2e8f0',
           boxShadow: '0 1px 3px rgba(0,0,0,0.05)',
-          padding: '24px',
+          padding: '16px',
           marginBottom: '24px',
         }}>
           <div style={{ display: 'flex', flexDirection: 'column', gap: '20px' }}>
-            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: '16px' }}>
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: '12px' }}>
               <div>
-                <h2 style={{ fontSize: '17px', fontWeight: 600, color: '#0f172a', margin: '0 0 4px 0' }}>
+                <h2 style={{ fontSize: '15.5px', fontWeight: 600, color: '#0f172a', margin: '0 0 4px 0' }}>
                   Company MFA Enforcement Policy
                 </h2>
-                <p style={{ fontSize: '13px', color: '#64748b', margin: 0 }}>
+                <p style={{ fontSize: '12.5px', color: '#64748b', margin: 0, lineHeight: 1.45, textAlign: 'justify' }}>
                   Require all employees and staff members across all branches of your enterprise to configure and use 2FA.
                 </p>
               </div>
@@ -617,7 +621,7 @@ export default function SecuritySettingsPage() {
                 <h3 style={{ fontSize: '15px', fontWeight: 600, color: '#0f172a', margin: '0 0 4px 0' }}>
                   Branch MFA Delegation
                 </h3>
-                <p style={{ fontSize: '13px', color: '#64748b', margin: 0 }}>
+                <p style={{ fontSize: '12.5px', color: '#64748b', margin: 0, lineHeight: 1.45, textAlign: 'justify' }}>
                   Allow Branch Administrators to manage and mandate MFA policies for their assigned branches independently.
                 </p>
               </div>
@@ -645,15 +649,15 @@ export default function SecuritySettingsPage() {
           borderRadius: '14px',
           border: '1px solid #e2e8f0',
           boxShadow: '0 1px 3px rgba(0,0,0,0.05)',
-          padding: '24px',
+          padding: '16px',
           marginBottom: '24px',
         }}>
-          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: '16px' }}>
+          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: '12px' }}>
             <div>
-              <h2 style={{ fontSize: '17px', fontWeight: 600, color: '#0f172a', margin: '0 0 4px 0' }}>
+              <h2 style={{ fontSize: '15.5px', fontWeight: 600, color: '#0f172a', margin: '0 0 4px 0' }}>
                 Branch MFA Policy
               </h2>
-              <p style={{ fontSize: '13px', color: '#64748b', margin: 0 }}>
+              <p style={{ fontSize: '12.5px', color: '#64748b', margin: 0, lineHeight: 1.45, textAlign: 'justify' }}>
                 Manage two-factor authentication requirement for all staff members assigned to your branch.
               </p>
               {branchPolicy?.is_locked_by_higher_policy && (

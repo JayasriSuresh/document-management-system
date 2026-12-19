@@ -687,7 +687,7 @@ export default function InvoicesPage() {
           <h2 className="page-title" style={{ fontSize: '20px', fontWeight: 700, margin: 0, color: '#0f172a', letterSpacing: '-0.01em' }}>
             Generated Invoices
           </h2>
-          <div style={{ display: 'inline-flex', background: '#f1f5f9', padding: 3, borderRadius: 7, border: '1px solid #e2e8f0', gap: 2 }}>
+          <div className="invoice-tabs-bar" style={{ display: 'inline-flex', background: '#f1f5f9', padding: 3, borderRadius: 7, border: '1px solid #e2e8f0', gap: 2 }}>
             <button
               type="button"
               onClick={() => setActiveTab('all')}
@@ -742,7 +742,7 @@ export default function InvoicesPage() {
           </div>
         </div>
 
-        <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+        <div className="invoice-summary-bar" style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
           <div style={{ fontSize: 12, color: '#475569', backgroundColor: '#ffffff', border: '1px solid #e2e8f0', borderRadius: 8, padding: '5px 11px' }}>
             Billed Value: <strong style={{ color: '#ef233c' }}>{formatCurrency(totalBilledValue)}</strong>
             {pendingCount > 0 && <span style={{ marginLeft: 8, color: '#d97706', fontWeight: 600 }}>· {pendingCount} Pending</span>}
@@ -980,7 +980,7 @@ export default function InvoicesPage() {
             )}
           </div>
 
-          <div className="win-cmd-group">
+          <div className="win-cmd-group invoice-filter-controls">
             <select
               value={statusFilter}
               onChange={(e) => setStatusFilter(e.target.value)}
