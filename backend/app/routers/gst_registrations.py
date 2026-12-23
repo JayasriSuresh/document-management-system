@@ -24,14 +24,11 @@ router = APIRouter(prefix="/api/gst-registrations", tags=["gst_registrations"])
 @requires(GST_REGISTRATION_VIEW)
 def list_gst_registrations(
     db: Session = Depends(get_db),
-    ctx: AuthContext = Depends(get_auth_context),
+    ctx: AuthContext = Depends(require_permission(GST_REGISTRATION_VIEW)),
 ):
     """List all GST registrations belonging to the current user's company."""
     if isinstance(ctx, MasterAdminContext):
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Resource not found")
-
-    if GST_REGISTRATION_VIEW not in ctx.permissions:
-        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Permission denied")
 
     registrations = (
         db.query(GstRegistration)
@@ -47,14 +44,11 @@ def list_gst_registrations(
 def create_gst_registration(
     data: GstRegistrationCreate,
     db: Session = Depends(get_db),
-    ctx: AuthContext = Depends(get_auth_context),
+    ctx: AuthContext = Depends(require_permission(GST_REGISTRATION_MANAGE)),
 ):
     """Create a new GST registration for the company after strict checksum and state validation."""
     if isinstance(ctx, MasterAdminContext):
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Resource not found")
-
-    if GST_REGISTRATION_MANAGE not in ctx.permissions:
-        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Permission denied")
 
     cleaned_gstin = data.gstin.strip().upper()
     is_valid, err_msg = validate_gstin(cleaned_gstin)
@@ -119,14 +113,11 @@ def create_gst_registration(
 def get_gst_registration(
     reg_id: int,
     db: Session = Depends(get_db),
-    ctx: AuthContext = Depends(get_auth_context),
+    ctx: AuthContext = Depends(require_permission(GST_REGISTRATION_VIEW)),
 ):
     """Retrieve a specific company GST registration."""
     if isinstance(ctx, MasterAdminContext):
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Resource not found")
-
-    if GST_REGISTRATION_VIEW not in ctx.permissions:
-        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Permission denied")
 
     reg = (
         db.query(GstRegistration)
@@ -145,14 +136,11 @@ def update_gst_registration(
     reg_id: int,
     data: GstRegistrationUpdate,
     db: Session = Depends(get_db),
-    ctx: AuthContext = Depends(get_auth_context),
+    ctx: AuthContext = Depends(require_permission(GST_REGISTRATION_MANAGE)),
 ):
     """Update non-identifying fields of a GST registration."""
     if isinstance(ctx, MasterAdminContext):
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Resource not found")
-
-    if GST_REGISTRATION_MANAGE not in ctx.permissions:
-        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Permission denied")
 
     reg = (
         db.query(GstRegistration)

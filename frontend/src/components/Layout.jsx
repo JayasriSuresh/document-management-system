@@ -2,6 +2,7 @@ import React, { useState, useEffect } from 'react';
 import { useAuth } from '../context/AuthContext';
 import { useNavigate, NavLink, Outlet, useLocation } from 'react-router-dom';
 import { api } from '../api';
+import AuthenticatedImage from './AuthenticatedImage';
 import { ProfileAvatarModal, UserAvatarBadge } from './ProfileAvatarControl';
 
 // Professional SVG Icons
@@ -255,6 +256,24 @@ export default function Layout() {
 
   const isCompanyAdmin = user?.role === 'GLOBAL_ADMIN';
   const isBranchAdmin = user?.role === 'ADMIN';
+  const canViewBranchDashboard = !isCompanyAdmin && hasPermission('branch.view');
+  const canViewBranchUsers = !isCompanyAdmin && hasPermission('user.view_branch');
+  const canRequestRoleChange = !isCompanyAdmin && hasPermission('role.request_change');
+  const canCompanyProfile = isCompanyAdmin || hasPermission('company.view');
+  const canCompanyBranches = isCompanyAdmin || hasPermission('branch.create') || hasPermission('branch.edit');
+  const canCompanyUsers = isCompanyAdmin || hasPermission('user.view');
+  const canCompanyRoles = isCompanyAdmin || hasPermission('role.create') || hasPermission('role.approve_request');
+  const canCompanyDocTypes = isCompanyAdmin || hasPermission('document_type.view');
+  const canCompanyTemplates = isCompanyAdmin || hasPermission('template.view');
+  const canCompanyAi = isCompanyAdmin || hasPermission('ai.settings.view');
+  const canCompanyAiUsage = isCompanyAdmin || hasPermission('ai.usage.view');
+  const canCompanySecurity = isCompanyAdmin || hasPermission('mfa.manage_company');
+  const canCompanyAudit = isCompanyAdmin || hasPermission('audit.view_company');
+  const hasCompanyOrgSection = canCompanyProfile || canCompanyBranches;
+  const hasCompanyAccessSection = canCompanyUsers || canCompanyRoles;
+  const hasCompanyAiSection = canCompanyDocTypes || canCompanyTemplates || canCompanyAi || canCompanyAiUsage;
+  const hasCompanySecuritySection = isCompanyAdmin || canCompanySecurity || canCompanyAudit;
+  const showOverviewSection = isCompanyAdmin || canViewBranchDashboard;
 
   return (
     <div className="app-shell">
@@ -324,14 +343,16 @@ export default function Layout() {
         <div className="sidebar-brand">
           {user?.company_logo_url ? (
             <div className="sidebar-company-logo-wrapper">
-              <img
+              <AuthenticatedImage
                 src={user.company_logo_url}
                 alt={user?.company_display_name || user?.company_name || 'Company'}
                 className="sidebar-company-logo-img"
                 onError={(e) => {
-                  e.currentTarget.style.display = 'none';
-                  const fallback = e.currentTarget.parentElement?.querySelector('.sidebar-company-logo-fallback');
-                  if (fallback) fallback.style.display = 'flex';
+                  if (e?.currentTarget) {
+                    e.currentTarget.style.display = 'none';
+                    const fallback = e.currentTarget.parentElement?.querySelector('.sidebar-company-logo-fallback');
+                    if (fallback) fallback.style.display = 'flex';
+                  }
                 }}
               />
               <div className="sidebar-company-logo sidebar-company-logo-fallback" style={{ display: 'none' }}>
@@ -373,8 +394,8 @@ export default function Layout() {
 
         {/* Navigation items by section */}
         <nav className="sidebar-nav" role="navigation">
-          {/* 1. OVERVIEW SECTION (Company Admin & Branch Admin) */}
-          {(isCompanyAdmin || isBranchAdmin) && (
+          {/* 1. OVERVIEW SECTION (Company Admin & Branch Dashboard Permission) */}
+          {showOverviewSection && (
             <>
               <span className="nav-section-label">OVERVIEW</span>
               {isCompanyAdmin && (
@@ -386,7 +407,7 @@ export default function Layout() {
                   Dashboard
                 </NavLink>
               )}
-              {isBranchAdmin && (
+              {canViewBranchDashboard && (
                 <NavLink
                   to="/branch-dashboard"
                   className={({ isActive }) => `nav-link${isActive ? ' active' : ''}`}
@@ -399,7 +420,7 @@ export default function Layout() {
           )}
 
           {/* 2. OPERATIONS SECTION (All Roles based on verified permissions) */}
-          <span className="nav-section-label" style={{ marginTop: (isCompanyAdmin || isBranchAdmin) ? '6px' : '0' }}>
+          <span className="nav-section-label" style={{ marginTop: showOverviewSection ? '6px' : '0' }}>
             OPERATIONS
           </span>
 
@@ -423,7 +444,7 @@ export default function Layout() {
             </NavLink>
           )}
 
-          {(isBranchAdmin || hasPermission('document.approve_submission')) && (
+          {hasPermission('document.approve_submission') && (
             <NavLink
               to="/branch/pending-uploads"
               className={({ isActive }) => `nav-link${isActive ? ' active' : ''}`}
@@ -461,231 +482,271 @@ export default function Layout() {
             </NavLink>
           )}
 
-          {isBranchAdmin && (
+          {(canViewBranchUsers || canRequestRoleChange) && (
             <>
               <span className="nav-section-label" style={{ marginTop: '8px' }}>ACCESS MANAGEMENT</span>
-              <NavLink
-                to="/branch/users"
-                className={({ isActive }) => `nav-link${isActive ? ' active' : ''}`}
-                style={{ justifyContent: 'space-between' }}
-              >
-                <div style={{ display: 'flex', alignItems: 'center', gap: '0.625rem' }}>
-                  <span className="nav-icon"><IconUserManagement /></span>
-                  User Management
-                </div>
-                {pendingMfaResetsCount > 0 && (
-                  <span
-                    style={{
-                      backgroundColor: location.pathname === '/branch/users' ? '#dc2626' : '#e2e8f0',
-                      color: location.pathname === '/branch/users' ? '#ffffff' : '#475569',
-                      fontSize: '11px',
-                      fontWeight: 700,
-                      padding: '1px 7px',
-                      borderRadius: '10px',
-                    }}
-                    title={`${pendingMfaResetsCount} pending MFA reset request${pendingMfaResetsCount === 1 ? '' : 's'}`}
-                  >
-                    {pendingMfaResetsCount}
-                  </span>
-                )}
-              </NavLink>
-              <NavLink
-                to="/branch/role-requests"
-                className={({ isActive }) => `nav-link${isActive ? ' active' : ''}`}
-              >
-                <span className="nav-icon"><IconAudit /></span>
-                Role Requests
-              </NavLink>
+              {canViewBranchUsers && (
+                <NavLink
+                  to="/branch/users"
+                  className={({ isActive }) => `nav-link${isActive ? ' active' : ''}`}
+                  style={{ justifyContent: 'space-between' }}
+                >
+                  <div style={{ display: 'flex', alignItems: 'center', gap: '0.625rem' }}>
+                    <span className="nav-icon"><IconUserManagement /></span>
+                    User Management
+                  </div>
+                  {pendingMfaResetsCount > 0 && (
+                    <span
+                      style={{
+                        backgroundColor: location.pathname === '/branch/users' ? '#dc2626' : '#e2e8f0',
+                        color: location.pathname === '/branch/users' ? '#ffffff' : '#475569',
+                        fontSize: '11px',
+                        fontWeight: 700,
+                        padding: '1px 7px',
+                        borderRadius: '10px',
+                      }}
+                      title={`${pendingMfaResetsCount} pending MFA reset request${pendingMfaResetsCount === 1 ? '' : 's'}`}
+                    >
+                      {pendingMfaResetsCount}
+                    </span>
+                  )}
+                </NavLink>
+              )}
+              {canRequestRoleChange && (
+                <NavLink
+                  to="/branch/role-requests"
+                  className={({ isActive }) => `nav-link${isActive ? ' active' : ''}`}
+                >
+                  <span className="nav-icon"><IconAudit /></span>
+                  Role Requests
+                </NavLink>
+              )}
             </>
           )}
 
-          {/* 3. COMPANY MANAGEMENT SECTIONS (Company Admin Only) */}
-          {isCompanyAdmin && (
+          {/* 3. COMPANY MANAGEMENT SECTIONS (Company Admin or Delegated Company Role) */}
+          {hasCompanyOrgSection && (
             <>
               <span className="nav-section-label" style={{ marginTop: '8px' }}>ORGANIZATION</span>
 
-              <NavLink
-                to="/company/profile"
-                className={({ isActive }) => `nav-link${isActive ? ' active' : ''}`}
-              >
-                <span className="nav-icon"><IconCompanyProfile /></span>
-                Company Profile
-              </NavLink>
+              {canCompanyProfile && (
+                <NavLink
+                  to="/company/profile"
+                  className={({ isActive }) => `nav-link${isActive ? ' active' : ''}`}
+                >
+                  <span className="nav-icon"><IconCompanyProfile /></span>
+                  Company Profile
+                </NavLink>
+              )}
 
-              <NavLink
-                to="/company/branches"
-                className={({ isActive }) => `nav-link${isActive ? ' active' : ''}`}
-                style={{ justifyContent: 'space-between' }}
-              >
-                <div style={{ display: 'flex', alignItems: 'center', gap: '0.625rem' }}>
-                  <span className="nav-icon"><IconBranchManagement /></span>
-                  Branch Management
-                </div>
-                {branchesCount > 0 && (
-                  <span
-                    style={{
-                      backgroundColor: location.pathname === '/company/branches' ? '#fecaca' : '#e2e8f0',
-                      color: location.pathname === '/company/branches' ? '#b91c1c' : '#64748b',
-                      fontSize: '11px',
-                      fontWeight: 700,
-                      padding: '2px 7px',
-                      borderRadius: '10px',
-                    }}
-                  >
-                    {branchesCount}
-                  </span>
-                )}
-              </NavLink>
+              {canCompanyBranches && (
+                <NavLink
+                  to="/company/branches"
+                  className={({ isActive }) => `nav-link${isActive ? ' active' : ''}`}
+                  style={{ justifyContent: 'space-between' }}
+                >
+                  <div style={{ display: 'flex', alignItems: 'center', gap: '0.625rem' }}>
+                    <span className="nav-icon"><IconBranchManagement /></span>
+                    Branch Management
+                  </div>
+                  {branchesCount > 0 && (
+                    <span
+                      style={{
+                        backgroundColor: location.pathname === '/company/branches' ? '#fecaca' : '#e2e8f0',
+                        color: location.pathname === '/company/branches' ? '#b91c1c' : '#64748b',
+                        fontSize: '11px',
+                        fontWeight: 700,
+                        padding: '2px 7px',
+                        borderRadius: '10px',
+                      }}
+                    >
+                      {branchesCount}
+                    </span>
+                  )}
+                </NavLink>
+              )}
+            </>
+          )}
 
+          {hasCompanyAccessSection && (
+            <>
               <span className="nav-section-label" style={{ marginTop: '8px' }}>ACCESS MANAGEMENT</span>
 
-              <NavLink
-                to="/company/users"
-                className={({ isActive }) => `nav-link${isActive ? ' active' : ''}`}
-                style={{ justifyContent: 'space-between' }}
-              >
-                <div style={{ display: 'flex', alignItems: 'center', gap: '0.625rem' }}>
-                  <span className="nav-icon"><IconUserManagement /></span>
-                  User Management
-                </div>
-                {pendingMfaResetsCount > 0 && (
-                  <span
-                    style={{
-                      backgroundColor: location.pathname === '/company/users' ? '#dc2626' : '#e2e8f0',
-                      color: location.pathname === '/company/users' ? '#ffffff' : '#475569',
-                      fontSize: '11px',
-                      fontWeight: 700,
-                      padding: '1px 7px',
-                      borderRadius: '10px',
-                    }}
-                    title={`${pendingMfaResetsCount} pending MFA reset request${pendingMfaResetsCount === 1 ? '' : 's'}`}
+              {canCompanyUsers && (
+                <NavLink
+                  to="/company/users"
+                  className={({ isActive }) => `nav-link${isActive ? ' active' : ''}`}
+                  style={{ justifyContent: 'space-between' }}
+                >
+                  <div style={{ display: 'flex', alignItems: 'center', gap: '0.625rem' }}>
+                    <span className="nav-icon"><IconUserManagement /></span>
+                    User Management
+                  </div>
+                  {pendingMfaResetsCount > 0 && (
+                    <span
+                      style={{
+                        backgroundColor: location.pathname === '/company/users' ? '#dc2626' : '#e2e8f0',
+                        color: location.pathname === '/company/users' ? '#ffffff' : '#475569',
+                        fontSize: '11px',
+                        fontWeight: 700,
+                        padding: '1px 7px',
+                        borderRadius: '10px',
+                      }}
+                      title={`${pendingMfaResetsCount} pending MFA reset request${pendingMfaResetsCount === 1 ? '' : 's'}`}
+                    >
+                      {pendingMfaResetsCount}
+                    </span>
+                  )}
+                </NavLink>
+              )}
+
+              {canCompanyRoles && (
+                <>
+                  <NavLink
+                    to="/company/roles"
+                    className={({ isActive }) => `nav-link${isActive ? ' active' : ''}`}
                   >
-                    {pendingMfaResetsCount}
-                  </span>
-                )}
-              </NavLink>
+                    <span className="nav-icon"><IconPersonalSecurity /></span>
+                    Roles &amp; Permissions
+                  </NavLink>
 
-              <NavLink
-                to="/company/roles"
-                className={({ isActive }) => `nav-link${isActive ? ' active' : ''}`}
-              >
-                <span className="nav-icon"><IconPersonalSecurity /></span>
-                Roles &amp; Permissions
-              </NavLink>
-
-              <NavLink
-                to="/company/role-assignments"
-                className={({ isActive }) => `nav-link${isActive ? ' active' : ''}`}
-              >
-                <span className="nav-icon"><IconUserManagement /></span>
-                User Role Assignments
-              </NavLink>
-
-              <NavLink
-                to="/company/role-requests"
-                className={({ isActive }) => `nav-link${isActive ? ' active' : ''}`}
-                style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}
-              >
-                <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
-                  <span className="nav-icon"><IconAudit /></span>
-                  Role Requests
-                </div>
-                {pendingRoleRequestsCount > 0 && (
-                  <span
-                    style={{
-                      backgroundColor: '#ef233c',
-                      color: '#ffffff',
-                      fontSize: '11px',
-                      fontWeight: 700,
-                      padding: '2px 7px',
-                      borderRadius: '10px',
-                    }}
+                  <NavLink
+                    to="/company/role-assignments"
+                    className={({ isActive }) => `nav-link${isActive ? ' active' : ''}`}
                   >
-                    {pendingRoleRequestsCount}
-                  </span>
-                )}
-              </NavLink>
+                    <span className="nav-icon"><IconUserManagement /></span>
+                    User Role Assignments
+                  </NavLink>
 
+                  <NavLink
+                    to="/company/role-requests"
+                    className={({ isActive }) => `nav-link${isActive ? ' active' : ''}`}
+                    style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}
+                  >
+                    <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
+                      <span className="nav-icon"><IconAudit /></span>
+                      Role Requests
+                    </div>
+                    {pendingRoleRequestsCount > 0 && (
+                      <span
+                        style={{
+                          backgroundColor: '#ef233c',
+                          color: '#ffffff',
+                          fontSize: '11px',
+                          fontWeight: 700,
+                          padding: '2px 7px',
+                          borderRadius: '10px',
+                        }}
+                      >
+                        {pendingRoleRequestsCount}
+                      </span>
+                    )}
+                  </NavLink>
+                </>
+              )}
+            </>
+          )}
+
+          {hasCompanyAiSection && (
+            <>
               <span className="nav-section-label" style={{ marginTop: '8px' }}>AI &amp; TEMPLATES</span>
 
-              <NavLink
-                to="/company/document-types"
-                className={({ isActive }) => `nav-link${isActive ? ' active' : ''}`}
-              >
-                <span className="nav-icon"><IconTemplates /></span>
-                Document Types
-              </NavLink>
+              {canCompanyDocTypes && (
+                <NavLink
+                  to="/company/document-types"
+                  className={({ isActive }) => `nav-link${isActive ? ' active' : ''}`}
+                >
+                  <span className="nav-icon"><IconTemplates /></span>
+                  Document Types
+                </NavLink>
+              )}
 
-              <NavLink
-                to="/company/templates"
-                className={({ isActive }) => `nav-link${isActive ? ' active' : ''}`}
-              >
-                <span className="nav-icon"><IconTemplates /></span>
-                Extraction Templates
-              </NavLink>
+              {canCompanyTemplates && (
+                <NavLink
+                  to="/company/templates"
+                  className={({ isActive }) => `nav-link${isActive ? ' active' : ''}`}
+                >
+                  <span className="nav-icon"><IconTemplates /></span>
+                  Extraction Templates
+                </NavLink>
+              )}
 
-              <NavLink
-                to="/company/ai"
-                className={({ isActive }) => `nav-link${isActive ? ' active' : ''}`}
-              >
-                <span className="nav-icon"><IconAI /></span>
-                AI & Providers
-              </NavLink>
+              {canCompanyAi && (
+                <NavLink
+                  to="/company/ai"
+                  className={({ isActive }) => `nav-link${isActive ? ' active' : ''}`}
+                >
+                  <span className="nav-icon"><IconAI /></span>
+                  AI & Providers
+                </NavLink>
+              )}
 
-              <NavLink
-                to="/company/ai-usage"
-                className={({ isActive }) => `nav-link${isActive ? ' active' : ''}`}
-              >
-                <span className="nav-icon"><IconCost /></span>
-                AI Usage & Cost
-              </NavLink>
+              {canCompanyAiUsage && (
+                <NavLink
+                  to="/company/ai-usage"
+                  className={({ isActive }) => `nav-link${isActive ? ' active' : ''}`}
+                >
+                  <span className="nav-icon"><IconCost /></span>
+                  AI Usage & Cost
+                </NavLink>
+              )}
+            </>
+          )}
 
+          {hasCompanySecuritySection && (
+            <>
               <span className="nav-section-label" style={{ marginTop: '8px' }}>SECURITY &amp; MONITORING</span>
 
-              <NavLink
-                to="/company/security"
-                className={({ isActive }) => `nav-link${isActive ? ' active' : ''}`}
-              >
-                <span className="nav-icon"><IconCompanySecurity /></span>
-                Company Security
-              </NavLink>
+              {canCompanySecurity && (
+                <NavLink
+                  to="/company/security"
+                  className={({ isActive }) => `nav-link${isActive ? ' active' : ''}`}
+                >
+                  <span className="nav-icon"><IconCompanySecurity /></span>
+                  Company Security
+                </NavLink>
+              )}
 
-              <NavLink
-                to="/company/jobs"
-                className={({ isActive }) => `nav-link${isActive ? ' active' : ''}`}
-                style={{ justifyContent: 'space-between' }}
-              >
-                <div style={{ display: 'flex', alignItems: 'center', gap: '0.625rem' }}>
-                  <span className="nav-icon"><IconJobs /></span>
-                  Background Jobs
-                </div>
-                {failedJobsCount > 0 && (
-                  <span
-                    title={`${failedJobsCount} failed background processing ${failedJobsCount === 1 ? 'job' : 'jobs'} remaining`}
-                    style={{
-                      backgroundColor: '#ef4444',
-                      color: '#ffffff',
-                      fontSize: '11px',
-                      fontWeight: 700,
-                      minWidth: '20px',
-                      textAlign: 'center',
-                      padding: '2px 6px',
-                      borderRadius: '999px',
-                      lineHeight: 1.2,
-                    }}
-                  >
-                    {failedJobsCount > 9 ? '9+' : failedJobsCount}
-                  </span>
-                )}
-              </NavLink>
+              {isCompanyAdmin && (
+                <NavLink
+                  to="/company/jobs"
+                  className={({ isActive }) => `nav-link${isActive ? ' active' : ''}`}
+                  style={{ justifyContent: 'space-between' }}
+                >
+                  <div style={{ display: 'flex', alignItems: 'center', gap: '0.625rem' }}>
+                    <span className="nav-icon"><IconJobs /></span>
+                    Background Jobs
+                  </div>
+                  {failedJobsCount > 0 && (
+                    <span
+                      title={`${failedJobsCount} failed background processing ${failedJobsCount === 1 ? 'job' : 'jobs'} remaining`}
+                      style={{
+                        backgroundColor: '#ef4444',
+                        color: '#ffffff',
+                        fontSize: '11px',
+                        fontWeight: 700,
+                        minWidth: '20px',
+                        textAlign: 'center',
+                        padding: '2px 6px',
+                        borderRadius: '999px',
+                        lineHeight: 1.2,
+                      }}
+                    >
+                      {failedJobsCount > 9 ? '9+' : failedJobsCount}
+                    </span>
+                  )}
+                </NavLink>
+              )}
 
-              <NavLink
+              {canCompanyAudit && (
+                <NavLink
                 to="/company/audit-logs"
                 className={({ isActive }) => `nav-link${isActive ? ' active' : ''}`}
               >
                 <span className="nav-icon"><IconAudit /></span>
                 Audit Logs
               </NavLink>
+              )}
             </>
           )}
 

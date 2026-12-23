@@ -18,9 +18,14 @@ export default function BranchProtectedRoute({ children }) {
     return <Navigate to="/login" replace />;
   }
 
-  // Staff and Uploaders are not authorized -> stay inside workspace, redirect to /documents
-  const isBranchAdmin = user.role === 'ADMIN' || user.role === 'GLOBAL_ADMIN' || hasPermission('user.view_branch');
-  if (!isBranchAdmin) {
+  // Allow Branch/Company Admins or users with delegated branch management/approval permissions
+  const hasBranchAccess =
+    user.role === 'ADMIN' ||
+    user.role === 'GLOBAL_ADMIN' ||
+    hasPermission('user.view_branch') ||
+    hasPermission('role.request_change') ||
+    hasPermission('document.approve_submission');
+  if (!hasBranchAccess) {
     return <Navigate to="/documents" replace />;
   }
 

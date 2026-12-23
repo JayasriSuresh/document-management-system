@@ -319,7 +319,7 @@ export default function BranchRbacPage({ defaultTab = 'requests' }) {
               onChange={(e) => { setSearch(e.target.value); setUsersPage(1); }}
               placeholder="Search name or email..."
               aria-label="Search branch users"
-              style={{ padding: '0.45rem 0.7rem', border: '1px solid #cbd5e1', borderRadius: '6px', minWidth: '210px' }}
+              style={{ padding: '0.45rem 0.7rem', border: '1px solid #cbd5e1', borderRadius: '6px', flex: '1 1 200px', minWidth: 0, width: '100%', boxSizing: 'border-box' }}
             />
             <select value={branchFilter} onChange={(e) => { setBranchFilter(e.target.value); setUsersPage(1); }} aria-label="Filter by authorized branch" style={{ padding: '0.45rem 0.6rem', border: '1px solid #cbd5e1', borderRadius: '6px' }}>
               <option value="">All Authorized Branches</option>
@@ -343,10 +343,10 @@ export default function BranchRbacPage({ defaultTab = 'requests' }) {
           ) : users.length === 0 ? (
             <div style={{ padding: '2rem', textAlign: 'center', color: '#64748b' }}>No users found in your authorized branches.</div>
           ) : (
-            <div style={{ overflowX: 'auto' }}>
-              <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '0.8125rem' }}>
+            <div style={{ overflowX: 'auto', WebkitOverflowScrolling: 'touch' }}>
+              <table style={{ width: '100%', minWidth: '640px', borderCollapse: 'collapse', fontSize: '0.8125rem' }}>
                 <thead>
-                  <tr style={{ textAlign: 'left', borderBottom: '1px solid #e2e8f0', color: '#64748b' }}>
+                  <tr style={{ textAlign: 'left', borderBottom: '1px solid #e2e8f0', color: '#64748b', whiteSpace: 'nowrap' }}>
                     <th style={{ padding: '0.55rem 0.75rem' }}>User</th>
                     <th style={{ padding: '0.55rem 0.75rem' }}>Current Role</th>
                     <th style={{ padding: '0.55rem 0.75rem' }}>Assignment Status</th>
@@ -450,9 +450,9 @@ export default function BranchRbacPage({ defaultTab = 'requests' }) {
           )}
         </div>
       ) : (
-        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(380px, 1fr))', gap: '1.5rem', alignItems: 'start' }}>
+        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(360px, 100%), 1fr))', gap: '1.25rem', alignItems: 'start' }}>
           {/* Submit Role Change Request */}
-          <div style={{ backgroundColor: '#ffffff', border: '1px solid #e2e8f0', borderRadius: '12px', padding: '1.5rem', boxShadow: '0 1px 3px rgba(15, 23, 42, 0.05)' }}>
+          <div className="storage-card-body" style={{ backgroundColor: '#ffffff', border: '1px solid #e2e8f0', borderRadius: '12px', padding: '1.25rem', boxShadow: '0 1px 3px rgba(15, 23, 42, 0.05)', minWidth: 0, boxSizing: 'border-box' }}>
             <div style={{ marginBottom: '1.1rem', paddingBottom: '0.85rem', borderBottom: '1px solid #f1f5f9' }}>
               <h2 style={{ margin: 0, fontSize: '16px', fontWeight: 700, color: '#0f172a' }}>Submit Role Change Request</h2>
               <p style={{ margin: '4px 0 0', fontSize: '12.5px', color: '#64748b' }}>
@@ -562,7 +562,7 @@ export default function BranchRbacPage({ defaultTab = 'requests' }) {
 
                   <div style={{ border: '1px solid #e2e8f0', borderRadius: '10px', overflow: 'hidden', backgroundColor: '#ffffff' }}>
                     <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', padding: '0.65rem 0.85rem', backgroundColor: '#f8fafc', borderBottom: '1px solid #e2e8f0', gap: '0.5rem', flexWrap: 'wrap' }}>
-                      <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
+                      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '0.5rem', width: '100%' }}>
                         <span style={{ fontSize: '12.5px', fontWeight: 600, color: '#334155' }}>
                           Requested Branch Permissions
                         </span>
@@ -571,6 +571,8 @@ export default function BranchRbacPage({ defaultTab = 'requests' }) {
                           borderRadius: '999px',
                           fontSize: '11px',
                           fontWeight: 700,
+                          whiteSpace: 'nowrap',
+                          flexShrink: 0,
                           backgroundColor: reqForm.requested_permissions.length >= 3 ? '#dcfce7' : '#fef3c7',
                           color: reqForm.requested_permissions.length >= 3 ? '#166534' : '#92400e',
                         }}>
@@ -583,7 +585,7 @@ export default function BranchRbacPage({ defaultTab = 'requests' }) {
                         onChange={(e) => setBranchPermSearch(e.target.value)}
                         placeholder="Search permissions..."
                         aria-label="Search branch permission catalogue"
-                        style={{ padding: '0.35rem 0.65rem', border: '1px solid #cbd5e1', borderRadius: '6px', fontSize: '12px', backgroundColor: '#ffffff', minWidth: '180px' }}
+                        style={{ padding: '0.35rem 0.65rem', border: '1px solid #cbd5e1', borderRadius: '6px', fontSize: '12px', backgroundColor: '#ffffff', flex: '1 1 180px', minWidth: 0, width: '100%', boxSizing: 'border-box' }}
                       />
                     </div>
                     {branchPermsLoading ? (
@@ -658,7 +660,7 @@ export default function BranchRbacPage({ defaultTab = 'requests' }) {
               <div style={{ display: 'flex', justifyContent: 'flex-end', paddingTop: '0.25rem' }}>
                 <button
                   type="submit"
-                  className="btn btn-primary"
+                  className="btn btn-primary mobile-full-btn"
                   style={{ padding: '0.6rem 1.35rem', borderRadius: '8px', fontWeight: 600, fontSize: '13px' }}
                   disabled={
                     submittingReq ||
@@ -673,7 +675,7 @@ export default function BranchRbacPage({ defaultTab = 'requests' }) {
           </div>
 
           {/* My Submitted Requests History */}
-          <div style={{ backgroundColor: '#ffffff', border: '1px solid #e2e8f0', borderRadius: '12px', padding: '1.5rem', boxShadow: '0 1px 3px rgba(15, 23, 42, 0.05)', display: 'flex', flexDirection: 'column', gap: '1rem' }}>
+          <div className="storage-card-body" style={{ backgroundColor: '#ffffff', border: '1px solid #e2e8f0', borderRadius: '12px', padding: '1.25rem', boxShadow: '0 1px 3px rgba(15, 23, 42, 0.05)', display: 'flex', flexDirection: 'column', gap: '1rem', minWidth: 0, boxSizing: 'border-box' }}>
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', paddingBottom: '0.85rem', borderBottom: '1px solid #f1f5f9' }}>
               <h2 style={{ margin: 0, fontSize: '16px', fontWeight: 700, color: '#0f172a' }}>My Submitted Requests</h2>
               <span style={{ padding: '2px 10px', borderRadius: '999px', backgroundColor: '#f1f5f9', color: '#334155', fontSize: '12px', fontWeight: 700 }}>

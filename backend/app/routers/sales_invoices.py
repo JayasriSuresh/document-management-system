@@ -122,6 +122,7 @@ def _build_sales_invoice_out(db: Session, invoice: Invoice) -> SalesInvoiceOut:
             description=item.description,
             hsn_sac_code=item.hsn_sac_code,
             item_type=item.item_type,
+            classification=item.item_type,
             quantity=item.quantity,
             unit=item.unit,
             unit_price=item.unit_price,
@@ -189,9 +190,14 @@ def _build_sales_invoice_out(db: Session, invoice: Invoice) -> SalesInvoiceOut:
         supplier_gstin=gst_reg.gstin if gst_reg else invoice.seller_gstin or "",
         supplier_legal_name=gst_reg.legal_name if gst_reg else invoice.seller_name or "",
         place_of_supply=sales.place_of_supply,
+        place_of_supply_state_code=sales.place_of_supply_state_code,
         place_of_supply_state_name=pos_state_name,
+        billing_address_id=sales.billing_address_id,
+        shipping_address_id=sales.shipping_address_id,
         billing_address=billing_addr_dict,
         shipping_address=shipping_addr_dict,
+        invoice_type=invoice.invoice_type,
+        payment_terms=getattr(sales, "payment_terms", None),
         taxable_amount=invoice.taxable_amount or Decimal("0.00"),
         cgst_amount=invoice.cgst_amount or Decimal("0.00"),
         sgst_amount=invoice.sgst_amount or Decimal("0.00"),
@@ -200,7 +206,7 @@ def _build_sales_invoice_out(db: Session, invoice: Invoice) -> SalesInvoiceOut:
         grand_total=invoice.grand_total or Decimal("0.00"),
         currency=invoice.currency or "INR",
         notes=invoice.notes,
-        terms_and_conditions=None,
+        terms_and_conditions=getattr(sales, "terms_and_conditions", None),
         pdf_filename=invoice.pdf_filename,
         pdf_sha256=sales.pdf_sha256,
         created_by=invoice.created_by,
@@ -258,6 +264,7 @@ def preview_tax(
             description=line.description,
             hsn_sac_code=line.hsn_sac_code,
             item_type=line.item_type,
+            classification=line.item_type,
             quantity=line.quantity,
             unit=line.unit,
             unit_price=line.unit_price,
@@ -303,7 +310,7 @@ def preview_tax(
 def create_draft(
     data: SalesInvoiceDraftCreate,
     db: Session = Depends(get_db),
-    ctx: AuthContext = Depends(get_auth_context),
+    ctx: AuthContext = Depends(require_permission(INVOICE_SALES_CREATE)),
 ):
     """Create a new sales invoice draft."""
     invoice = create_sales_invoice_draft(db, ctx, data)
@@ -575,7 +582,7 @@ def get_draft_preview_page(
 def get_sales_invoice(
     invoice_id: int,
     db: Session = Depends(get_db),
-    ctx: AuthContext = Depends(get_auth_context),
+    ctx: AuthContext = Depends(require_permission(INVOICE_SALES_VIEW)),
 ):
     """Retrieve full details of a sales invoice."""
     invoice = (
@@ -585,8 +592,6 @@ def get_sales_invoice(
     )
     if not invoice or invoice.kind != "generated":
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Sales invoice not found")
-
-    DocumentAccessPolicy.verify_invoice_access(ctx, INVOICE_SALES_VIEW, invoice)
 
     DocumentAccessPolicy.verify_invoice_access(ctx, INVOICE_SALES_VIEW, invoice)
     return _build_sales_invoice_out(db, invoice)
@@ -600,7 +605,7 @@ def update_draft(
     invoice_id: int,
     data: SalesInvoiceDraftUpdate,
     db: Session = Depends(get_db),
-    ctx: AuthContext = Depends(get_auth_context),
+    ctx: AuthContext = Depends(require_permission(INVOICE_SALES_EDIT)),
 ):
     """Update fields and recalculate totals for an existing draft."""
     invoice = update_sales_invoice_draft(db, ctx, invoice_id, data)
@@ -613,7 +618,7 @@ def update_draft(
 def discard_draft(
     invoice_id: int,
     db: Session = Depends(get_db),
-    ctx: AuthContext = Depends(get_auth_context),
+    ctx: AuthContext = Depends(require_permission(INVOICE_SALES_DISCARD)),
 ):
     """Soft-discard an unissued draft."""
     discard_sales_invoice_draft(db, ctx, invoice_id)
@@ -627,7 +632,7 @@ def get_sales_invoice_pdf(
     download: bool = Query(False),
     token: Optional[str] = Query(None),
     db: Session = Depends(get_db),
-    ctx: AuthContext = Depends(get_auth_context),
+    ctx: AuthContext = Depends(require_permission(INVOICE_SALES_VIEW)),
 ):
     """Serve or download the approved sales invoice PDF."""
     if isinstance(ctx, MasterAdminContext):
@@ -688,7 +693,7 @@ def get_sales_invoice_pdf(
 def submit_draft(
     invoice_id: int,
     db: Session = Depends(get_db),
-    ctx: AuthContext = Depends(get_auth_context),
+    ctx: AuthContext = Depends(require_permission(INVOICE_SALES_SUBMIT)),
 ):
     """Submit a draft for approval."""
     invoice = submit_sales_invoice_for_approval(db, ctx, invoice_id)
@@ -701,7 +706,7 @@ def approve_and_issue(
     invoice_id: int,
     data: Optional[SalesInvoiceApprovalInput] = None,
     db: Session = Depends(get_db),
-    ctx: AuthContext = Depends(get_auth_context),
+    ctx: AuthContext = Depends(require_permission(INVOICE_SALES_APPROVE)),
 ):
     """
     Approve and issue invoice: allocates invoice number, renders immutable PDF,
@@ -718,10 +723,16 @@ def reject_to_draft(
     invoice_id: int,
     data: Optional[SalesInvoiceApprovalInput] = None,
     db: Session = Depends(get_db),
-    ctx: AuthContext = Depends(get_auth_context),
+    ctx: AuthContext = Depends(require_permission(INVOICE_SALES_APPROVE)),
 ):
     """Reject a submitted invoice back to draft status."""
-    rejection_notes = data.notes if data else None
+    raw_reason = (data.notes or data.reason) if data else None
+    rejection_notes = raw_reason.strip() if isinstance(raw_reason, str) and raw_reason.strip() else None
+    if not rejection_notes:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="Rejection reason is required.",
+        )
     invoice = reject_sales_invoice(db, ctx, invoice_id, rejection_notes=rejection_notes)
     return _build_sales_invoice_out(db, invoice)
 
@@ -732,7 +743,7 @@ def cancel_invoice(
     invoice_id: int,
     data: SalesInvoiceCancelInput,
     db: Session = Depends(get_db),
-    ctx: AuthContext = Depends(get_auth_context),
+    ctx: AuthContext = Depends(require_permission(INVOICE_SALES_CANCEL)),
 ):
     """Cancel an approved outbound sales invoice."""
     invoice = cancel_sales_invoice(db, ctx, invoice_id, reason=data.reason)

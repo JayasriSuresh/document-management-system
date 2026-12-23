@@ -27,8 +27,11 @@ export default function CompanyDossierView({
       try {
         const [compData, onbData, storData] = await Promise.all([
           api.getCompanyDetail(companyId),
-          api.getCompanyOnboardingDossier(companyId).catch(() => null),
-          api.getAdminCompanyStorage(companyId).catch(() => null),
+          api.getCompanyOnboardingDossier(companyId).catch((err) => {
+            if (err?.status === 404) return null;
+            throw err;
+          }),
+          api.getAdminCompanyStorage(companyId),
         ]);
         setCompany(compData);
         setOnboarding(onbData);

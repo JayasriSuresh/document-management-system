@@ -196,9 +196,9 @@ export default function SalesInvoiceEditorPage() {
             }
             setGstRegistrationId(invData.gst_registration_id || (gsts[0]?.id || ''));
             setCustomerId(invData.customer_id || '');
-            setBillingAddressId(invData.billing_address_id || '');
-            setShippingAddressId(invData.shipping_address_id || '');
-            setPosStateCode(invData.place_of_supply_state_code || '33');
+            setBillingAddressId(invData.billing_address_id ?? invData.billing_address?.id ?? '');
+            setShippingAddressId(invData.shipping_address_id ?? invData.shipping_address?.id ?? '');
+            setPosStateCode(invData.place_of_supply_state_code || invData.place_of_supply || '33');
             setPosStateName(invData.place_of_supply_state_name || 'Tamil Nadu');
             if (invData.invoice_date) setInvoiceDate(invData.invoice_date);
             if (invData.invoice_type) setInvoiceType(invData.invoice_type);
@@ -217,7 +217,7 @@ export default function SalesInvoiceEditorPage() {
                   unit_price: parseFloat(it.unit_price) || 0,
                   discount_amount: parseFloat(it.discount_amount) || 0,
                   gst_rate: parseFloat(it.gst_rate) || 18,
-                  classification: it.classification || 'goods',
+                  classification: it.item_type || it.classification || 'goods',
                 }))
               );
             }
@@ -291,16 +291,15 @@ export default function SalesInvoiceEditorPage() {
     // Filter valid items
     const validItems = items
       .filter((it) => it.description.trim() && parseFloat(it.unit_price) >= 0)
-      .map((it, idx) => ({
-        item_order: idx + 1,
+      .map((it) => ({
         description: it.description,
-        hsn_sac: it.hsn_sac,
+        hsn_sac_code: it.hsn_sac || null,
+        item_type: it.classification || 'goods',
         quantity: parseFloat(it.quantity) || 1,
         unit: it.unit || 'nos',
         unit_price: parseFloat(it.unit_price) || 0,
         discount_amount: parseFloat(it.discount_amount) || 0,
         gst_rate: parseFloat(it.gst_rate) || 0,
-        classification: it.classification || 'goods',
       }));
 
     if (validItems.length === 0) {
@@ -311,14 +310,14 @@ export default function SalesInvoiceEditorPage() {
     setPreviewLoading(true);
     try {
       const res = await api.previewSalesTax({
-        seller_state_code: sellerState,
-        place_of_supply_state_code: posStateCode || '33',
+        supplier_state_code: sellerState,
+        place_of_supply: posStateCode || '33',
         items: validItems,
         apply_round_off: false,
       });
       setTaxPreview(res);
     } catch (err) {
-      console.warn('Tax preview failed:', err.message);
+      setErrorMsg(err.message || 'Tax preview calculation failed.');
     } finally {
       setPreviewLoading(false);
     }
@@ -509,6 +508,7 @@ export default function SalesInvoiceEditorPage() {
           item_order: idx + 1,
           description: it.description,
           hsn_sac_code: it.hsn_sac || null,
+          item_type: it.classification || 'goods',
           quantity: parseFloat(it.quantity) || 1,
           unit: it.unit || 'nos',
           unit_price: parseFloat(it.unit_price) || 0,
@@ -606,6 +606,7 @@ export default function SalesInvoiceEditorPage() {
           item_order: idx + 1,
           description: it.description,
           hsn_sac_code: it.hsn_sac || null,
+          item_type: it.classification || 'goods',
           quantity: parseFloat(it.quantity) || 1,
           unit: it.unit || 'nos',
           unit_price: parseFloat(it.unit_price) || 0,

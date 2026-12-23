@@ -11,6 +11,27 @@ export function getRoleLandingDestination(user, tab = null) {
   if (tab === 'trash') return '/documents?tab=trash';
   if (user.role === 'MASTER_ADMIN') return '/admin/companies';
   if (user.role === 'GLOBAL_ADMIN') return '/company/dashboard';
+
+  if (Array.isArray(user.permissions)) {
+    const perms = user.permissions;
+    if (perms.includes('document.view_own') || perms.includes('document.view_branch') || perms.includes('document.view_company')) {
+      return '/documents';
+    }
+    if (perms.includes('document.upload') || perms.includes('document.upload_submit')) {
+      return '/upload';
+    }
+    if (perms.includes('invoice.view')) {
+      return '/invoices';
+    }
+    if (perms.includes('document.approve_submission')) {
+      return '/branch/pending-uploads';
+    }
+    if (perms.includes('branch.view')) {
+      return '/branch-dashboard';
+    }
+    return '/security';
+  }
+
   if (user.role === 'UPLOADER') return '/upload';
   return '/documents';
 }

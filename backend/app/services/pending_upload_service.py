@@ -446,8 +446,17 @@ class PendingUploadService:
                     document_type=selected_cdt.extraction_template_type,
                 )
                 resolved_tpl_version_id = resolved_v.id
+            except HTTPException:
+                raise
             except Exception as te:
-                logger.warning("Could not resolve template version '%s' on approval: %s", selected_cdt.extraction_template_type, te)
+                logger.error(
+                    "Required template resolution failed on pending upload approval sub_id=%s template_type=%s: %s",
+                    sub.id, selected_cdt.extraction_template_type, type(te).__name__,
+                )
+                raise HTTPException(
+                    status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                    detail=f"Required extraction template '{selected_cdt.extraction_template_type}' could not be resolved.",
+                )
 
         try:
             doc = Document(

@@ -58,19 +58,16 @@ export function canViewFolders(user, hasPermission) {
 
 export function canManageFolders(user, hasPermission) {
   if (!user || isMasterAdmin(user)) return false;
-  if (!isGlobalAdmin(user) && !isBranchAdmin(user)) return false;
   return hasPerm(user, hasPermission, 'folder.manage');
 }
 
 export function canMoveDocuments(user, hasPermission) {
   if (!user || isMasterAdmin(user)) return false;
-  if (!isGlobalAdmin(user) && !isBranchAdmin(user)) return false;
   return hasPerm(user, hasPermission, 'document.move_folder');
 }
 
 export function canCopyDocuments(user, hasPermission) {
   if (!user || isMasterAdmin(user)) return false;
-  if (!isGlobalAdmin(user) && !isBranchAdmin(user)) return false;
   return hasPerm(user, hasPermission, 'document.copy');
 }
 

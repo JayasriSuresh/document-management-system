@@ -214,6 +214,27 @@ export default function DocumentViewPage() {
   // Review & Edit state
   const [isEditing, setIsEditing] = useState(false);
   const [mobileActionsOpen, setMobileActionsOpen] = useState(false);
+  const mobileActionsRef = useRef(null);
+
+  useEffect(() => {
+    if (!mobileActionsOpen) return;
+    const handleOutside = (e) => {
+      if (mobileActionsRef.current && !mobileActionsRef.current.contains(e.target)) {
+        setMobileActionsOpen(false);
+      }
+    };
+    const handleEsc = (e) => {
+      if (e.key === 'Escape') setMobileActionsOpen(false);
+    };
+    document.addEventListener('mousedown', handleOutside);
+    document.addEventListener('touchstart', handleOutside);
+    document.addEventListener('keydown', handleEsc);
+    return () => {
+      document.removeEventListener('mousedown', handleOutside);
+      document.removeEventListener('touchstart', handleOutside);
+      document.removeEventListener('keydown', handleEsc);
+    };
+  }, [mobileActionsOpen]);
   const [saving, setSaving] = useState(false);
   const [approving, setApproving] = useState(false);
   const [reprocessing, setReprocessing] = useState(false);
@@ -651,13 +672,13 @@ export default function DocumentViewPage() {
 
   const canReprocess = !doc?.deleted_at &&
     (doc?.ocr_status === 'COMPLETED' || doc?.ocr_status === 'FAILED') &&
-    (hasPermission('document.reprocess') || user?.role === 'GLOBAL_ADMIN' || user?.role === 'ADMIN' || doc?.uploaded_by === user?.id);
+    (hasPermission('document.reprocess') || user?.role === 'GLOBAL_ADMIN' || user?.role === 'ADMIN');
 
   const canDelete = !doc?.deleted_at &&
-    (hasPermission('document.delete') || user?.role === 'GLOBAL_ADMIN' || user?.role === 'ADMIN' || doc?.uploaded_by === user?.id);
+    (hasPermission('document.delete') || user?.role === 'GLOBAL_ADMIN' || user?.role === 'ADMIN');
 
   const canRestore = Boolean(doc?.deleted_at) &&
-    (hasPermission('document.restore') || user?.role === 'GLOBAL_ADMIN' || user?.role === 'ADMIN');
+    (hasPermission('document.delete') || user?.role === 'GLOBAL_ADMIN' || user?.role === 'ADMIN');
 
   const canReclassify = !doc?.deleted_at &&
     (hasPermission('document.classify') || user?.role === 'GLOBAL_ADMIN' || user?.role === 'ADMIN');
@@ -779,121 +800,130 @@ export default function DocumentViewPage() {
         <div className="doc-header-main-row">
           {/* Left: Identity & Metadata */}
           <div className="doc-header-identity">
-            <div className="doc-header-title-group">
+            <div className="doc-header-title-group" style={{ flexDirection: 'column', alignItems: 'flex-start', gap: '6px' }}>
               <h1 className="doc-header-title">{displayTitle}</h1>
 
-              {/* Status Badge */}
-              {doc?.storage_status === 'automatically_deleted' ? (
-                <span
-                  className="status-badge"
-                  style={{ backgroundColor: '#fef2f2', color: '#991b1b', border: '1px solid #fecaca' }}
-                >
-                  Automatically Deleted
-                </span>
-              ) : isApproved ? (
-                <span className="status-badge status-completed">
-                  Approved
-                </span>
-              ) : extraction?.status === 'needs_review' ? (
-                <span className="status-badge status-processing">
-                  Needs Review
-                </span>
-              ) : (
-                <span className={`status-badge ${statusInfo.cls}`}>
-                  {statusInfo.label}
-                </span>
-              )}
+              <div className="filter-pills-row" style={{ display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap', maxWidth: '100%' }}>
+                {/* Status Badge */}
+                {doc?.storage_status === 'automatically_deleted' ? (
+                  <span
+                    className="status-badge"
+                    style={{ backgroundColor: '#fef2f2', color: '#991b1b', border: '1px solid #fecaca', whiteSpace: 'nowrap', flexShrink: 0 }}
+                  >
+                    Automatically Deleted
+                  </span>
+                ) : isApproved ? (
+                  <span className="status-badge status-completed" style={{ whiteSpace: 'nowrap', flexShrink: 0 }}>
+                    Approved
+                  </span>
+                ) : extraction?.status === 'needs_review' ? (
+                  <span className="status-badge status-processing" style={{ whiteSpace: 'nowrap', flexShrink: 0 }}>
+                    Needs Review
+                  </span>
+                ) : (
+                  <span className={`status-badge ${statusInfo.cls}`} style={{ whiteSpace: 'nowrap', flexShrink: 0 }}>
+                    {statusInfo.label}
+                  </span>
+                )}
 
-              {/* Company Document Type Badge */}
-              {doc.document_type_name && (
-                <span
-                  style={{
-                    fontSize: '0.75rem',
-                    fontWeight: 700,
-                    background: doc.document_type_is_active === false ? '#f1f5f9' : '#fff1f2',
-                    color: doc.document_type_is_active === false ? '#475569' : '#9f1239',
-                    border: doc.document_type_is_active === false ? '1px solid #cbd5e1' : '1px solid #fecdd3',
-                    padding: '0.2rem 0.55rem',
-                    borderRadius: '4px',
-                    display: 'inline-flex',
-                    alignItems: 'center',
-                  }}
-                >
-                  {doc.document_type_name}{doc.document_type_is_active === false ? ' (Inactive)' : ''}
-                </span>
-              )}
-
-              {/* Invoice Type Badge */}
-              {doc.invoice_type && (
-                <span
-                  style={{
-                    fontSize: '0.75rem',
-                    fontWeight: 700,
-                    background: '#fef2f2',
-                    color: '#b91c1c',
-                    border: '1px solid #fecaca',
-                    padding: '0.2rem 0.55rem',
-                    borderRadius: '4px',
-                    display: 'inline-flex',
-                    alignItems: 'center',
-                  }}
-                >
-                  {doc.invoice_type}
-                </span>
-              )}
-            </div>
-
-            <div className="doc-header-meta">
-              <span style={{ fontWeight: 500, color: '#334155' }}>{doc.original_filename}</span>
-              <span>•</span>
-              <button
-                type="button"
-                onClick={() => navigate(doc.folder_id ? `/documents?folder_id=${doc.folder_id}` : '/documents?unfiled=true')}
-                style={{
-                  border: '1px solid #cbd5e1',
-                  background: '#f8fafc',
-                  color: '#0f172a',
-                  borderRadius: '4px',
-                  padding: '1px 7px',
-                  fontSize: '0.75rem',
-                  fontWeight: 600,
-                  cursor: 'pointer',
-                }}
-                title={doc.folder_id ? `Open folder ${doc.folder_name || doc.folder_id}` : 'Open Unfiled documents'}
-              >
-                {doc.folder_name ? `📁 ${doc.folder_name}` : (doc.folder_id ? `📁 Folder #${doc.folder_id}` : '🗂️ Unfiled')}
-              </button>
-              {doc.copied_from_document_id && (
-                <>
-                  <span>•</span>
-                  <button
-                    type="button"
-                    onClick={() => navigate(`/documents/${doc.copied_from_document_id}`)}
+                {/* Company Document Type Badge */}
+                {doc.document_type_name && (
+                  <span
                     style={{
-                      border: 'none',
-                      background: '#eff6ff',
-                      color: '#1d4ed8',
-                      borderRadius: '4px',
-                      padding: '1px 7px',
-                      fontSize: '0.75rem',
+                      fontSize: '0.72rem',
                       fontWeight: 600,
-                      cursor: 'pointer',
+                      background: '#f1f5f9',
+                      color: doc.document_type_is_active === false ? '#64748b' : '#334155',
+                      border: '1px solid #cbd5e1',
+                      padding: '0.18rem 0.55rem',
+                      borderRadius: '4px',
+                      display: 'inline-flex',
+                      alignItems: 'center',
+                      whiteSpace: 'nowrap',
+                      flexShrink: 0,
                     }}
                   >
-                    Copied from Doc #{doc.copied_from_document_id}
-                  </button>
-                </>
-              )}
-              <span>•</span>
-              <span>{formatBytes(doc.file_size)}</span>
-              <span>•</span>
-              <span>Uploaded {formatDate(doc.created_at)}</span>
-              {doc.uploader_name && (
-                <>
-                  <span>•</span>
-                  <span>By {doc.uploader_name}</span>
-                </>
-              )}
+                    {doc.document_type_name}{doc.document_type_is_active === false ? ' (Inactive)' : ''}
+                  </span>
+                )}
+
+                {/* Invoice Type Badge */}
+                {doc.invoice_type && (
+                  <span
+                    style={{
+                      fontSize: '0.72rem',
+                      fontWeight: 600,
+                      background: '#eff6ff',
+                      color: '#1d4ed8',
+                      border: '1px solid #bfdbfe',
+                      padding: '0.18rem 0.55rem',
+                      borderRadius: '4px',
+                      display: 'inline-flex',
+                      alignItems: 'center',
+                      whiteSpace: 'nowrap',
+                      flexShrink: 0,
+                    }}
+                  >
+                    {doc.invoice_type}
+                  </span>
+                )}
+              </div>
+            </div>
+
+            <div className="doc-header-meta" style={{ flexDirection: 'column', alignItems: 'flex-start', gap: '4px' }}>
+              <div style={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: '6px' }}>
+                <span style={{ fontWeight: 500, color: '#334155', wordBreak: 'break-word' }}>{doc.original_filename}</span>
+                <span>•</span>
+                <button
+                  type="button"
+                  onClick={() => navigate(doc.folder_id ? `/documents?folder_id=${doc.folder_id}` : '/documents?unfiled=true')}
+                  style={{
+                    border: '1px solid #cbd5e1',
+                    background: '#f8fafc',
+                    color: '#0f172a',
+                    borderRadius: '4px',
+                    padding: '1px 7px',
+                    fontSize: '0.75rem',
+                    fontWeight: 600,
+                    cursor: 'pointer',
+                  }}
+                  title={doc.folder_id ? `Open folder ${doc.folder_name || doc.folder_id}` : 'Open Unfiled documents'}
+                >
+                  {doc.folder_name ? `📁 ${doc.folder_name}` : (doc.folder_id ? `📁 Folder #${doc.folder_id}` : '🗂️ Unfiled')}
+                </button>
+                {doc.copied_from_document_id && (
+                  <>
+                    <span>•</span>
+                    <button
+                      type="button"
+                      onClick={() => navigate(`/documents/${doc.copied_from_document_id}`)}
+                      style={{
+                        border: 'none',
+                        background: '#eff6ff',
+                        color: '#1d4ed8',
+                        borderRadius: '4px',
+                        padding: '1px 7px',
+                        fontSize: '0.75rem',
+                        fontWeight: 600,
+                        cursor: 'pointer',
+                      }}
+                    >
+                      Copied from Doc #{doc.copied_from_document_id}
+                    </button>
+                  </>
+                )}
+                <span>•</span>
+                <span>{formatBytes(doc.file_size)}</span>
+              </div>
+              <div style={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: '6px' }}>
+                <span>Uploaded {formatDate(doc.created_at)}</span>
+                {doc.uploader_name && (
+                  <>
+                    <span>•</span>
+                    <span>By {doc.uploader_name}</span>
+                  </>
+                )}
+              </div>
             </div>
           </div>
 
@@ -1009,19 +1039,21 @@ export default function DocumentViewPage() {
                     disabled={approving}
                     style={{ fontSize: '0.8125rem' }}
                   >
-                    {approving ? 'Approving…' : hasErrors ? 'Override & Approve' : 'Approve Extraction'}
+                    {approving ? 'Approving…' : hasErrors ? 'Approve with Warnings' : 'Approve Extraction'}
                   </button>
                 )}
 
-                <button
-                  type="button"
-                  className="btn btn-secondary"
-                  onClick={() => setViewMode(viewMode === 'standardised' ? 'original' : 'standardised')}
-                  title="Toggle between Original Document and Standardised Invoice Copy"
-                  style={{ fontSize: '0.8125rem' }}
-                >
-                  {viewMode === 'standardised' ? 'Original Document' : 'Standardised Invoice'}
-                </button>
+                {isApproved && (
+                  <button
+                    type="button"
+                    className="btn btn-secondary"
+                    onClick={() => setViewMode(viewMode === 'standardised' ? 'original' : 'standardised')}
+                    title="Toggle between Original Document and Standardised Invoice Copy"
+                    style={{ fontSize: '0.8125rem' }}
+                  >
+                    {viewMode === 'standardised' ? 'Original Document' : 'Standardised Invoice'}
+                  </button>
+                )}
               </>
             )}
 
@@ -1079,9 +1111,9 @@ export default function DocumentViewPage() {
                       }
                     }}
                     disabled={approving}
-                    style={{ fontSize: '0.8125rem', flex: 1, whiteSpace: 'nowrap' }}
+                    style={{ fontSize: '0.8125rem', flex: 1, minWidth: 0, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}
                   >
-                    {approving ? 'Approving…' : hasErrors ? 'Override & Approve' : 'Approve Extraction'}
+                    {approving ? 'Approving…' : hasErrors ? 'Approve with Warnings' : 'Approve Extraction'}
                   </button>
                 )}
 
@@ -1090,22 +1122,46 @@ export default function DocumentViewPage() {
                     type="button"
                     className="btn btn-secondary"
                     onClick={() => setIsEditing(true)}
-                    style={{ fontSize: '0.8125rem', whiteSpace: 'nowrap' }}
+                    style={{ fontSize: '0.8125rem', whiteSpace: 'nowrap', flexShrink: 0 }}
                   >
                     Edit Fields
                   </button>
                 )}
 
-                {(canMoveHere || canCopyHere || canReclassify || canReprocess || doc.ocr_status === 'COMPLETED' || canDelete) && (
-                  <div style={{ position: 'relative', marginLeft: doc.ocr_status === 'COMPLETED' && !isApproved ? 0 : 'auto' }}>
+                {(canMoveHere || canCopyHere || canReclassify || canReprocess || doc.ocr_status === 'COMPLETED' || canDelete) && (() => {
+                  const isActionsAlone = !(doc.ocr_status === 'COMPLETED' && !isApproved);
+                  return (
+                  <div
+                    ref={mobileActionsRef}
+                    style={{
+                      position: 'relative',
+                      flexShrink: 0,
+                      width: isActionsAlone ? '100%' : 'auto',
+                    }}
+                  >
                     <button
                       type="button"
-                      className="btn btn-secondary"
+                      className="btn"
                       onClick={() => setMobileActionsOpen((v) => !v)}
-                      style={{ fontSize: '0.8125rem', whiteSpace: 'nowrap', display: 'inline-flex', alignItems: 'center', gap: '4px' }}
+                      style={{
+                        width: isActionsAlone ? '100%' : 'auto',
+                        justifyContent: 'center',
+                        fontSize: '0.8125rem',
+                        fontWeight: 600,
+                        whiteSpace: 'nowrap',
+                        display: 'inline-flex',
+                        alignItems: 'center',
+                        gap: '6px',
+                        backgroundColor: isActionsAlone
+                          ? (mobileActionsOpen ? '#d90429' : '#ef233c')
+                          : (mobileActionsOpen ? '#ffe4e6' : '#fff1f2'),
+                        color: isActionsAlone ? '#ffffff' : '#d90429',
+                        border: isActionsAlone ? '1px solid #d90429' : '1px solid #fecdd3',
+                        borderRadius: '8px',
+                      }}
                     >
                       <span>Actions</span>
-                      <span style={{ fontSize: '10px', opacity: 0.7 }}>▾</span>
+                      <span style={{ fontSize: '10px', opacity: 0.85 }}>{mobileActionsOpen ? '▴' : '▾'}</span>
                     </button>
 
                     {mobileActionsOpen && (
@@ -1113,17 +1169,19 @@ export default function DocumentViewPage() {
                         style={{
                           position: 'absolute',
                           right: 0,
+                          left: isActionsAlone ? 0 : 'auto',
                           top: 'calc(100% + 6px)',
-                          minWidth: '190px',
+                          minWidth: isActionsAlone ? '100%' : '190px',
                           backgroundColor: '#ffffff',
                           border: '1px solid #e2e8f0',
                           borderRadius: '10px',
-                          boxShadow: '0 10px 25px -5px rgba(15, 23, 42, 0.14)',
+                          boxShadow: '0 10px 25px -5px rgba(15, 23, 42, 0.16)',
                           padding: '6px',
                           zIndex: 60,
                           display: 'flex',
                           flexDirection: 'column',
                           gap: '2px',
+                          boxSizing: 'border-box',
                         }}
                       >
                         {canMoveHere && (
@@ -1167,7 +1225,7 @@ export default function DocumentViewPage() {
                             {reprocessing ? 'Reprocessing…' : 'Re-process OCR'}
                           </button>
                         )}
-                        {doc.ocr_status === 'COMPLETED' && (
+                        {doc.ocr_status === 'COMPLETED' && isApproved && (
                           <button
                             type="button"
                             onClick={() => { setMobileActionsOpen(false); setViewMode(viewMode === 'standardised' ? 'original' : 'standardised'); }}
@@ -1189,7 +1247,8 @@ export default function DocumentViewPage() {
                       </div>
                     )}
                   </div>
-                )}
+                  );
+                })()}
               </>
             )}
           </div>
@@ -1211,7 +1270,7 @@ export default function DocumentViewPage() {
               <span>Original Document</span>
             </button>
 
-            {doc?.ocr_status === 'COMPLETED' && (
+            {doc?.ocr_status === 'COMPLETED' && isApproved && (
               <button
                 type="button"
                 className={`doc-inspector-tab-btn ${viewMode === 'standardised' ? 'active' : ''}`}
@@ -1615,9 +1674,13 @@ export default function DocumentViewPage() {
 
                 {/* OCR Processing / Failed Notice */}
                 {doc.ocr_status === 'FAILED' && (
-                  <div className="alert alert-error" style={{ margin: 0 }}>
-                    <div style={{ fontWeight: 700, marginBottom: '0.25rem' }}>OCR Processing Failed</div>
-                    <div style={{ fontSize: '0.825rem' }}>{doc.ocr_text || 'OCR pipeline could not extract text from this document.'}</div>
+                  <div className="alert alert-error" style={{ margin: 0, display: 'flex', flexDirection: 'column', alignItems: 'flex-start', gap: '0.25rem' }}>
+                    <div style={{ fontWeight: 700 }}>OCR Processing Failed</div>
+                    <div style={{ fontSize: '0.825rem', lineHeight: 1.45 }}>
+                      {(doc.ocr_text || '').includes('AI_PROVIDER_UNAVAILABLE')
+                        ? 'The AI extraction service is temporarily unavailable or could not be reached. Please try re-processing in a moment.'
+                        : (doc.ocr_text || 'OCR pipeline could not extract text from this document.')}
+                    </div>
                     {doc.ocr_text && doc.ocr_text.includes('consent') && (
                       <div style={{ marginTop: '0.5rem', fontSize: '0.8rem', background: '#ffffff', padding: '0.5rem', borderRadius: '4px', color: '#991b1b' }}>
                         💡 <strong>Action Required:</strong> A Company Administrator must grant external AI consent in <strong>Company Admin → AI &amp; Providers</strong> before reprocessing.
@@ -2533,7 +2596,7 @@ export default function DocumentViewPage() {
                     onClick={() => setShowDetails(!showDetails)}
                   >
                     <span className="accordion-title">
-                      ℹ️ Technical Document Details &amp; Checksums
+                      ℹ️ Document Details
                     </span>
                     <span style={{ fontSize: '0.8rem', color: '#64748b' }}>
                       {showDetails ? '▲ Hide' : '▼ View Technical Details'}
@@ -2562,30 +2625,6 @@ export default function DocumentViewPage() {
                           <>
                             <dt style={{ fontWeight: 600, color: 'var(--text-muted)', fontSize: '0.75rem' }}>Page Count</dt>
                             <dd style={{ margin: 0, fontSize: '0.8125rem' }}>{doc.page_count}</dd>
-                          </>
-                        )}
-
-                        {doc.sha256 && (
-                          <>
-                            <dt style={{ fontWeight: 600, color: 'var(--text-muted)', fontSize: '0.75rem' }}>SHA-256 Hash</dt>
-                            <dd style={{ margin: 0, fontSize: '0.8125rem', display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: '0.4rem', minWidth: 0 }}>
-                              <span style={{ fontFamily: 'monospace', fontSize: '0.75rem', wordBreak: 'break-all', backgroundColor: '#f8fafc', padding: '0.2rem 0.4rem', borderRadius: '4px', border: '1px solid #e2e8f0', maxWidth: '100%' }}>
-                                {doc.sha256}
-                              </span>
-                              <button
-                                type="button"
-                                className="btn btn-ghost"
-                                style={{ padding: '0.15rem 0.45rem', fontSize: '0.72rem', flexShrink: 0, whiteSpace: 'nowrap' }}
-                                onClick={() => {
-                                  navigator.clipboard.writeText(doc.sha256);
-                                  setCopiedHash(true);
-                                  setTimeout(() => setCopiedHash(false), 2000);
-                                }}
-                                title="Copy SHA-256 Checksum"
-                              >
-                                {copiedHash ? '✓ Copied' : '📋 Copy'}
-                              </button>
-                            </dd>
                           </>
                         )}
 
@@ -2783,7 +2822,7 @@ export default function DocumentViewPage() {
                 <div className="extracted-section-header">
                   <h3 className="extracted-section-title">
                     <IconInfoCircle />
-                    <span>Technical Document Details &amp; Checksums</span>
+                    <span>Document Details</span>
                   </h3>
                 </div>
                 <dl className="info-list" style={{ display: 'grid', gridTemplateColumns: '140px 1fr', gap: '0.75rem 1rem', margin: 0 }}>
@@ -2810,30 +2849,6 @@ export default function DocumentViewPage() {
                     <>
                       <dt style={{ fontWeight: 600, color: 'var(--text-muted)', fontSize: '0.75rem', textTransform: 'uppercase' }}>Page Count</dt>
                       <dd style={{ margin: 0, fontSize: '0.84rem' }}>{doc.page_count}</dd>
-                    </>
-                  )}
-
-                  {doc.sha256 && (
-                    <>
-                      <dt style={{ fontWeight: 600, color: 'var(--text-muted)', fontSize: '0.75rem', textTransform: 'uppercase' }}>SHA-256 Hash</dt>
-                      <dd style={{ margin: 0, fontSize: '0.84rem', display: 'flex', alignItems: 'center', gap: '0.5rem', flexWrap: 'wrap', minWidth: 0 }}>
-                        <span style={{ fontFamily: 'monospace', fontSize: '0.78rem', wordBreak: 'break-all', backgroundColor: '#f8fafc', padding: '0.2rem 0.4rem', borderRadius: '4px', border: '1px solid #e2e8f0', maxWidth: '100%', boxSizing: 'border-box' }}>
-                          {doc.sha256}
-                        </span>
-                        <button
-                          type="button"
-                          className="btn btn-secondary btn-sm"
-                          style={{ padding: '0.15rem 0.45rem', fontSize: '0.75rem', fontWeight: 600 }}
-                          onClick={() => {
-                            navigator.clipboard.writeText(doc.sha256);
-                            setCopiedHash(true);
-                            setTimeout(() => setCopiedHash(false), 2000);
-                          }}
-                          title="Copy SHA-256 Checksum"
-                        >
-                          {copiedHash ? '✓ Copied' : '📋 Copy'}
-                        </button>
-                      </dd>
                     </>
                   )}
 
@@ -3126,10 +3141,10 @@ export default function DocumentViewPage() {
             }}
           >
             <h3 style={{ fontSize: '1.1rem', fontWeight: 700, margin: '0 0 0.5rem 0', color: '#b91c1c' }}>
-              ⚠️ Override Validation Errors &amp; Approve
+              ⚠️ Approve with Validation Warnings
             </h3>
             <p style={{ fontSize: '0.84rem', color: '#64748b', margin: '0 0 1rem 0', lineHeight: 1.45 }}>
-              This document contains active validation errors (e.g. calculation mismatch). To approve and finalize extraction anyway, please provide an authoritative audit justification.
+              This document contains active validation warnings (e.g. calculation mismatch). To approve and unlock Standardised Invoice generation anyway, please provide an audit justification.
             </p>
 
             <textarea
@@ -3162,7 +3177,7 @@ export default function DocumentViewPage() {
                 onClick={() => handleApprove(true)}
                 style={{ backgroundColor: '#dc2626', borderColor: '#dc2626' }}
               >
-                {approving ? 'Overriding…' : 'Confirm Override & Approve'}
+                {approving ? 'Approving…' : 'Confirm & Approve'}
               </button>
             </div>
           </div>

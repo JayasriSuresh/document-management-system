@@ -50,8 +50,10 @@ _SAFE_OCR_USER_MESSAGES = {
     "AI_PROVIDER_DISALLOWED": "Processing failed: company has not consented to the configured AI provider.",
     "AI_RATE_LIMITED": "Processing delayed: AI provider rate limit exceeded. Please try again later.",
     "AI_PROVIDER_TIMEOUT": "Processing timed out while contacting the AI provider. Please retry.",
+    "AI_PROVIDER_UNAVAILABLE": "The AI extraction service is temporarily unavailable or could not be reached. Please try re-processing in a moment.",
     "AI_INVALID_CREDENTIALS": "Processing failed: AI provider credentials are invalid or missing.",
     "AI_INVALID_INPUT": "Processing failed: document content could not be read for extraction.",
+    "AI_MALFORMED_OUTPUT": "The AI service returned an unreadable response. Please try re-processing the document.",
 }
 
 
@@ -61,7 +63,7 @@ def _safe_ocr_failure_message(exc: Exception) -> str:
         code = exc.error_code or "AI_ERROR"
         return _SAFE_OCR_USER_MESSAGES.get(
             code,
-            f"Processing failed ({code}). Please try again or contact your administrator.",
+            "Document processing could not be completed by the AI service. Please try again or contact your administrator.",
         )
     return "Document processing failed due to an internal error. Please try re-processing."
 

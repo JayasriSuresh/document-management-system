@@ -7,7 +7,7 @@ Provides the single authoritative policy layer:
 """
 
 from datetime import datetime, timedelta, timezone
-from typing import Any, Optional, Set, Union
+from typing import Any, Dict, FrozenSet, Optional, Set, Union
 from sqlalchemy.orm import Query
 from sqlalchemy import and_, or_, text
 
@@ -45,6 +45,36 @@ def get_utc_now() -> datetime:
 get_current_utc = get_utc_now
 
 
+# Central RBAC implication hierarchy: holding any parent permission satisfies the implied permission
+PERMISSION_IMPLIED_BY: Dict[str, FrozenSet[str]] = {
+    "document.view_own": frozenset({"document.view_branch", "document.view_company"}),
+    "document.view_branch": frozenset({"document.view_company"}),
+    "folder.view": frozenset({"document.view_own", "document.view_branch", "document.view_company", "folder.manage", "invoice.view"}),
+    "invoice.view": frozenset({"invoice.sales.view", "invoice.sales.create", "invoice.sales.edit", "invoice.sales.approve", "invoice.sales.submit"}),
+    "invoice.sales.view": frozenset({"invoice.sales.create", "invoice.sales.edit", "invoice.sales.approve", "invoice.sales.submit"}),
+    "extraction.view": frozenset({"extraction.review", "extraction.edit", "extraction.approve", "extraction.reprocess", "extraction.override_validation"}),
+    "audit.view_branch": frozenset({"audit.view_company"}),
+    "user.view_branch": frozenset({"user.view", "user.invite_branch", "user.update_branch", "user.deactivate_branch", "user.activate_branch"}),
+    "user.view": frozenset({"user.invite", "user.assign_role", "user.deactivate"}),
+    "company.view": frozenset({"company.manage"}),
+    "branch.view": frozenset({"branch.create", "branch.edit"}),
+    "template.view": frozenset({"template.create", "template.update", "template.publish", "template.delete"}),
+    "ai.settings.view": frozenset({"ai.settings.manage"}),
+    "document_type.view": frozenset({"document_type.manage"}),
+    "customer.view": frozenset({"customer.manage"}),
+    "gst_registration.view": frozenset({"gst_registration.manage"}),
+}
+
+
+def has_permission_or_implied(granted_perms: Any, required_perm: str) -> bool:
+    if not granted_perms:
+        return False
+    if required_perm in granted_perms:
+        return True
+    impliers = PERMISSION_IMPLIED_BY.get(required_perm)
+    return bool(impliers and any(p in granted_perms for p in impliers))
+
+
 def can(
     ctx: Union[AuthContext, MasterAdminContext, Any],
     permission: str,
@@ -80,8 +110,8 @@ def can(
     if ctx.company_status == CompanyStatus.SUSPENDED:
         return False
 
-    # Check permission in user's effective permissions
-    if permission not in ctx.permissions:
+    # Check permission in user's effective permissions (or via hierarchy implication)
+    if not has_permission_or_implied(ctx.permissions, permission):
         return False
 
     # If no resource provided, action-level check passed

@@ -341,16 +341,30 @@ def save_extraction_corrections(
     from app.services.search_service import sync_document_search_metadata
     sync_document_search_metadata(doc, new_data)
 
-    # Automatically regenerate current supplier copy if one exists so changes (like signatures) reflect immediately
+    db.commit()
+    db.refresh(extraction)
+
+    # Post-commit two-phase consistency: extraction edits are durably saved first so
+    # human corrections are never lost if PDF rendering fails; any uncommitted regeneration
+    # work is rolled back on error while preserving the previous SupplierInvoiceCopy PDF.
     try:
         from app.services.supplier_copy_service import regenerate_supplier_copy, get_current_supplier_copy
         if get_current_supplier_copy(db, doc.id):
             regenerate_supplier_copy(db=db, ctx=auth_context, doc_id=doc.id)
-    except Exception:
-        pass
-
-    db.commit()
-    db.refresh(extraction)
+            db.commit()
+    except Exception as regen_exc:
+        db.rollback()
+        logger.error(
+            "PDF regeneration failed after extraction v%s was committed for document_id=%s extraction_id=%s: %s",
+            extraction.version, doc.id, extraction.id, type(regen_exc).__name__,
+        )
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=(
+                f"Extraction changes were saved (version {extraction.version}), "
+                "but standardised PDF regeneration failed. Your previous PDF is preserved; please retry regeneration."
+            ),
+        )
 
     audit.record_event(
         db=db,

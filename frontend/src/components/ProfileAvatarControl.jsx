@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { api } from '../api';
+import AuthenticatedImage from './AuthenticatedImage';
 
 export function UserAvatarBadge({
   user,
@@ -38,7 +39,7 @@ export function UserAvatarBadge({
       }}
     >
       {hasPhoto ? (
-        <img
+        <AuthenticatedImage
           src={user.avatar_url}
           alt={user?.name || 'Profile'}
           onError={() => setImgFailed(true)}
@@ -170,7 +171,7 @@ export function ProfileAvatarModal({ open, onClose, user, fallbackInitial, refre
             }}
           >
             {hasPhoto ? (
-              <img
+              <AuthenticatedImage
                 src={user.avatar_url}
                 alt={user?.name || 'Profile'}
                 onError={() => setImgFailed(true)}

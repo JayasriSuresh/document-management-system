@@ -927,6 +927,8 @@ class OutboundSalesInvoice(Base):
     place_of_supply_state_code = Column(String(2), nullable=False)
     place_of_supply_state_name = Column(String(100), nullable=False)
     place_of_supply = synonym("place_of_supply_state_code")
+    payment_terms = Column(String(100), nullable=True)
+    terms_and_conditions = Column(Text, nullable=True)
     reverse_charge = Column(Boolean, nullable=False, default=False)
     is_b2c = Column(Boolean, nullable=False, default=False)
     version = Column(Integer, nullable=False, default=1)

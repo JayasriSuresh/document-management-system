@@ -2,7 +2,7 @@ from datetime import date, datetime
 from decimal import Decimal
 from typing import Optional, Union, List, Dict, Any
 
-from pydantic import BaseModel, Field, AliasChoices, field_validator
+from pydantic import BaseModel, Field, AliasChoices, field_validator, model_validator
 
 from app.models import UserRole, OcrStatus, CompanyStatus, OnboardingStatus
 
@@ -110,6 +110,8 @@ class CompanyMfaPolicyResponse(BaseModel):
     company_id: int
     mfa_required_for_all: bool
     allow_branch_mfa_control: bool
+    platform_mfa_enforced: bool = False
+    effective_mfa_required: bool = False
 
 
 class BranchMfaPolicyRequest(BaseModel):
@@ -1270,6 +1272,18 @@ class InvoiceItemInput(BaseModel):
     gst_rate: Decimal = Decimal("18.00")
     gst_classification: str = "TAXABLE"
 
+    @model_validator(mode="before")
+    @classmethod
+    def _normalize_aliases(cls, values: Any) -> Any:
+        if isinstance(values, dict):
+            data = dict(values)
+            if "item_type" not in data and data.get("classification"):
+                data["item_type"] = data["classification"]
+            if "hsn_sac_code" not in data and data.get("hsn_sac") is not None:
+                data["hsn_sac_code"] = data["hsn_sac"]
+            return data
+        return values
+
 
 class InvoiceItemOut(BaseModel):
     id: Optional[int] = None
@@ -1277,6 +1291,7 @@ class InvoiceItemOut(BaseModel):
     description: str
     hsn_sac_code: Optional[str] = None
     item_type: str = "goods"
+    classification: Optional[str] = None
     quantity: Decimal
     unit: str = "nos"
     unit_price: Decimal
@@ -1361,6 +1376,7 @@ class SalesInvoiceDraftCreate(BaseModel):
     invoice_date: Optional[date] = None
     due_date: Optional[date] = None
     notes: Optional[str] = None
+    payment_terms: Optional[str] = None
     terms_and_conditions: Optional[str] = None
     apply_round_off: bool = False
     series_code: str = "INV"
@@ -1380,6 +1396,7 @@ class SalesInvoiceDraftUpdate(BaseModel):
     invoice_date: Optional[date] = None
     due_date: Optional[date] = None
     notes: Optional[str] = None
+    payment_terms: Optional[str] = None
     terms_and_conditions: Optional[str] = None
     apply_round_off: Optional[bool] = None
     series_code: Optional[str] = None
@@ -1390,6 +1407,7 @@ class SalesInvoiceDraftUpdate(BaseModel):
 
 class SalesInvoiceApprovalInput(BaseModel):
     notes: Optional[str] = None
+    reason: Optional[str] = None
 
 
 class SalesInvoiceCancelInput(BaseModel):
@@ -1417,9 +1435,14 @@ class SalesInvoiceOut(BaseModel):
     supplier_gstin: str
     supplier_legal_name: str
     place_of_supply: str
+    place_of_supply_state_code: Optional[str] = None
     place_of_supply_state_name: Optional[str] = None
+    billing_address_id: Optional[int] = None
+    shipping_address_id: Optional[int] = None
     billing_address: Optional[Dict[str, Any]] = None
     shipping_address: Optional[Dict[str, Any]] = None
+    invoice_type: Optional[str] = None
+    payment_terms: Optional[str] = None
     taxable_amount: Decimal
     cgst_amount: Decimal
     sgst_amount: Decimal
@@ -1428,6 +1451,7 @@ class SalesInvoiceOut(BaseModel):
     grand_total: Decimal
     currency: str = "INR"
     notes: Optional[str] = None
+    payment_terms: Optional[str] = None
     terms_and_conditions: Optional[str] = None
     pdf_filename: Optional[str] = None
     pdf_sha256: Optional[str] = None
@@ -1450,6 +1474,18 @@ class TaxPreviewRequest(BaseModel):
     place_of_supply: str
     items: List[InvoiceItemInput]
     apply_round_off: bool = False
+
+    @model_validator(mode="before")
+    @classmethod
+    def _normalize_aliases(cls, values: Any) -> Any:
+        if isinstance(values, dict):
+            data = dict(values)
+            if "supplier_state_code" not in data and data.get("seller_state_code"):
+                data["supplier_state_code"] = data["seller_state_code"]
+            if "place_of_supply" not in data and data.get("place_of_supply_state_code"):
+                data["place_of_supply"] = data["place_of_supply_state_code"]
+            return data
+        return values
 
 
 class TaxPreviewResponse(BaseModel):

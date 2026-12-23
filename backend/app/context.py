@@ -269,7 +269,18 @@ def resolve_user_permissions_and_assignments(user: User, db: Session):
                 )
 
     # Compute effective permissions from all active roles
-    perms = get_effective_permissions(roles)
+    legacy_role_names = {ROLE_GLOBAL_ADMIN, ROLE_ADMIN, ROLE_STAFF, ROLE_UPLOADER}
+    if any(r not in legacy_role_names for r in roles):
+        from app.models import Company as CompanyModel
+        from app.auth.dynamic_rbac import resolve_dynamic_authz
+        comp = db.query(CompanyModel).filter(CompanyModel.id == user.company_id).first()
+        dyn_res = resolve_dynamic_authz(db, user, comp) if comp else None
+        if dyn_res and dyn_res.allowed:
+            perms = set(dyn_res.effective_permissions)
+        else:
+            perms = get_effective_permissions(roles)
+    else:
+        perms = get_effective_permissions(roles)
 
     # Legacy permission compatibility
     if user.role == UserRole.GLOBAL_ADMIN:
@@ -446,6 +457,24 @@ def get_auth_context(
     FastAPI dependency for standard Bearer token authorization.
     Automatically verifies active company status.
     """
+    return _build_auth_context(token, db, allow_suspended=False)
+
+
+def get_actor_context_from_header(
+    token: str = Depends(oauth2_scheme),
+    db: Session = Depends(get_db),
+) -> Union[AuthContext, MasterAdminContext]:
+    """
+    Header-only Bearer token dependency supporting both tenant users and Master Admins
+    without accepting tokens in URL query parameters.
+    """
+    try:
+        payload = decode_token(token)
+        identity_type = payload.get("identity_type", "user")
+    except Exception:
+        identity_type = "user"
+    if identity_type == "master_admin":
+        return _build_master_admin_context(token, db, allow_unenrolled_mfa=False)
     return _build_auth_context(token, db, allow_suspended=False)
 
 

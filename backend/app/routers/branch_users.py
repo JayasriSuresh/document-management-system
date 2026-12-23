@@ -552,16 +552,25 @@ def invite_branch_user(
     db.commit()
 
     activation_url = f"{settings.FRONTEND_URL.rstrip('/')}/accept-invite?token={raw_token}"
+    delivered = False
     try:
-        email_service.send_invitation_email(
-            to_email=normalized_email,
-            company_name=company.name,
-            branch_name=branch.name,
-            role=raw_role,
-            raw_token=raw_token,
+        delivered = bool(
+            email_service.send_invitation_email(
+                to_email=normalized_email,
+                company_name=company.name,
+                branch_name=branch.name,
+                role=raw_role,
+                raw_token=raw_token,
+            )
         )
     except Exception as exc:
-        logger.warning("Failed to dispatch branch invitation email: %s", exc)
+        logger.warning("Failed to dispatch branch invitation email for invitation_id=%s: %s", invitation.id, type(exc).__name__)
+
+    if not delivered:
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail=f"Invitation for '{normalized_email}' was created, but email delivery failed. Please retry resending.",
+        )
 
     return GenericMessageResponse(
         message=f"Invitation successfully dispatched to '{normalized_email}'."
@@ -1043,16 +1052,25 @@ def resend_branch_invitation(
     br = db.query(Branch).filter(Branch.id == inv.branch_id).first()
     branch_name = br.name if br else "Branch"
     activation_url = f"{settings.FRONTEND_URL.rstrip('/')}/accept-invite?token={raw_token}"
+    delivered = False
     try:
-        email_service.send_invitation_email(
-            to_email=inv.email,
-            company_name=auth_ctx.company_name,
-            branch_name=branch_name,
-            role=role_str,
-            raw_token=raw_token,
+        delivered = bool(
+            email_service.send_invitation_email(
+                to_email=inv.email,
+                company_name=auth_ctx.company_name,
+                branch_name=branch_name,
+                role=role_str,
+                raw_token=raw_token,
+            )
         )
     except Exception as exc:
-        logger.warning("Failed to resend branch invitation email: %s", exc)
+        logger.warning("Failed to resend branch invitation email for invitation_id=%s: %s", fresh_inv.id, type(exc).__name__)
+
+    if not delivered:
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail=f"Invitation for '{inv.email}' was updated, but email delivery failed. Please retry resending.",
+        )
 
     return GenericMessageResponse(
         message=f"Invitation for '{inv.email}' resent successfully."

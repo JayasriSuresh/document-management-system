@@ -747,7 +747,7 @@ export default function InvoicesPage() {
             Billed Value: <strong style={{ color: '#ef233c' }}>{formatCurrency(totalBilledValue)}</strong>
             {pendingCount > 0 && <span style={{ marginLeft: 8, color: '#d97706', fontWeight: 600 }}>· {pendingCount} Pending</span>}
           </div>
-          {hasPermission('invoice.sales_create') && (
+          {hasPermission('invoice.sales.create') && (
             <button
               type="button"
               className="btn btn-primary btn-sm"
@@ -1359,7 +1359,7 @@ export default function InvoicesPage() {
                     ? 'Try clearing your search or changing filters.'
                     : 'Create a Sales Invoice here or move an existing invoice into this folder.'}
                 </p>
-                {hasPermission('invoice.sales_create') && (
+                {hasPermission('invoice.sales.create') && (
                   <button type="button" className="btn btn-primary btn-sm" onClick={() => navigate(createInvoiceTargetUrl)}>
                     + Create Sales Invoice
                   </button>

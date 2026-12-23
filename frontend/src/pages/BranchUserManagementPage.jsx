@@ -418,7 +418,33 @@ export default function BranchUserManagementPage() {
       </div>
 
       {/* ── Tab Switcher ───────────────────────────────────────────────── */}
-      <div style={{ display: 'flex', gap: '8px', marginBottom: '20px' }}>
+      <div className="subnav-mobile-select" style={{ display: 'none', marginBottom: '14px' }}>
+        <select
+          value={activeTab}
+          onChange={(e) => {
+            const val = e.target.value;
+            setActiveTab(val);
+            if (val === 'users') setPage(1);
+          }}
+          style={{
+            width: '100%',
+            boxSizing: 'border-box',
+            padding: '9px 12px',
+            borderRadius: '8px',
+            border: '1px solid #cbd5e1',
+            backgroundColor: '#ffffff',
+            fontSize: '13px',
+            fontWeight: 600,
+            color: '#0f172a',
+          }}
+        >
+          <option value="users">Active Personnel ({totalUsers})</option>
+          <option value="invitations">Pending Invitations ({invitations.filter(i => i.status === 'pending').length})</option>
+          <option value="mfa_resets">MFA Reset Requests ({pendingMfaResetsCount})</option>
+        </select>
+      </div>
+
+      <div className="subnav-desktop-tabs" style={{ display: 'flex', gap: '8px', marginBottom: '20px' }}>
         <button
           onClick={() => { setActiveTab('users'); setPage(1); }}
           style={{
@@ -471,12 +497,12 @@ export default function BranchUserManagementPage() {
       <div style={{
         display: 'flex',
         flexWrap: 'wrap',
-        gap: '12px',
-        marginBottom: '20px',
+        gap: '10px',
+        marginBottom: '16px',
         alignItems: 'center',
       }}>
         {/* Search */}
-        <div style={{ flex: '1 1 240px', minWidth: '200px' }}>
+        <div style={{ flex: '1 1 260px', minWidth: 0, width: '100%' }}>
           <input
             type="text"
             placeholder="Search name, email, or mobile..."
@@ -484,6 +510,7 @@ export default function BranchUserManagementPage() {
             onChange={(e) => { setSearch(e.target.value); setPage(1); }}
             style={{
               width: '100%',
+              boxSizing: 'border-box',
               padding: '5px 10px',
               borderRadius: '6px',
               border: '1px solid #cbd5e1',
@@ -495,70 +522,90 @@ export default function BranchUserManagementPage() {
           />
         </div>
 
-        {/* Branch Filter */}
-        {authorizedBranches.length > 1 && (
-          <select
-            value={branchFilter}
-            onChange={(e) => { setBranchFilter(e.target.value); setPage(1); }}
-            style={{
-              padding: '5px 10px',
-              borderRadius: '6px',
-              border: '1px solid #cbd5e1',
-              fontSize: '12px',
-              height: '34px',
-              backgroundColor: '#ffffff',
-              cursor: 'pointer',
-            }}
-          >
-            <option value="">All Authorized Branches</option>
-            {authorizedBranches.map((b) => (
-              <option key={b.id} value={b.id}>
-                {b.name} ({b.code})
-              </option>
-            ))}
-          </select>
-        )}
+        {(authorizedBranches.length > 1 || activeTab === 'users') && (
+          <div style={{
+            display: 'grid',
+            gridTemplateColumns: 'repeat(auto-fit, minmax(130px, 1fr))',
+            gap: '8px',
+            flex: '1 1 260px',
+            width: '100%',
+            minWidth: 0,
+          }}>
+            {/* Branch Filter */}
+            {authorizedBranches.length > 1 && (
+              <select
+                value={branchFilter}
+                onChange={(e) => { setBranchFilter(e.target.value); setPage(1); }}
+                style={{
+                  width: '100%',
+                  minWidth: 0,
+                  boxSizing: 'border-box',
+                  padding: '5px 10px',
+                  borderRadius: '6px',
+                  border: '1px solid #cbd5e1',
+                  fontSize: '12px',
+                  height: '34px',
+                  backgroundColor: '#ffffff',
+                  cursor: 'pointer',
+                }}
+              >
+                <option value="">All Authorized Branches</option>
+                {authorizedBranches.map((b) => (
+                  <option key={b.id} value={b.id}>
+                    {b.name} ({b.code})
+                  </option>
+                ))}
+              </select>
+            )}
 
-        {/* Role Filter */}
-        {activeTab === 'users' && (
-          <select
-            value={roleFilter}
-            onChange={(e) => { setRoleFilter(e.target.value); setPage(1); }}
-            style={{
-              padding: '5px 10px',
-              borderRadius: '6px',
-              border: '1px solid #cbd5e1',
-              fontSize: '12px',
-              height: '34px',
-              backgroundColor: '#ffffff',
-              cursor: 'pointer',
-            }}
-          >
-            <option value="">All Roles</option>
-            <option value="STAFF">Branch Staff</option>
-            <option value="UPLOADER">Uploader</option>
-          </select>
-        )}
+            {/* Role Filter */}
+            {activeTab === 'users' && (
+              <select
+                value={roleFilter}
+                onChange={(e) => { setRoleFilter(e.target.value); setPage(1); }}
+                style={{
+                  width: '100%',
+                  minWidth: 0,
+                  boxSizing: 'border-box',
+                  padding: '5px 10px',
+                  borderRadius: '6px',
+                  border: '1px solid #cbd5e1',
+                  fontSize: '12px',
+                  height: '34px',
+                  backgroundColor: '#ffffff',
+                  cursor: 'pointer',
+                }}
+              >
+                <option value="">All Roles</option>
+                <option value="STAFF">Branch Staff</option>
+                <option value="UPLOADER">Uploader</option>
+              </select>
+            )}
 
-        {/* Status Filter */}
-        {activeTab === 'users' && (
-          <select
-            value={statusFilter}
-            onChange={(e) => { setStatusFilter(e.target.value); setPage(1); }}
-            style={{
-              padding: '5px 10px',
-              borderRadius: '6px',
-              border: '1px solid #cbd5e1',
-              fontSize: '12px',
-              height: '34px',
-              backgroundColor: '#ffffff',
-              cursor: 'pointer',
-            }}
-          >
-            <option value="">All Statuses</option>
-            <option value="active">Active</option>
-            <option value="inactive">Inactive</option>
-          </select>
+            {/* Status Filter */}
+            {activeTab === 'users' && (
+              <select
+                value={statusFilter}
+                onChange={(e) => { setStatusFilter(e.target.value); setPage(1); }}
+                style={{
+                  width: '100%',
+                  minWidth: 0,
+                  boxSizing: 'border-box',
+                  padding: '5px 10px',
+                  borderRadius: '6px',
+                  border: '1px solid #cbd5e1',
+                  fontSize: '12px',
+                  height: '34px',
+                  backgroundColor: '#ffffff',
+                  cursor: 'pointer',
+                }}
+              >
+                <option value="">All Statuses</option>
+                <option value="active">Active</option>
+                <option value="inactive">Inactive</option>
+              </select>
+            )}
+          </div>
         )}
       </div>
       )}
@@ -588,10 +635,10 @@ export default function BranchUserManagementPage() {
               No personnel found matching your filter criteria.
             </div>
           ) : (
-            <div style={{ overflowX: 'auto', width: '100%' }}>
-              <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '12px', textAlign: 'left' }}>
+            <div style={{ overflowX: 'auto', WebkitOverflowScrolling: 'touch', width: '100%' }}>
+              <table style={{ width: '100%', minWidth: '760px', borderCollapse: 'collapse', fontSize: '12px', textAlign: 'left' }}>
                 <thead>
-                  <tr style={{ backgroundColor: '#f8fafc', borderBottom: '1px solid #e2e8f0', color: '#64748b', fontSize: '10.5px', textTransform: 'uppercase', letterSpacing: '0.4px' }}>
+                  <tr style={{ backgroundColor: '#f8fafc', borderBottom: '1px solid #e2e8f0', color: '#64748b', fontSize: '10.5px', textTransform: 'uppercase', letterSpacing: '0.4px', whiteSpace: 'nowrap' }}>
                     <th style={{ padding: '8px 10px' }}>Employee Details</th>
                     <th style={{ padding: '8px 10px' }}>Role</th>
                     <th style={{ padding: '8px 10px' }}>Branch</th>
@@ -613,8 +660,10 @@ export default function BranchUserManagementPage() {
                         </td>
 
                         {/* Role */}
-                        <td style={{ padding: '7px 10px' }}>
+                        <td style={{ padding: '7px 10px', whiteSpace: 'nowrap' }}>
                           <span style={{
+                            display: 'inline-block',
+                            whiteSpace: 'nowrap',
                             padding: '2px 7px',
                             borderRadius: '4px',
                             fontSize: '10.5px',
@@ -628,8 +677,8 @@ export default function BranchUserManagementPage() {
                         </td>
 
                         {/* Branch */}
-                        <td style={{ padding: '7px 10px' }}>
-                          <span style={{ backgroundColor: '#f1f5f9', color: '#334155', padding: '1px 6px', borderRadius: '4px', fontSize: '10.5px', fontWeight: 600 }}>
+                        <td style={{ padding: '7px 10px', whiteSpace: 'nowrap' }}>
+                          <span style={{ display: 'inline-block', whiteSpace: 'nowrap', backgroundColor: '#f1f5f9', color: '#334155', padding: '1px 6px', borderRadius: '4px', fontSize: '10.5px', fontWeight: 600 }}>
                             {u.branch_name || `Branch #${u.branch_id}`}
                           </span>
                         </td>
@@ -734,12 +783,14 @@ export default function BranchUserManagementPage() {
           {/* Pagination */}
           {totalPages > 1 && (
             <div style={{
-              padding: '12px 18px',
+              padding: '12px 14px',
               display: 'flex',
               justifyContent: 'space-between',
               alignItems: 'center',
+              flexWrap: 'wrap',
+              gap: '8px',
               borderTop: '1px solid #e2e8f0',
-              fontSize: '13px',
+              fontSize: '12.5px',
               backgroundColor: '#ffffff',
             }}>
               <span style={{ color: '#64748b' }}>
@@ -805,10 +856,10 @@ export default function BranchUserManagementPage() {
               No branch invitations found.
             </div>
           ) : (
-            <div style={{ overflowX: 'auto', width: '100%' }}>
-              <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '12px', textAlign: 'left' }}>
+            <div style={{ overflowX: 'auto', WebkitOverflowScrolling: 'touch', width: '100%' }}>
+              <table style={{ width: '100%', minWidth: '680px', borderCollapse: 'collapse', fontSize: '12px', textAlign: 'left' }}>
                 <thead>
-                  <tr style={{ backgroundColor: '#f8fafc', borderBottom: '1px solid #e2e8f0', color: '#64748b', fontSize: '10.5px', textTransform: 'uppercase', letterSpacing: '0.4px' }}>
+                  <tr style={{ backgroundColor: '#f8fafc', borderBottom: '1px solid #e2e8f0', color: '#64748b', fontSize: '10.5px', textTransform: 'uppercase', letterSpacing: '0.4px', whiteSpace: 'nowrap' }}>
                     <th style={{ padding: '8px 10px' }}>Invited Email</th>
                     <th style={{ padding: '8px 10px' }}>Role</th>
                     <th style={{ padding: '8px 10px' }}>Branch</th>

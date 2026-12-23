@@ -1031,7 +1031,7 @@ export default function DocumentsPage({ isArchiveView = false }) {
               : (user?.role === 'GLOBAL_ADMIN' ? 'Documents' : user?.role === 'ADMIN' ? `${user?.tenant_name} — Documents` : 'My Documents')}
           </h2>
 
-          <div style={{ display: 'flex', gap: 2, backgroundColor: '#f1f5f9', padding: 3, borderRadius: 7, border: '1px solid #e2e8f0' }}>
+          <div className="docs-tabs-bar" style={{ display: 'flex', gap: 2, backgroundColor: '#f1f5f9', padding: 3, borderRadius: 7, border: '1px solid #e2e8f0' }}>
             <button
               onClick={() => handleTabChange('active')}
               style={{
@@ -1070,6 +1070,7 @@ export default function DocumentsPage({ isArchiveView = false }) {
         {/* Inline Storage Pill when healthy */}
         {viewTab !== 'dashboard' && storageSummary && !(storageSummary.is_warning || storageSummary.is_over_quota) && (
           <div
+            className="docs-quota-pill"
             style={{
               display: 'inline-flex',
               alignItems: 'center',
@@ -1270,7 +1271,7 @@ export default function DocumentsPage({ isArchiveView = false }) {
 
           {/* 2. Windows Explorer Command Ribbon */}
           <div className="win-ribbon-bar">
-            <div className="win-cmd-group">
+            <div className="win-cmd-group win-ribbon-actions">
               {canCreateHere && (
                 <button
                   type="button"
@@ -1370,11 +1371,12 @@ export default function DocumentsPage({ isArchiveView = false }) {
               )}
             </div>
 
-            <div className="win-cmd-group" style={{ marginLeft: 'auto' }}>
+            <div className="win-cmd-group win-ribbon-controls" style={{ marginLeft: 'auto' }}>
+              <span className="win-mobile-break" aria-hidden="true" />
               <button
                 type="button"
                 onClick={() => setFilterPanelOpen(open => !open)}
-                className={`win-cmd-btn${filterPanelOpen || activeFilterCount > 0 ? ' win-cmd-btn-active' : ''}`}
+                className={`win-cmd-btn win-cmd-filter${filterPanelOpen || activeFilterCount > 0 ? ' win-cmd-btn-active' : ''}`}
                 style={{ borderColor: '#cbd5e1' }}
               >
                 <IconFilter />
@@ -1383,6 +1385,7 @@ export default function DocumentsPage({ isArchiveView = false }) {
 
               {viewTab === 'active' && (
                 <select
+                  className="win-cmd-select-status"
                   value={activeFilters.status}
                   onChange={(e) => {
                     const val = e.target.value;
@@ -1409,6 +1412,7 @@ export default function DocumentsPage({ isArchiveView = false }) {
               )}
 
               <select
+                className="win-cmd-select-pagesize"
                 value={pageSize}
                 onChange={(e) => { setPageSize(Number(e.target.value)); setPage(1); }}
                 style={{
@@ -1430,13 +1434,13 @@ export default function DocumentsPage({ isArchiveView = false }) {
               {foldersEnabled && (
                 <button
                   type="button"
-                  className={`win-cmd-btn${showFolderTree ? ' win-cmd-btn-active' : ''}`}
+                  className={`win-cmd-btn win-cmd-navpane${showFolderTree ? ' win-cmd-btn-active' : ''}`}
                   style={{ borderColor: '#cbd5e1' }}
                   onClick={() => setShowFolderTree((v) => !v)}
                   title="Toggle Navigation Pane"
                 >
                   <IconSidebarTree />
-                  <span>Navigation pane</span>
+                  <span className="win-navpane-label">Navigation pane</span>
                 </button>
               )}
 

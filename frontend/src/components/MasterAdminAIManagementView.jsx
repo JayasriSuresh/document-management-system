@@ -1,13 +1,16 @@
 import React, { useState, useEffect, useCallback } from 'react';
 import { api } from '../api';
 
-const INR_RATE = 85;
+const DEFAULT_INR_RATE = 85;
 
 export default function MasterAdminAIManagementView({ showToast }) {
   const [activeSubTab, setActiveSubTab] = useState('providers'); // 'providers' | 'models' | 'assignments' | 'requests' | 'usage'
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [success, setSuccess] = useState('');
+  const [inrRate, setInrRate] = useState(DEFAULT_INR_RATE);
+  const [rateInput, setRateInput] = useState(String(DEFAULT_INR_RATE));
+  const [rateSaving, setRateSaving] = useState(false);
 
   // ── Data States ─────────────────────────────────────────────────────────────
   const [providers, setProviders] = useState([]);
@@ -78,13 +81,14 @@ export default function MasterAdminAIManagementView({ showToast }) {
     setLoading(true);
     setError('');
     try {
-      const [provRes, credRes, modelRes, compRes, reqRes, usageRes] = await Promise.all([
-        api.getPlatformAIProviders().catch(() => []),
-        api.getPlatformAICredentials().catch(() => []),
-        api.getAICatalogueModels().catch(() => []),
-        api.getCompanyAssignmentsSummary().catch(() => []),
-        api.getPlatformAIRequests().catch(() => []),
-        api.getPlatformAIUsageOverview().catch(() => null),
+      const [provRes, credRes, modelRes, compRes, reqRes, usageRes, fxRes] = await Promise.all([
+        api.getPlatformAIProviders(),
+        api.getPlatformAICredentials(),
+        api.getAICatalogueModels(),
+        api.getCompanyAssignmentsSummary(),
+        api.getPlatformAIRequests(),
+        api.getPlatformAIUsageOverview(),
+        api.getPlatformExchangeRate(),
       ]);
       setProviders(provRes || []);
       setCredentials(credRes || []);
@@ -92,6 +96,11 @@ export default function MasterAdminAIManagementView({ showToast }) {
       setCompaniesSummary(compRes || []);
       setAiRequests(reqRes || []);
       setUsageOverview(usageRes);
+      if (fxRes && Number.isFinite(Number(fxRes.usd_to_inr_rate)) && Number(fxRes.usd_to_inr_rate) > 0) {
+        const fetchedRate = Number(fxRes.usd_to_inr_rate);
+        setInrRate(fetchedRate);
+        setRateInput(String(fetchedRate));
+      }
 
       if (compRes && compRes.length > 0 && !selectedCompanyId) {
         setSelectedCompanyId(String(compRes[0].company_id));
@@ -148,6 +157,27 @@ export default function MasterAdminAIManagementView({ showToast }) {
     };
     fetchCompanyDetail();
   }, [selectedCompanyId]);
+
+  const handleSaveExchangeRate = async () => {
+    const parsed = Number(rateInput);
+    if (!Number.isFinite(parsed) || parsed <= 0 || parsed > 10000) {
+      setError('Exchange rate must be a positive number between 0.01 and 10000.');
+      return;
+    }
+    setRateSaving(true);
+    setError('');
+    try {
+      const res = await api.updatePlatformExchangeRate(parsed);
+      const saved = Number(res?.usd_to_inr_rate ?? parsed);
+      setInrRate(saved);
+      setRateInput(String(saved));
+      if (showToast) showToast(`USD-to-INR exchange rate updated to ₹${saved}.`, 'success');
+    } catch (err) {
+      setError(err.message || 'Failed to update exchange rate.');
+    } finally {
+      setRateSaving(false);
+    }
+  };
 
   // ── Handlers: Providers ─────────────────────────────────────────────────────
   const handleToggleProvider = async (providerKey, currentStatus) => {
@@ -232,8 +262,9 @@ export default function MasterAdminAIManagementView({ showToast }) {
       await api.createPlatformAIProvider({
         provider_key: newProviderForm.provider_key.trim().toLowerCase(),
         display_name: newProviderForm.display_name.trim(),
-        description: newProviderForm.description.trim(),
-        supported_models: modelsArr,
+        description: newProviderForm.description.trim() || undefined,
+        model_allow_list: modelsArr,
+        supported_operations: ['read', 'generate'],
         is_enabled: true,
       });
       setShowAddProviderModal(false);
@@ -270,9 +301,9 @@ export default function MasterAdminAIManagementView({ showToast }) {
       display_name: m.display_name,
       capabilities: m.capabilities || [],
       is_active: m.is_active,
-      context_window: m.context_window || 1000000,
-      cost_per_1k_input: m.cost_per_1k_input || 0.0001,
-      cost_per_1k_output: m.cost_per_1k_output || 0.0004,
+      context_window: m.context_window ?? 1000000,
+      cost_per_1k_input: m.cost_per_1k_input ?? 0.0001,
+      cost_per_1k_output: m.cost_per_1k_output ?? 0.0004,
     });
     setShowModelModal(true);
   };
@@ -397,6 +428,7 @@ export default function MasterAdminAIManagementView({ showToast }) {
           return;
         }
         await api.rejectCompanyAIRequest(request.id, {
+          reason: decisionNote.trim(),
           rejection_reason: decisionNote.trim(),
         });
         if (showToast) showToast(`Request #${request.id} rejected.`, 'info');
@@ -608,6 +640,38 @@ export default function MasterAdminAIManagementView({ showToast }) {
             </button>
           );
         })}
+        <div style={{ marginLeft: 'auto', display: 'flex', alignItems: 'center', gap: '6px' }}>
+          <label htmlFor="master-usd-inr-rate" style={{ fontSize: '12px', fontWeight: 600, color: '#475569' }}>
+            1 USD = ₹
+          </label>
+          <input
+            id="master-usd-inr-rate"
+            type="number"
+            step="0.01"
+            min="1"
+            max="10000"
+            value={rateInput}
+            onChange={(e) => setRateInput(e.target.value)}
+            style={{ width: '76px', padding: '6px 8px', borderRadius: '6px', border: '1px solid #cbd5e1', fontSize: '12.5px' }}
+          />
+          <button
+            type="button"
+            disabled={rateSaving}
+            onClick={handleSaveExchangeRate}
+            style={{
+              padding: '6px 10px',
+              borderRadius: '6px',
+              border: '1px solid #cbd5e1',
+              backgroundColor: '#f8fafc',
+              color: '#0f172a',
+              fontSize: '12px',
+              fontWeight: 600,
+              cursor: rateSaving ? 'not-allowed' : 'pointer',
+            }}
+          >
+            {rateSaving ? 'Saving…' : 'Save FX'}
+          </button>
+        </div>
       </div>
 
       {/* Notifications */}
@@ -931,8 +995,8 @@ export default function MasterAdminAIManagementView({ showToast }) {
                     <td style={{ padding: '12px 16px' }}>
                       {renderCapBadges(m.capabilities)}
                     </td>
-                    <td style={{ padding: '12px 16px', color: '#64748b', fontSize: '12px' }}>
-                      ${m.cost_per_1k_input || 0} in / ${m.cost_per_1k_output || 0} out
+                    <td style={{ padding: '12px 16px', color: '#64748b', fontSize: '12px', whiteSpace: 'nowrap' }}>
+                      ${Number(m.cost_per_1k_input ?? 0).toFixed(5).replace(/\.?0+$/, '')} in / ${Number(m.cost_per_1k_output ?? 0).toFixed(5).replace(/\.?0+$/, '')} out
                     </td>
                     <td style={{ padding: '12px 16px' }}>
                       <span
@@ -1119,7 +1183,7 @@ export default function MasterAdminAIManagementView({ showToast }) {
                         }}
                       />
                       <span style={{ fontSize: '13px', color: '#64748b' }}>
-                        ~₹{(Number(assignmentForm.monthly_budget_dollars || 0) * INR_RATE).toLocaleString('en-IN', { minimumFractionDigits: 2 })} / mo
+                        ~₹{(Number(assignmentForm.monthly_budget_dollars || 0) * inrRate).toLocaleString('en-IN', { minimumFractionDigits: 2 })} / mo
                       </span>
                     </div>
                   </div>
@@ -1311,7 +1375,7 @@ export default function MasterAdminAIManagementView({ showToast }) {
                         {getModelFor('generation')}
                       </td>
                       <td style={{ padding: '10px 16px', color: '#334155', fontWeight: 600 }}>
-                        ${bUSD} (~₹{(bUSD * INR_RATE).toLocaleString('en-IN')})
+                        ${bUSD} (~₹{(bUSD * inrRate).toLocaleString('en-IN')})
                       </td>
                     </tr>
                   );
@@ -1514,7 +1578,7 @@ export default function MasterAdminAIManagementView({ showToast }) {
                 ${totalCostUsd.toFixed(4)}
               </div>
               <div style={{ fontSize: '11px', color: '#64748b' }}>
-                ~₹{(totalCostUsd * INR_RATE).toFixed(2)} INR
+                ~₹{(totalCostUsd * inrRate).toFixed(2)} INR
               </div>
             </div>
             <div style={{ backgroundColor: '#ffffff', borderRadius: '8px', border: '1px solid #e2e8f0', padding: '12px 14px' }}>
@@ -1584,7 +1648,7 @@ export default function MasterAdminAIManagementView({ showToast }) {
                           </span>
                         </td>
                         <td style={{ padding: '10px 16px', fontWeight: 600, color: '#334155' }}>
-                          ${costVal.toFixed(4)} (~₹{(costVal * INR_RATE).toFixed(2)})
+                          ${costVal.toFixed(4)} (~₹{(costVal * inrRate).toFixed(2)})
                         </td>
                       </tr>
                     );
@@ -1639,10 +1703,10 @@ export default function MasterAdminAIManagementView({ showToast }) {
                           {c.company_name}
                         </td>
                         <td style={{ padding: '10px 16px', fontWeight: 600, color: '#0f172a' }}>
-                          ${currentSpend.toFixed(4)} (~₹{(currentSpend * INR_RATE).toFixed(2)})
+                          ${currentSpend.toFixed(4)} (~₹{(currentSpend * inrRate).toFixed(2)})
                         </td>
                         <td style={{ padding: '10px 16px', color: '#475569' }}>
-                          ${budget} (~₹{(budget * INR_RATE).toLocaleString('en-IN')})
+                          ${budget} (~₹{(budget * inrRate).toLocaleString('en-IN')})
                         </td>
                         <td style={{ padding: '10px 16px', minWidth: '160px' }}>
                           <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>

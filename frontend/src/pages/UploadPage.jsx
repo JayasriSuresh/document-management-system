@@ -556,7 +556,7 @@ export default function UploadPage() {
           )}
 
           <div style={{ backgroundColor: '#ffffff', borderRadius: '10px', border: '1px solid #e2e8f0', padding: '16px', display: 'flex', flexDirection: 'column', gap: '12px' }}>
-            <div style={{ display: 'grid', gridTemplateColumns: selectedDocType?.supports_invoice_subtype ? '1fr 1fr' : '1fr', gap: '12px' }}>
+            <div style={{ display: 'grid', gridTemplateColumns: selectedDocType?.supports_invoice_subtype ? 'repeat(auto-fit, minmax(220px, 1fr))' : '1fr', gap: '12px', alignItems: 'end' }}>
               <div>
                 <label style={{ display: 'block', fontSize: '12px', fontWeight: 600, color: '#334155', marginBottom: '4px' }}>
                   Document Type * <span style={{ color: '#e11d48' }}>(Required)</span>
@@ -613,6 +613,7 @@ export default function UploadPage() {
             <div style={{ display: 'flex', justifyContent: 'flex-end' }}>
               <button
                 type="submit"
+                className="mobile-full-btn"
                 disabled={uploading || selectedFiles.length === 0 || (companyDocTypes.length > 0 && !selectedDocTypeId)}
                 style={{
                   padding: '10px 18px',

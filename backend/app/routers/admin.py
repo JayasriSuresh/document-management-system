@@ -1151,15 +1151,19 @@ def get_system_settings(
         **(s_defaults.value if s_defaults and isinstance(s_defaults.value, dict) else {}),
     }
 
-    s_providers = db.query(PlatformSetting).filter(PlatformSetting.key == "ai_providers").first()
-    ai_providers = s_providers.value if s_providers and isinstance(s_providers.value, dict) else DEFAULT_AI_PROVIDERS
+    from app.models import PlatformAIProvider
+    plat_rows = db.query(PlatformAIProvider).order_by(PlatformAIProvider.id.asc()).all()
+    ai_providers = {
+        p.provider_key: {
+            "enabled": p.is_enabled,
+            "display_name": p.display_name,
+            "models": list(p.model_allow_list or []),
+        }
+        for p in plat_rows
+    } if plat_rows else DEFAULT_AI_PROVIDERS
 
-    s_mfa = db.query(PlatformSetting).filter(PlatformSetting.key == "mfa_policy").first()
-    mfa_policy = s_mfa.value if s_mfa and isinstance(s_mfa.value, dict) else {
-        "enforce_master_admin": True,
-        "enforce_company_admin": False,
-        "enforce_all": False,
-    }
+    from app.services.mfa_service import MfaService
+    mfa_policy = MfaService.get_platform_mfa_policy(db)
 
     return SystemSettingsOut(
         system_defaults=system_defaults,
@@ -1202,6 +1206,11 @@ def update_system_settings(
             rec.updated_by = admin_ctx.admin_id
 
         if new_retention_raw is not None and int(new_retention_raw) != prev_retention_default:
+            # Propagate updated platform default to companies without an explicit override
+            db.query(Company).filter(Company.document_retention_updated_at.is_(None)).update(
+                {"document_retention_days": int(new_retention_raw)},
+                synchronize_session=False,
+            )
             audit.record_event(
                 db=db,
                 action=PLATFORM_RETENTION_DEFAULT_UPDATE,
@@ -1235,35 +1244,11 @@ def update_system_settings(
                     comp.monthly_ai_budget_inr = round((int(new_budget) / 100.0) * rate, 2)
                 comp.updated_at = datetime.utcnow()
 
-    if payload.ai_providers is not None:
-        rec = db.query(PlatformSetting).filter(PlatformSetting.key == "ai_providers").first()
-        if not rec:
-            rec = PlatformSetting(
-                key="ai_providers",
-                value=payload.ai_providers,
-                updated_by=admin_ctx.admin_id,
-            )
-            db.add(rec)
-        else:
-            rec.value = payload.ai_providers
-            rec.updated_at = datetime.utcnow()
-            rec.updated_by = admin_ctx.admin_id
-
-    db.commit()
-
-    audit.record_event(
-        db=db,
-        action=MASTER_ADMIN_SETTINGS_UPDATE,
-        request=request,
-        auth_context=admin_ctx,
-        object_type=ObjectType.SECURITY_POLICY,
-        object_id="platform_settings",
         metadata={
             "updated_sections": [
-                k for k, v in [("system_defaults", payload.system_defaults), ("ai_providers", payload.ai_providers)] if v is not None
+                k for k, v in [("system_defaults", payload.system_defaults)] if v is not None
             ],
         },
-    )
 
     return get_system_settings(admin_ctx=admin_ctx, db=db)
 

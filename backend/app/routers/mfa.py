@@ -1249,10 +1249,15 @@ def get_company_mfa_policy(
     company = db.query(Company).filter_by(id=auth_ctx.company_id).first()
     if not company:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Company not found.")
+    platform_policy = MfaService.get_platform_mfa_policy(db)
+    platform_enforced = bool(platform_policy.get("enforce_all"))
+    company_required = bool(company.mfa_required_for_all)
     return CompanyMfaPolicyResponse(
         company_id=company.id,
-        mfa_required_for_all=bool(company.mfa_required_for_all),
+        mfa_required_for_all=company_required,
         allow_branch_mfa_control=bool(getattr(company, "allow_branch_mfa_control", False)),
+        platform_mfa_enforced=platform_enforced,
+        effective_mfa_required=company_required or platform_enforced,
     )
 
 
@@ -1313,10 +1318,14 @@ def update_company_mfa_policy(
     )
     db.commit()
 
+    platform_enforced = bool(platform_policy.get("enforce_all"))
+    company_required = bool(company.mfa_required_for_all)
     return CompanyMfaPolicyResponse(
         company_id=company.id,
-        mfa_required_for_all=company.mfa_required_for_all,
+        mfa_required_for_all=company_required,
         allow_branch_mfa_control=bool(getattr(company, "allow_branch_mfa_control", False)),
+        platform_mfa_enforced=platform_enforced,
+        effective_mfa_required=company_required or platform_enforced,
     )
 
 

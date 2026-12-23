@@ -192,8 +192,8 @@ export default function SecuritySettingsPage() {
   return (
     <div className="page-content" style={{ fontFamily: "'Inter', -apple-system, BlinkMacSystemFont, sans-serif" }}>
       {/* Header */}
-      <div style={{ marginBottom: '16px' }}>
-        <h1 style={{ fontSize: '20px', fontWeight: 700, color: '#0f172a', margin: 0, letterSpacing: '-0.01em' }}>
+      <div style={{ marginBottom: '14px' }}>
+        <h1 style={{ fontSize: '17.5px', fontWeight: 700, color: '#0f172a', margin: 0, letterSpacing: '-0.01em' }}>
           Security &amp; Authentication
         </h1>
       </div>
@@ -279,7 +279,7 @@ export default function SecuritySettingsPage() {
                   <path d="M7 11V7a5 5 0 0 1 10 0v4"/>
                 </svg>
               </div>
-              <h2 style={{ fontSize: '15.5px', fontWeight: 600, color: '#0f172a', margin: 0, lineHeight: 1.3 }}>
+              <h2 style={{ fontSize: '14px', fontWeight: 600, color: '#0f172a', margin: 0, lineHeight: 1.3 }}>
                 Two-Factor Authentication (TOTP)
               </h2>
             </div>
@@ -289,9 +289,9 @@ export default function SecuritySettingsPage() {
                   display: 'inline-flex',
                   alignItems: 'center',
                   gap: '6px',
-                  padding: '3px 10px',
+                  padding: '2px 9px',
                   borderRadius: '20px',
-                  fontSize: '11.5px',
+                  fontSize: '10.5px',
                   fontWeight: 600,
                   backgroundColor: '#ecfdf5',
                   color: '#065f46',
@@ -305,9 +305,9 @@ export default function SecuritySettingsPage() {
                 <span style={{
                   display: 'inline-flex',
                   alignItems: 'center',
-                  padding: '3px 10px',
+                  padding: '2px 9px',
                   borderRadius: '20px',
-                  fontSize: '11.5px',
+                  fontSize: '10.5px',
                   fontWeight: 600,
                   backgroundColor: '#f1f5f9',
                   color: '#475569',
@@ -319,7 +319,7 @@ export default function SecuritySettingsPage() {
               )}
             </div>
           </div>
-          <p style={{ fontSize: '12.5px', color: '#64748b', margin: 0, lineHeight: 1.45, textAlign: 'justify' }}>
+          <p style={{ fontSize: '11.5px', color: '#64748b', margin: 0, lineHeight: 1.45, textAlign: 'justify' }}>
             Protect your account with an extra verification step using Google Authenticator or Microsoft Authenticator.
           </p>
         </div>
@@ -512,7 +512,7 @@ export default function SecuritySettingsPage() {
             </div>
           ) : isStaffOrUploader ? (
             <div style={{ display: 'flex', flexDirection: 'column', gap: '14px' }}>
-              <p style={{ fontSize: '13px', color: '#475569', margin: 0, lineHeight: 1.5, textAlign: 'justify' }}>
+              <p style={{ fontSize: '11.5px', color: '#475569', margin: 0, lineHeight: 1.5, textAlign: 'justify' }}>
                 Two-Factor Authentication (TOTP) is centrally managed by your organization's administrators.
               </p>
               {status?.mandatory ? (
@@ -544,7 +544,7 @@ export default function SecuritySettingsPage() {
             </div>
           ) : (
             <div style={{ display: 'flex', flexDirection: 'column', gap: '14px' }}>
-              <p style={{ fontSize: '13px', color: '#475569', margin: 0, lineHeight: 1.5, textAlign: 'justify' }}>
+              <p style={{ fontSize: '11.5px', color: '#475569', margin: 0, lineHeight: 1.5, textAlign: 'justify' }}>
                 You have not enabled two-factor authentication on your account yet. When enabled, signing in will require your password and a temporary verification code from your mobile device.
               </p>
               <div>
@@ -555,8 +555,8 @@ export default function SecuritySettingsPage() {
                     backgroundColor: '#2563eb',
                     color: '#ffffff',
                     border: 'none',
-                    padding: '10px 16px',
-                    fontSize: '12.5px',
+                    padding: '9px 14px',
+                    fontSize: '12px',
                     fontWeight: 600,
                     borderRadius: '8px',
                     width: '100%',
@@ -587,10 +587,10 @@ export default function SecuritySettingsPage() {
           <div style={{ display: 'flex', flexDirection: 'column', gap: '20px' }}>
             <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: '12px' }}>
               <div>
-                <h2 style={{ fontSize: '15.5px', fontWeight: 600, color: '#0f172a', margin: '0 0 4px 0' }}>
+                <h2 style={{ fontSize: '14px', fontWeight: 600, color: '#0f172a', margin: '0 0 4px 0' }}>
                   Company MFA Enforcement Policy
                 </h2>
-                <p style={{ fontSize: '12.5px', color: '#64748b', margin: 0, lineHeight: 1.45, textAlign: 'justify' }}>
+                <p style={{ fontSize: '11.5px', color: '#64748b', margin: 0, lineHeight: 1.45, textAlign: 'justify' }}>
                   Require all employees and staff members across all branches of your enterprise to configure and use 2FA.
                 </p>
               </div>
@@ -618,10 +618,10 @@ export default function SecuritySettingsPage() {
               borderTop: '1px solid #f1f5f9',
             }}>
               <div>
-                <h3 style={{ fontSize: '15px', fontWeight: 600, color: '#0f172a', margin: '0 0 4px 0' }}>
+                <h3 style={{ fontSize: '13.5px', fontWeight: 600, color: '#0f172a', margin: '0 0 4px 0' }}>
                   Branch MFA Delegation
                 </h3>
-                <p style={{ fontSize: '12.5px', color: '#64748b', margin: 0, lineHeight: 1.45, textAlign: 'justify' }}>
+                <p style={{ fontSize: '11.5px', color: '#64748b', margin: 0, lineHeight: 1.45, textAlign: 'justify' }}>
                   Allow Branch Administrators to manage and mandate MFA policies for their assigned branches independently.
                 </p>
               </div>
@@ -654,10 +654,10 @@ export default function SecuritySettingsPage() {
         }}>
           <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: '12px' }}>
             <div>
-              <h2 style={{ fontSize: '15.5px', fontWeight: 600, color: '#0f172a', margin: '0 0 4px 0' }}>
+              <h2 style={{ fontSize: '14px', fontWeight: 600, color: '#0f172a', margin: '0 0 4px 0' }}>
                 Branch MFA Policy
               </h2>
-              <p style={{ fontSize: '12.5px', color: '#64748b', margin: 0, lineHeight: 1.45, textAlign: 'justify' }}>
+              <p style={{ fontSize: '11.5px', color: '#64748b', margin: 0, lineHeight: 1.45, textAlign: 'justify' }}>
                 Manage two-factor authentication requirement for all staff members assigned to your branch.
               </p>
               {branchPolicy?.is_locked_by_higher_policy && (

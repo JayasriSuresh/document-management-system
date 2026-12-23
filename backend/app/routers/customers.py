@@ -32,14 +32,11 @@ def list_customers(
     search: Optional[str] = Query(default=None, description="Search by customer name, GSTIN, PAN, or email"),
     is_b2c: Optional[bool] = Query(default=None, description="Filter by B2B or B2C status"),
     db: Session = Depends(get_db),
-    ctx: AuthContext = Depends(get_auth_context),
+    ctx: AuthContext = Depends(require_permission(CUSTOMER_VIEW)),
 ):
     """List customers scoped strictly to the current tenant company."""
     if isinstance(ctx, MasterAdminContext):
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Resource not found")
-
-    if CUSTOMER_VIEW not in ctx.permissions:
-        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Permission denied")
 
     query = db.query(Customer).filter(Customer.company_id == ctx.company_id, Customer.is_active == True)
 
@@ -64,14 +61,11 @@ def list_customers(
 def create_customer(
     data: CustomerCreate,
     db: Session = Depends(get_db),
-    ctx: AuthContext = Depends(get_auth_context),
+    ctx: AuthContext = Depends(require_permission(CUSTOMER_MANAGE)),
 ):
     """Create a new customer (B2B or B2C) for the company."""
     if isinstance(ctx, MasterAdminContext):
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Resource not found")
-
-    if CUSTOMER_MANAGE not in ctx.permissions:
-        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Permission denied")
 
     cleaned_gstin = data.gstin.strip().upper() if data.gstin else None
     derived_pan = data.pan.strip().upper() if data.pan else None
@@ -152,14 +146,11 @@ def create_customer(
 def get_customer(
     customer_id: int,
     db: Session = Depends(get_db),
-    ctx: AuthContext = Depends(get_auth_context),
+    ctx: AuthContext = Depends(require_permission(CUSTOMER_VIEW)),
 ):
     """Retrieve customer details including all associated addresses."""
     if isinstance(ctx, MasterAdminContext):
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Resource not found")
-
-    if CUSTOMER_VIEW not in ctx.permissions:
-        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Permission denied")
 
     customer = (
         db.query(Customer)
@@ -178,14 +169,11 @@ def update_customer(
     customer_id: int,
     data: CustomerUpdate,
     db: Session = Depends(get_db),
-    ctx: AuthContext = Depends(get_auth_context),
+    ctx: AuthContext = Depends(require_permission(CUSTOMER_MANAGE)),
 ):
     """Update customer master data."""
     if isinstance(ctx, MasterAdminContext):
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Resource not found")
-
-    if CUSTOMER_MANAGE not in ctx.permissions:
-        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Permission denied")
 
     customer = (
         db.query(Customer)
@@ -240,14 +228,11 @@ def add_customer_address(
     customer_id: int,
     data: CustomerAddressCreate,
     db: Session = Depends(get_db),
-    ctx: AuthContext = Depends(get_auth_context),
+    ctx: AuthContext = Depends(require_permission(CUSTOMER_MANAGE)),
 ):
     """Add a new billing or shipping address for an existing customer."""
     if isinstance(ctx, MasterAdminContext):
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Resource not found")
-
-    if CUSTOMER_MANAGE not in ctx.permissions:
-        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Permission denied")
 
     customer = (
         db.query(Customer)

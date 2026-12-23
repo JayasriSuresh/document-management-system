@@ -19,6 +19,25 @@ export async function fetchHydratedUser(fetchMe, fallbackUser = null) {
   return { user: fallbackUser, hydratedFromMe: false };
 }
 
+const PERMISSION_IMPLIED_BY = {
+  'document.view_own': ['document.view_branch', 'document.view_company'],
+  'document.view_branch': ['document.view_company'],
+  'folder.view': ['document.view_own', 'document.view_branch', 'document.view_company', 'folder.manage', 'invoice.view'],
+  'invoice.view': ['invoice.sales.view', 'invoice.sales.create', 'invoice.sales.edit', 'invoice.sales.approve', 'invoice.sales.submit'],
+  'invoice.sales.view': ['invoice.sales.create', 'invoice.sales.edit', 'invoice.sales.approve', 'invoice.sales.submit'],
+  'extraction.view': ['extraction.review', 'extraction.edit', 'extraction.approve', 'extraction.reprocess', 'extraction.override_validation'],
+  'audit.view_branch': ['audit.view_company'],
+  'user.view_branch': ['user.view', 'user.invite_branch', 'user.update_branch', 'user.deactivate_branch', 'user.activate_branch'],
+  'user.view': ['user.invite', 'user.assign_role', 'user.deactivate'],
+  'company.view': ['company.manage'],
+  'branch.view': ['branch.create', 'branch.edit'],
+  'template.view': ['template.create', 'template.update', 'template.publish', 'template.delete'],
+  'ai.settings.view': ['ai.settings.manage'],
+  'document_type.view': ['document_type.manage'],
+  'customer.view': ['customer.manage'],
+  'gst_registration.view': ['gst_registration.manage'],
+};
+
 export function AuthProvider({ children }) {
   const [user, setUser] = useState(null);
   const [portal, setPortal] = useState('app');
@@ -89,11 +108,13 @@ export function AuthProvider({ children }) {
 
   const hasPermission = (permission) => {
     if (!user) return false;
-    // Admins and Global Admins implicitly have operational branch permissions
-    if (user.role === 'GLOBAL_ADMIN') return true;
-    if (user.role === 'ADMIN' && !permission.startsWith('company:')) return true;
-    if (Array.isArray(user.permissions) && user.permissions.includes(permission)) return true;
-    return false;
+    if (user.role === 'GLOBAL_ADMIN' && user.rbac_mode !== 'enforced') return true;
+    if (Array.isArray(user.permissions)) {
+      if (user.permissions.includes(permission)) return true;
+      const impliers = PERMISSION_IMPLIED_BY[permission];
+      return Boolean(impliers && impliers.some((p) => user.permissions.includes(p)));
+    }
+    return user.role === 'GLOBAL_ADMIN';
   };
 
   const refreshUser = async () => {

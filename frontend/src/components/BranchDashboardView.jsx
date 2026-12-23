@@ -349,7 +349,7 @@ export default function BranchDashboardView({
         </div>
 
         {/* Action Buttons */}
-        <div style={{ display: 'flex', gap: '10px', alignItems: 'center', flexWrap: 'wrap' }}>
+        <div className="company-dash-actions" style={{ display: 'flex', gap: '10px', alignItems: 'center', flexWrap: 'wrap' }}>
           {onNavigateToUpload && (
             <button
               type="button"
@@ -417,7 +417,7 @@ export default function BranchDashboardView({
           )}
 
           {/* Export Reports Dropdown */}
-          <div ref={exportMenuRef} style={{ position: 'relative' }}>
+          <div ref={exportMenuRef} className="company-dash-export" style={{ position: 'relative' }}>
             <button
               type="button"
               onClick={() => setExportMenuOpen((prev) => !prev)}
@@ -514,18 +514,19 @@ export default function BranchDashboardView({
 
       {/* ── Compact Filter & Refresh Strip (Expands on Click/Hover) ──── */}
       <div
+        className="company-dash-filter-row"
         style={{
           display: 'flex',
           alignItems: 'center',
           justifyContent: 'space-between',
-          flexWrap: 'wrap',
-          gap: '10px',
+          flexWrap: 'nowrap',
+          gap: '8px',
           marginBottom: '18px',
         }}
       >
         <div
           ref={filterContainerRef}
-          style={{ position: 'relative', display: 'inline-flex', alignItems: 'center', gap: '8px' }}
+          style={{ position: 'relative', display: 'inline-flex', alignItems: 'center', gap: '8px', flex: '1 1 auto', minWidth: 0 }}
           onMouseEnter={() => {
             if (filterHoverTimeoutRef.current) clearTimeout(filterHoverTimeoutRef.current);
             setFiltersHovered(true);
@@ -544,7 +545,7 @@ export default function BranchDashboardView({
               display: 'inline-flex',
               alignItems: 'center',
               gap: '7px',
-              padding: '6px 12px',
+              padding: '7px 10px',
               borderRadius: '8px',
               border: filtersVisible ? '1px solid #fcc9d0' : '1px solid #dce4e9',
               backgroundColor: filtersVisible ? '#ffedef' : '#ffffff',
@@ -553,14 +554,16 @@ export default function BranchDashboardView({
               fontWeight: 600,
               cursor: 'pointer',
               boxShadow: '0 1px 2px rgba(0,0,0,0.03)',
+              maxWidth: '100%',
+              minWidth: 0,
             }}
           >
-            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" style={{ flexShrink: 0 }}>
               <polygon points="22 3 2 3 10 12.46 10 19 14 21 14 12.46 22 3" />
             </svg>
-            <span>Filters</span>
-            <span style={{ color: filtersVisible ? '#fcc9d0' : '#cbd5e1' }}>|</span>
-            <span style={{ color: filtersVisible ? '#b91c1c' : '#475569', fontWeight: 500 }}>{activeFilterSummary}</span>
+            <span style={{ flexShrink: 0 }}>Filters</span>
+            <span style={{ color: filtersVisible ? '#fcc9d0' : '#cbd5e1', flexShrink: 0 }}>|</span>
+            <span style={{ color: filtersVisible ? '#b91c1c' : '#475569', fontWeight: 500, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{activeFilterSummary}</span>
             <svg
               width="12"
               height="12"
@@ -569,6 +572,7 @@ export default function BranchDashboardView({
               stroke="currentColor"
               strokeWidth="2.2"
               style={{
+                flexShrink: 0,
                 opacity: 0.65,
                 transform: filtersVisible ? 'rotate(180deg)' : 'rotate(0deg)',
                 transition: 'transform 0.15s ease',
@@ -580,12 +584,13 @@ export default function BranchDashboardView({
 
           {filtersVisible && (
             <div
+              className="company-dash-filter-popover"
               style={{
                 position: 'absolute',
                 left: 0,
                 top: 'calc(100% + 6px)',
                 minWidth: '460px',
-                maxWidth: 'calc(100vw - 48px)',
+                maxWidth: 'calc(100vw - 24px)',
                 backgroundColor: '#ffffff',
                 border: '1px solid #e2e8f0',
                 borderRadius: '10px',
@@ -595,13 +600,14 @@ export default function BranchDashboardView({
                 display: 'flex',
                 flexDirection: 'column',
                 gap: '12px',
+                boxSizing: 'border-box',
               }}
             >
               <div>
                 <div style={{ fontSize: '11.5px', fontWeight: 700, color: '#64748b', textTransform: 'uppercase', letterSpacing: '0.4px', marginBottom: '7px' }}>
                   Time Window
                 </div>
-                <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap' }}>
+                <div className="company-dash-time-presets" style={{ display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap' }}>
                   {[
                     { id: 'last7', label: 'Last 7 Days' },
                     { id: 'last30', label: 'Last 30 Days' },
@@ -694,25 +700,27 @@ export default function BranchDashboardView({
         <button
           onClick={loadDashboard}
           disabled={loading}
+          title="Refresh"
+          aria-label="Refresh"
           style={{
-            padding: '6px 12px',
+            width: '34px',
+            height: '34px',
+            padding: 0,
             borderRadius: '8px',
             border: '1px solid #e2e8f0',
             backgroundColor: '#ffffff',
             color: '#334155',
-            fontSize: '12.5px',
-            fontWeight: 600,
             cursor: loading ? 'not-allowed' : 'pointer',
             display: 'inline-flex',
             alignItems: 'center',
-            gap: '6px',
+            justifyContent: 'center',
+            flexShrink: 0,
             boxShadow: '0 1px 2px rgba(0,0,0,0.03)',
           }}
         >
-          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" style={{ animation: loading ? 'spin 1s linear infinite' : 'none' }}>
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" style={{ animation: loading ? 'spin 1s linear infinite' : 'none' }}>
             <path d="M23 4v6h-6"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/>
           </svg>
-          Refresh
         </button>
       </div>
 
@@ -890,7 +898,7 @@ export default function BranchDashboardView({
           )}
 
           {/* ── Key KPI Cards ────────────────────────────────────────── */}
-          <div style={{
+          <div className="dashboard-metrics-row" style={{
             display: 'grid',
             gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))',
             gap: '16px',
@@ -991,14 +999,9 @@ export default function BranchDashboardView({
                 <span style={{ fontSize: '12px', fontWeight: 600, color: '#64748b', textTransform: 'uppercase', letterSpacing: '0.5px' }}>
                   Branch AI Spend
                 </span>
-                <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
-                  <span style={{ fontSize: '11px', fontWeight: 600, color: '#0284c7', backgroundColor: '#e0f2fe', padding: '2px 6px', borderRadius: '4px' }}>
-                    ₹ / $ Dual
-                  </span>
-                  <div style={{ width: '28px', height: '28px', borderRadius: '6px', backgroundColor: '#fdf2f8', color: '#db2777', display: 'flex', alignItems: 'center', justifyContent: 'center', fontWeight: 700, fontSize: '14px' }}>
-                    ₹
-                  </div>
-                </div>
+                <span style={{ fontSize: '11px', fontWeight: 600, color: '#0284c7', backgroundColor: '#e0f2fe', padding: '2px 7px', borderRadius: '4px', whiteSpace: 'nowrap', flexShrink: 0 }}>
+                  ₹ / $ Dual
+                </span>
               </div>
               <div style={{ fontSize: '22px', fontWeight: 700, color: '#0f172a' }}>
                 {formatCurrencyINR(ai_usage.cost_inr !== undefined ? ai_usage.cost_inr : (ai_usage.estimated_cost_usd || 0) * (ai_usage.exchange_rate || 85))}
@@ -1013,7 +1016,7 @@ export default function BranchDashboardView({
           </div>
 
           {/* ── Document OCR Status & Progress ───────────────────────── */}
-          <div style={{
+          <div className="storage-card-body" style={{
             backgroundColor: '#ffffff',
             border: '1px solid #e2e8f0',
             borderRadius: '12px',
@@ -1021,7 +1024,7 @@ export default function BranchDashboardView({
             marginBottom: '28px',
             boxShadow: '0 1px 3px rgba(0,0,0,0.02)',
           }}>
-            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '16px' }}>
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: '8px', marginBottom: '16px' }}>
               <div>
                 <h3 style={{ fontSize: '16px', fontWeight: 700, margin: '0 0 4px 0', color: '#0f172a' }}>
                   Document Ingestion &amp; OCR Throughput
@@ -1090,10 +1093,10 @@ export default function BranchDashboardView({
             {/* Status Breakdown Grid */}
             <div style={{
               display: 'grid',
-              gridTemplateColumns: 'repeat(auto-fit, minmax(160px, 1fr))',
+              gridTemplateColumns: 'repeat(auto-fit, minmax(115px, 1fr))',
               gap: '10px',
             }}>
-              <div style={{ padding: '10px 12px', borderRadius: '6px', backgroundColor: '#f0fdf4', border: '1px solid #bbf7d0' }}>
+              <div style={{ padding: '10px 12px', borderRadius: '6px', backgroundColor: '#f0fdf4', border: '1px solid #bbf7d0', textAlign: 'center' }}>
                 <div style={{ fontSize: '10.5px', fontWeight: 700, color: '#166534', textTransform: 'uppercase' }}>Completed</div>
                 <div style={{ fontSize: '18px', fontWeight: 700, color: '#14532d', marginTop: '2px' }}>
                   {formatNumber(docStatus.completed || 0)}
@@ -1103,7 +1106,7 @@ export default function BranchDashboardView({
                 </div>
               </div>
 
-              <div style={{ padding: '10px 12px', borderRadius: '6px', backgroundColor: '#eff6ff', border: '1px solid #bfdbfe' }}>
+              <div style={{ padding: '10px 12px', borderRadius: '6px', backgroundColor: '#eff6ff', border: '1px solid #bfdbfe', textAlign: 'center' }}>
                 <div style={{ fontSize: '10.5px', fontWeight: 700, color: '#1e40af', textTransform: 'uppercase' }}>Processing</div>
                 <div style={{ fontSize: '18px', fontWeight: 700, color: '#1e3a8a', marginTop: '2px' }}>
                   {formatNumber(docStatus.processing || 0)}
@@ -1113,7 +1116,7 @@ export default function BranchDashboardView({
                 </div>
               </div>
 
-              <div style={{ padding: '10px 12px', borderRadius: '6px', backgroundColor: '#fffbeb', border: '1px solid #fde68a' }}>
+              <div style={{ padding: '10px 12px', borderRadius: '6px', backgroundColor: '#fffbeb', border: '1px solid #fde68a', textAlign: 'center' }}>
                 <div style={{ fontSize: '10.5px', fontWeight: 700, color: '#92400e', textTransform: 'uppercase' }}>Uploaded</div>
                 <div style={{ fontSize: '18px', fontWeight: 700, color: '#78350f', marginTop: '2px' }}>
                   {formatNumber(docStatus.uploaded || 0)}
@@ -1123,7 +1126,7 @@ export default function BranchDashboardView({
                 </div>
               </div>
 
-              <div style={{ padding: '10px 12px', borderRadius: '6px', backgroundColor: '#fef2f2', border: '1px solid #fecaca' }}>
+              <div style={{ padding: '10px 12px', borderRadius: '6px', backgroundColor: '#fef2f2', border: '1px solid #fecaca', textAlign: 'center' }}>
                 <div style={{ fontSize: '10.5px', fontWeight: 700, color: '#991b1b', textTransform: 'uppercase' }}>Failed</div>
                 <div style={{ fontSize: '18px', fontWeight: 700, color: '#7f1d1d', marginTop: '2px' }}>
                   {formatNumber(docStatus.failed || 0)}
@@ -1136,7 +1139,7 @@ export default function BranchDashboardView({
           </div>
 
           {/* ── Invoice Financial Summary ────────────────────────────── */}
-          <div style={{
+          <div className="storage-card-body" style={{
             backgroundColor: '#ffffff',
             border: '1px solid #e2e8f0',
             borderRadius: '12px',
@@ -1155,27 +1158,27 @@ export default function BranchDashboardView({
               </div>
             </div>
 
-            <div style={{
+            <div className="branch-invoice-summary-grid" style={{
               display: 'grid',
               gridTemplateColumns: 'repeat(auto-fit, minmax(200px, 1fr))',
               gap: '12px',
               marginBottom: '14px',
             }}>
-              <div style={{ padding: '12px', borderRadius: '6px', backgroundColor: '#f8fafc', border: '1px solid #e2e8f0' }}>
+              <div style={{ padding: '12px', borderRadius: '6px', backgroundColor: '#f8fafc', border: '1px solid #e2e8f0', textAlign: 'center' }}>
                 <div style={{ fontSize: '11px', color: '#64748b', fontWeight: 600 }}>Total Taxable Value</div>
                 <div style={{ fontSize: '18px', fontWeight: 700, color: '#0f172a', marginTop: '3px' }}>
                   {formatCurrencyINR(invoices.total_taxable_amount || 0)}
                 </div>
               </div>
 
-              <div style={{ padding: '12px', borderRadius: '6px', backgroundColor: '#f8fafc', border: '1px solid #e2e8f0' }}>
+              <div style={{ padding: '12px', borderRadius: '6px', backgroundColor: '#f8fafc', border: '1px solid #e2e8f0', textAlign: 'center' }}>
                 <div style={{ fontSize: '11px', color: '#64748b', fontWeight: 600 }}>Total GST Tax Amount</div>
                 <div style={{ fontSize: '18px', fontWeight: 700, color: '#0f172a', marginTop: '3px' }}>
                   {formatCurrencyINR(invoices.total_tax_amount || 0)}
                 </div>
               </div>
 
-              <div style={{ padding: '12px', borderRadius: '6px', backgroundColor: '#f8fafc', border: '1px solid #e2e8f0' }}>
+              <div style={{ padding: '12px', borderRadius: '6px', backgroundColor: '#f8fafc', border: '1px solid #e2e8f0', textAlign: 'center' }}>
                 <div style={{ fontSize: '11px', color: '#64748b', fontWeight: 600 }}>Total Grand Amount</div>
                 <div style={{ fontSize: '18px', fontWeight: 700, color: '#0f172a', marginTop: '3px' }}>
                   {formatCurrencyINR(invoices.total_grand_amount || 0)}
@@ -1184,10 +1187,10 @@ export default function BranchDashboardView({
             </div>
 
             {/* Breakdown by Kind Table */}
-            <div style={{ overflowX: 'auto' }}>
-              <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '12px', textAlign: 'left' }}>
+            <div style={{ overflowX: 'auto', WebkitOverflowScrolling: 'touch' }}>
+              <table style={{ width: '100%', minWidth: '580px', borderCollapse: 'collapse', fontSize: '12px', textAlign: 'left' }}>
                 <thead>
-                  <tr style={{ borderBottom: '1px solid #e2e8f0', color: '#64748b', fontSize: '10.5px', textTransform: 'uppercase', letterSpacing: '0.4px', backgroundColor: '#f8fafc' }}>
+                  <tr style={{ borderBottom: '1px solid #e2e8f0', color: '#64748b', fontSize: '10.5px', textTransform: 'uppercase', letterSpacing: '0.4px', backgroundColor: '#f8fafc', whiteSpace: 'nowrap' }}>
                     <th style={{ padding: '8px 10px' }}>Invoice Kind</th>
                     <th style={{ padding: '8px 10px', textAlign: 'right' }}>Count</th>
                     <th style={{ padding: '8px 10px', textAlign: 'right' }}>Taxable Value</th>
@@ -1239,6 +1242,7 @@ export default function BranchDashboardView({
           {/* ── Recent Failed Background Jobs Diagnostic ──────────────── */}
           <div
             id="recent-job-diagnostics"
+            className="storage-card-body"
             style={{
             backgroundColor: '#ffffff',
             border: '1px solid #e2e8f0',
@@ -1247,7 +1251,7 @@ export default function BranchDashboardView({
             marginBottom: '28px',
             boxShadow: '0 1px 3px rgba(0,0,0,0.02)',
           }}>
-            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '16px' }}>
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: '8px', marginBottom: '16px' }}>
               <div>
                 <h3 style={{ fontSize: '16px', fontWeight: 700, margin: '0 0 4px 0', color: '#0f172a' }}>
                   Recent Background Job Diagnostics
@@ -1293,10 +1297,10 @@ export default function BranchDashboardView({
                 <span style={{ color: '#64748b', fontSize: '11.5px' }}>No failed jobs recorded for this branch.</span>
               </div>
             ) : (
-              <div style={{ overflowX: 'auto' }}>
-                <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '12px', textAlign: 'left' }}>
+              <div style={{ overflowX: 'auto', WebkitOverflowScrolling: 'touch' }}>
+                <table style={{ width: '100%', minWidth: '640px', borderCollapse: 'collapse', fontSize: '12px', textAlign: 'left' }}>
                   <thead>
-                    <tr style={{ borderBottom: '1px solid #e2e8f0', color: '#64748b', fontSize: '10.5px', textTransform: 'uppercase', letterSpacing: '0.4px', backgroundColor: '#f8fafc' }}>
+                    <tr style={{ borderBottom: '1px solid #e2e8f0', color: '#64748b', fontSize: '10.5px', textTransform: 'uppercase', letterSpacing: '0.4px', backgroundColor: '#f8fafc', whiteSpace: 'nowrap' }}>
                       <th style={{ padding: '8px 10px' }}>Job ID</th>
                       <th style={{ padding: '8px 10px' }}>Document</th>
                       <th style={{ padding: '8px 10px' }}>Attempts</th>

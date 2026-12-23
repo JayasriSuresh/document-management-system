@@ -2,6 +2,7 @@ import { useState, useEffect, useMemo, useCallback, useRef } from 'react';
 import { useAuth } from '../context/AuthContext';
 import { useNavigate, useSearchParams, Link } from 'react-router-dom';
 import { api } from '../api';
+import AuthenticatedImage from '../components/AuthenticatedImage';
 import ConfirmModal from '../components/ConfirmModal';
 import MfaResetRequestsView from '../components/MfaResetRequestsView';
 import CompanyAIProvidersView from '../components/CompanyAIProvidersView';
@@ -892,14 +893,9 @@ function CompanyDashboardView({ switchTab, showToast, branchesList = [] }) {
             <span style={{ fontSize: '12px', fontWeight: 600, color: '#64748b', textTransform: 'uppercase', letterSpacing: '0.5px' }}>
               Monthly AI Spend
             </span>
-            <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
-              <span style={{ fontSize: '11px', fontWeight: 600, color: '#0284c7', backgroundColor: '#e0f2fe', padding: '2px 6px', borderRadius: '4px' }}>
-                ₹ / $ Dual
-              </span>
-              <div style={{ width: '28px', height: '28px', borderRadius: '6px', backgroundColor: '#fdf2f8', color: '#db2777', display: 'flex', alignItems: 'center', justifyContent: 'center', fontWeight: 700, fontSize: '14px' }}>
-                ₹
-              </div>
-            </div>
+            <span style={{ fontSize: '11px', fontWeight: 600, color: '#0284c7', backgroundColor: '#e0f2fe', padding: '2px 7px', borderRadius: '4px', whiteSpace: 'nowrap', flexShrink: 0 }}>
+              ₹ / $ Dual
+            </span>
           </div>
           <div style={{ fontSize: '22px', fontWeight: 700, color: '#0f172a', display: 'flex', alignItems: 'baseline', flexWrap: 'wrap', gap: '4px' }}>
             <span>₹{Number(quotas?.ai_spent_inr ?? 0).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</span>
@@ -1582,7 +1578,7 @@ function CompanyProfileView({ showToast, onProfileUpdated }) {
               boxShadow: '0 1px 3px rgba(0,0,0,0.05)',
             }}>
               {profile?.logo_url ? (
-                <img
+                <AuthenticatedImage
                   src={profile.logo_url}
                   alt={form.display_name || form.name || 'Company Logo'}
                   style={{ width: '100%', height: '100%', objectFit: 'contain', padding: '4px' }}
@@ -1687,7 +1683,7 @@ function CompanyProfileView({ showToast, onProfileUpdated }) {
                   backgroundColor: '#ffffff',
                   flexShrink: 0,
                 }}>
-                  <img src={profile.logo_url} alt="Logo" style={{ width: '100%', height: '100%', objectFit: 'contain' }} />
+                  <AuthenticatedImage src={profile.logo_url} alt="Logo" style={{ width: '100%', height: '100%', objectFit: 'contain' }} />
                 </div>
               ) : (
                 <div style={{
@@ -4391,8 +4387,8 @@ function CompanySecurityView({ showToast }) {
     setLoading(true);
     try {
       const [polRes, retRes] = await Promise.all([
-        api.getCompanyMfaPolicy().catch(() => null),
-        api.getCompanyRetention().catch(() => null),
+        api.getCompanyMfaPolicy(),
+        api.getCompanyRetention(),
       ]);
       if (polRes) setPolicy(polRes);
       if (retRes) {
@@ -4486,10 +4482,10 @@ function CompanySecurityView({ showToast }) {
       </div>
 
       {/* Enterprise-Wide MFA Policy Card */}
-      <div className="storage-card-body" style={{ backgroundColor: '#ffffff', borderRadius: '10px', border: '1px solid #e2e8f0', padding: '18px 20px', boxShadow: '0 1px 2px rgba(0,0,0,0.02)' }}>
-        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '12px' }}>
-          <div style={{ flex: 1, minWidth: 0 }}>
-            <div style={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: '6px', marginBottom: '3px' }}>
+      <div className="storage-card-body" style={{ backgroundColor: '#ffffff', borderRadius: '10px', border: '1px solid #e2e8f0', padding: '16px', boxShadow: '0 1px 2px rgba(0,0,0,0.02)' }}>
+        <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
+          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '12px' }}>
+            <div style={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: '6px', flex: 1, minWidth: 0 }}>
               <h3 style={{ fontSize: '14.5px', fontWeight: 700, margin: 0, color: '#0f172a' }}>
                 Require MFA for All Company Users
               </h3>
@@ -4500,59 +4496,61 @@ function CompanySecurityView({ showToast }) {
                 borderRadius: '12px',
                 backgroundColor: policy?.mfa_required_for_all ? '#fee2e2' : '#f1f5f9',
                 color: policy?.mfa_required_for_all ? '#b91c1c' : '#64748b',
+                whiteSpace: 'nowrap',
               }}>
                 {policy?.mfa_required_for_all ? 'MANDATORY' : 'OPTIONAL'}
               </span>
             </div>
-            <p style={{ margin: 0, fontSize: '12.5px', color: '#64748b', textAlign: 'justify' }}>
-              Require Branch Admins, Staff, and Uploaders to verify with an authenticator app at login.
-            </p>
 
-            {policy?.platform_mfa_enforced && (
-              <div style={{ marginTop: '8px', display: 'inline-flex', alignItems: 'center', gap: '6px', backgroundColor: '#eff6ff', color: '#1e40af', padding: '4px 10px', borderRadius: '5px', fontSize: '11.5px', fontWeight: 600 }}>
-                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><rect x="3" y="11" width="18" height="11" rx="2" ry="2" /><path d="M7 11V7a5 5 0 0 1 10 0v4" /></svg>
-                Locked by Platform Policy: Master Admin has mandated MFA platform-wide across all tenants.
-              </div>
-            )}
-          </div>
-
-          <label style={{ position: 'relative', display: 'inline-block', width: '48px', height: '26px', flexShrink: 0, cursor: (updatingPolicy || policy?.platform_mfa_enforced) ? 'not-allowed' : 'pointer', opacity: (updatingPolicy || policy?.platform_mfa_enforced) ? 0.65 : 1 }}>
-            <input
-              type="checkbox"
-              checked={Boolean(policy?.mfa_required_for_all)}
-              disabled={updatingPolicy || policy?.platform_mfa_enforced}
-              onChange={handleTogglePolicy}
-              style={{ opacity: 0, width: 0, height: 0 }}
-            />
-            <span style={{
-              position: 'absolute',
-              top: 0, left: 0, right: 0, bottom: 0,
-              backgroundColor: policy?.mfa_required_for_all ? '#ef233c' : '#cbd5e1',
-              transition: '0.2s',
-              borderRadius: '34px',
-            }}>
+            <label style={{ position: 'relative', display: 'inline-block', width: '48px', height: '26px', flexShrink: 0, cursor: (updatingPolicy || policy?.platform_mfa_enforced) ? 'not-allowed' : 'pointer', opacity: (updatingPolicy || policy?.platform_mfa_enforced) ? 0.65 : 1 }}>
+              <input
+                type="checkbox"
+                checked={Boolean(policy?.mfa_required_for_all)}
+                disabled={updatingPolicy || policy?.platform_mfa_enforced}
+                onChange={handleTogglePolicy}
+                style={{ opacity: 0, width: 0, height: 0 }}
+              />
               <span style={{
                 position: 'absolute',
-                height: '20px',
-                width: '20px',
-                left: policy?.mfa_required_for_all ? '25px' : '3px',
-                bottom: '3px',
-                backgroundColor: '#ffffff',
+                top: 0, left: 0, right: 0, bottom: 0,
+                backgroundColor: policy?.mfa_required_for_all ? '#ef233c' : '#cbd5e1',
                 transition: '0.2s',
-                borderRadius: '50%',
-                boxShadow: '0 1px 3px rgba(0,0,0,0.2)',
-              }} />
-            </span>
-          </label>
+                borderRadius: '34px',
+              }}>
+                <span style={{
+                  position: 'absolute',
+                  height: '20px',
+                  width: '20px',
+                  left: policy?.mfa_required_for_all ? '25px' : '3px',
+                  bottom: '3px',
+                  backgroundColor: '#ffffff',
+                  transition: '0.2s',
+                  borderRadius: '50%',
+                  boxShadow: '0 1px 3px rgba(0,0,0,0.2)',
+                }} />
+              </span>
+            </label>
+          </div>
+
+          <p style={{ margin: 0, fontSize: '12.5px', color: '#64748b', lineHeight: 1.45, textAlign: 'left' }}>
+            Require Branch Admins, Staff, and Uploaders to verify with an authenticator app at login.
+          </p>
+
+          {policy?.platform_mfa_enforced && (
+            <div style={{ marginTop: '2px', display: 'inline-flex', alignItems: 'center', gap: '6px', backgroundColor: '#eff6ff', color: '#1e40af', padding: '5px 10px', borderRadius: '6px', fontSize: '11.5px', fontWeight: 600 }}>
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" style={{ flexShrink: 0 }}><rect x="3" y="11" width="18" height="11" rx="2" ry="2" /><path d="M7 11V7a5 5 0 0 1 10 0v4" /></svg>
+              Locked by Platform Policy: Master Admin has mandated MFA platform-wide across all tenants.
+            </div>
+          )}
         </div>
       </div>
 
       {/* Document Retention Policy Card */}
       {retention && (
-        <div className="storage-card-body" style={{ backgroundColor: '#ffffff', borderRadius: '10px', border: '1px solid #e2e8f0', padding: '18px 20px' }}>
+        <div className="storage-card-body" style={{ backgroundColor: '#ffffff', borderRadius: '10px', border: '1px solid #e2e8f0', padding: '16px' }}>
           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '14px', flexWrap: 'wrap' }}>
             <div style={{ flex: '1 1 240px', minWidth: 0 }}>
-              <div style={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: '8px', marginBottom: '4px' }}>
+              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: '8px', marginBottom: '6px' }}>
                 <h3 style={{ margin: 0, fontSize: '14.5px', fontWeight: 700, color: '#0f172a' }}>
                   Document Retention
                 </h3>
@@ -4571,55 +4569,55 @@ function CompanySecurityView({ showToast }) {
                   </span>
                 )}
               </p>
-              <p style={{ margin: 0, fontSize: '12px', color: '#b91c1c', textAlign: 'justify' }}>
+              <p style={{ margin: 0, fontSize: '12px', color: '#b91c1c', lineHeight: 1.45, textAlign: 'left' }}>
                 Expired files (all folders, Trash, and invoices) are permanently deleted from storage.
               </p>
             </div>
 
-            <div style={{ display: 'flex', alignItems: 'flex-end', gap: '8px', flexWrap: 'wrap', width: '100%', maxWidth: '340px' }}>
-              <div style={{ flex: '1 1 120px', minWidth: 0 }}>
-                <label style={{ display: 'block', fontSize: '12px', fontWeight: 600, color: '#334155', marginBottom: '4px' }}>
-                  Retention Period (Days, 1–3650)
-                </label>
+            <div style={{ display: 'flex', flexDirection: 'column', gap: '6px', width: '100%', maxWidth: '340px', paddingTop: '10px', borderTop: '1px solid #f1f5f9' }}>
+              <label style={{ display: 'block', fontSize: '12px', fontWeight: 600, color: '#334155', whiteSpace: 'nowrap' }}>
+                Retention Period (Days, 1–3650)
+              </label>
+              <div style={{ display: 'flex', alignItems: 'stretch', gap: '8px', width: '100%' }}>
                 <input
                   type="number"
                   min={1}
                   max={3650}
                   value={retentionInput}
                   onChange={(e) => setRetentionInput(e.target.value)}
-                  style={{ width: '100%', boxSizing: 'border-box', padding: '8px 10px', borderRadius: '6px', border: '1px solid #cbd5e1', fontSize: '13px' }}
+                  style={{ flex: '1 1 0', minWidth: 0, boxSizing: 'border-box', padding: '8px 10px', borderRadius: '6px', border: '1px solid #cbd5e1', fontSize: '13px' }}
                 />
+                <button
+                  type="button"
+                  disabled={savingRetention}
+                  onClick={() => {
+                    const parsed = parseInt(retentionInput, 10);
+                    if (!Number.isInteger(parsed) || parsed < 1 || parsed > 3650) {
+                      showToast('Retention period must be an integer between 1 and 3650 days.', 'error');
+                      return;
+                    }
+                    if (parsed === retention.document_retention_days) {
+                      showToast('Retention period is unchanged.', 'info');
+                      return;
+                    }
+                    setConfirmRetentionOpen(true);
+                  }}
+                  style={{
+                    padding: '9px 16px',
+                    borderRadius: '6px',
+                    backgroundColor: '#0f172a',
+                    color: '#ffffff',
+                    fontSize: '12.5px',
+                    fontWeight: 600,
+                    border: 'none',
+                    cursor: 'pointer',
+                    whiteSpace: 'nowrap',
+                    flexShrink: 0,
+                  }}
+                >
+                  {savingRetention ? 'Saving...' : 'Update Retention'}
+                </button>
               </div>
-              <button
-                type="button"
-                disabled={savingRetention}
-                onClick={() => {
-                  const parsed = parseInt(retentionInput, 10);
-                  if (!Number.isInteger(parsed) || parsed < 1 || parsed > 3650) {
-                    showToast('Retention period must be an integer between 1 and 3650 days.', 'error');
-                    return;
-                  }
-                  if (parsed === retention.document_retention_days) {
-                    showToast('Retention period is unchanged.', 'info');
-                    return;
-                  }
-                  setConfirmRetentionOpen(true);
-                }}
-                style={{
-                  padding: '9px 16px',
-                  borderRadius: '6px',
-                  backgroundColor: '#0f172a',
-                  color: '#ffffff',
-                  fontSize: '12.5px',
-                  fontWeight: 600,
-                  border: 'none',
-                  cursor: 'pointer',
-                  whiteSpace: 'nowrap',
-                  flexShrink: 0,
-                }}
-              >
-                {savingRetention ? 'Saving...' : 'Update Retention'}
-              </button>
             </div>
           </div>
         </div>

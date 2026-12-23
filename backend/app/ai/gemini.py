@@ -6,6 +6,7 @@ unified AIProvider interface. Supports OCR, structured data extraction,
 invoice generation, and connection testing.
 """
 
+import concurrent.futures
 import io
 import json
 import logging
@@ -76,15 +77,26 @@ class GeminiProvider(AIProvider):
 
         try:
             from google.genai import types as genai_types
+            timeout_ms = max(1, int(float(timeout) * 1000))
             gen_config = genai_types.GenerateContentConfig(
-                response_mime_type="application/json"
+                response_mime_type="application/json",
+                http_options=genai_types.HttpOptions(timeout=timeout_ms),
             )
             contents = pil_images + [extract_prompt]
-            response = client.models.generate_content(
+            pool = concurrent.futures.ThreadPoolExecutor(max_workers=1)
+            future = pool.submit(
+                client.models.generate_content,
                 model=model,
                 contents=contents,
                 config=gen_config,
             )
+            try:
+                response = future.result(timeout=float(timeout))
+            except concurrent.futures.TimeoutError as te:
+                future.cancel()
+                raise TimeoutError(f"Gemini extract timed out after {timeout}s") from te
+            finally:
+                pool.shutdown(wait=False, cancel_futures=True)
             latency_ms = int((time.time() - start_time) * 1000)
 
             raw_text = response.text.strip() if response and response.text else ""
@@ -121,7 +133,7 @@ class GeminiProvider(AIProvider):
             err_str = str(exc).lower()
             if "quota" in err_str or "429" in err_str or "resource_exhausted" in err_str:
                 raise AIProviderError("AI_RATE_LIMITED", "Gemini rate limit or quota exceeded.", is_retryable=True, raw_error=exc)
-            if "timeout" in err_str or "deadline" in err_str:
+            if isinstance(exc, (TimeoutError, concurrent.futures.TimeoutError)) or "timeout" in err_str or "timed out" in err_str or "deadline" in err_str:
                 raise AIProviderError("AI_PROVIDER_TIMEOUT", "Gemini request timed out.", is_retryable=True, raw_error=exc)
             if "api key" in err_str or "401" in err_str or "403" in err_str:
                 raise AIProviderError("AI_INVALID_CREDENTIALS", "Gemini API key is invalid or unauthorized.", is_retryable=False, raw_error=exc)
@@ -136,6 +148,7 @@ class GeminiProvider(AIProvider):
     ) -> GenerationResult:
         cfg = config or {}
         model = cfg.get("model") or self.default_model
+        timeout = cfg.get("timeout_seconds", 30)
         start_time = time.time()
         client = self._get_client()
 
@@ -144,14 +157,25 @@ class GeminiProvider(AIProvider):
 
         try:
             from google.genai import types as genai_types
+            timeout_ms = max(1, int(float(timeout) * 1000))
             gen_config = genai_types.GenerateContentConfig(
-                response_mime_type="application/json" if schema else "text/plain"
+                response_mime_type="application/json" if schema else "text/plain",
+                http_options=genai_types.HttpOptions(timeout=timeout_ms),
             )
-            response = client.models.generate_content(
+            pool = concurrent.futures.ThreadPoolExecutor(max_workers=1)
+            future = pool.submit(
+                client.models.generate_content,
                 model=model,
                 contents=prompt,
                 config=gen_config,
             )
+            try:
+                response = future.result(timeout=float(timeout))
+            except concurrent.futures.TimeoutError as te:
+                future.cancel()
+                raise TimeoutError(f"Gemini generate timed out after {timeout}s") from te
+            finally:
+                pool.shutdown(wait=False, cancel_futures=True)
             latency_ms = int((time.time() - start_time) * 1000)
             content = response.text.strip() if response and response.text else ""
 
@@ -181,7 +205,7 @@ class GeminiProvider(AIProvider):
             err_str = str(exc).lower()
             if "quota" in err_str or "429" in err_str:
                 raise AIProviderError("AI_RATE_LIMITED", "Gemini rate limit exceeded.", is_retryable=True, raw_error=exc)
-            if "timeout" in err_str:
+            if isinstance(exc, (TimeoutError, concurrent.futures.TimeoutError)) or "timeout" in err_str or "timed out" in err_str or "deadline" in err_str:
                 raise AIProviderError("AI_PROVIDER_TIMEOUT", "Gemini request timed out.", is_retryable=True, raw_error=exc)
             raise AIProviderError("AI_PROVIDER_UNAVAILABLE", f"Gemini generation failed: {exc}", is_retryable=True, raw_error=exc)
 

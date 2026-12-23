@@ -158,10 +158,11 @@ export default function StorageQuotaBar({
       )}
 
       {showBreakdown && breakdownEntries.length > 0 && (
-        <div className="filter-pills-row" style={{ display: 'flex', flexWrap: 'wrap', gap: 6, marginTop: 10, paddingTop: 8, borderTop: `1px solid ${borderColor}` }}>
+        <div className="storage-breakdown-grid" style={{ display: 'flex', flexWrap: 'wrap', gap: 6, marginTop: 10, paddingTop: 8, borderTop: `1px solid ${borderColor}` }}>
           {breakdownEntries.map(([cat, info]) => (
             <span
               key={cat}
+              className="storage-breakdown-chip"
               style={{
                 fontSize: 11,
                 padding: '2px 8px',
@@ -171,7 +172,8 @@ export default function StorageQuotaBar({
                 color: '#334155',
               }}
             >
-              {CATEGORY_LABELS[cat] || cat}: <strong>{formatStorageBytes(info.bytes)}</strong> ({info.count})
+              <span className="storage-breakdown-label">{CATEGORY_LABELS[cat] || cat}: </span>
+              <span className="storage-breakdown-val"><strong>{formatStorageBytes(info.bytes)}</strong> ({info.count})</span>
             </span>
           ))}
         </div>

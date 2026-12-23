@@ -27,7 +27,7 @@ from sqlalchemy.orm import Session, object_session
 from app.services.retention_service import RetentionService
 
 from app.auth import get_current_user, get_current_user_from_query
-from app.auth.dependencies import require_permission, requires
+from app.auth.dependencies import require_any_permission, require_permission, requires
 from app.auth.document_access_policy import DocumentAccessPolicy
 from app.auth.permissions import (
     DOCUMENT_CLASSIFY,
@@ -39,6 +39,8 @@ from app.auth.permissions import (
     DOCUMENT_REPROCESS,
     DOCUMENT_SEARCH,
     DOCUMENT_UPLOAD,
+    DOCUMENT_VIEW_BRANCH,
+    DOCUMENT_VIEW_COMPANY,
     DOCUMENT_VIEW_OWN,
     INVOICE_VIEW,
 )
@@ -458,8 +460,17 @@ async def _process_single_upload(
                     document_type=target_tpl_type,
                 )
                 doc.template_version_id = resolved_v.id
+            except HTTPException:
+                raise
             except Exception as te:
-                logger.warning(f"Could not resolve template version '{target_tpl_type}' on upload: {te}")
+                logger.error(
+                    "Required template resolution failed on upload for company_id=%s branch_id=%s template_type=%s: %s",
+                    auth_context.company_id, auth_context.branch_id, target_tpl_type, type(te).__name__,
+                )
+                raise HTTPException(
+                    status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                    detail=f"Required extraction template '{target_tpl_type}' could not be resolved.",
+                )
 
         # 6. Durable Job Queue registration
         job = JobQueueService.enqueue_job(
@@ -763,7 +774,7 @@ def list_documents(
     include_deleted: bool = Query(default=False, description="Include soft-deleted documents"),
     paginate: bool = Query(default=False, description="Force paginated response envelope"),
     db: Session = Depends(get_db),
-    auth_context: AuthContext = Depends(require_permission(DOCUMENT_VIEW_OWN)),
+    auth_context: AuthContext = Depends(require_any_permission(DOCUMENT_VIEW_OWN, DOCUMENT_VIEW_BRANCH, DOCUMENT_VIEW_COMPANY)),
 ):
     curr_page = page or 1
 
@@ -1101,7 +1112,7 @@ def get_document(
     request: Request,
     doc_id: int,
     db: Session = Depends(get_db),
-    auth_context: AuthContext = Depends(require_permission(DOCUMENT_VIEW_OWN)),
+    auth_context: AuthContext = Depends(require_any_permission(DOCUMENT_VIEW_OWN, DOCUMENT_VIEW_BRANCH, DOCUMENT_VIEW_COMPANY)),
 ):
     repo = DocumentRepository(db, auth_context)
     doc = repo.get_document(doc_id)
@@ -1178,7 +1189,7 @@ def get_document_thumbnail(
     request: Request,
     doc_id: int,
     db: Session = Depends(get_db),
-    auth_context: AuthContext = Depends(require_permission(DOCUMENT_VIEW_OWN)),
+    auth_context: AuthContext = Depends(require_any_permission(DOCUMENT_VIEW_OWN, DOCUMENT_VIEW_BRANCH, DOCUMENT_VIEW_COMPANY)),
 ):
     """
     Module 12 Document Thumbnail:
@@ -1491,6 +1502,14 @@ def generate_invoice(
     if not doc.ocr_text or doc.ocr_status != OcrStatus.COMPLETED:
         raise HTTPException(status_code=400, detail="OCR not completed yet.")
 
+    from app.models import DocumentExtraction
+    extraction = db.query(DocumentExtraction).filter(DocumentExtraction.document_id == doc.id).first()
+    if extraction and extraction.status != "approved":
+        raise HTTPException(
+            status_code=400,
+            detail="Extraction must be approved before generating the standardised invoice.",
+        )
+
     # ── 0. Check for current supplier invoice copy ───────────────────────────
     from app.services.supplier_copy_service import (
         get_current_supplier_copy,
@@ -1691,6 +1710,13 @@ def regenerate_document_invoice_copy(
     Regenerates a supplier invoice copy as a new version:
     Locks document, re-renders PDF with latest structured data, and increments version.
     """
+    from app.models import DocumentExtraction
+    extraction = db.query(DocumentExtraction).filter(DocumentExtraction.document_id == doc_id).first()
+    if extraction and extraction.status != "approved":
+        raise HTTPException(
+            status_code=400,
+            detail="Extraction must be approved before regenerating the standardised invoice.",
+        )
     from app.services.supplier_copy_service import regenerate_supplier_copy
     new_copy, pdf_path = regenerate_supplier_copy(db, auth_context, doc_id)
 

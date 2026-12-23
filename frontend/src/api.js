@@ -863,7 +863,7 @@ export const api = {
 
   // ── Outbound Sales Invoices ─────────────────────────────────────────────────
   previewSalesTax: async (payload) => {
-    return wrappedFetch(`${API_BASE}/api/sales-invoices/tax-preview`, {
+    return wrappedFetch(`${API_BASE}/api/sales-invoices/preview-tax`, {
       method: 'POST',
       headers: getHeaders(),
       body: JSON.stringify(payload),
@@ -925,7 +925,7 @@ export const api = {
     return wrappedFetch(`${API_BASE}/api/sales-invoices/${id}/reject`, {
       method: 'POST',
       headers: getHeaders(),
-      body: JSON.stringify({ reason }),
+      body: JSON.stringify({ notes: reason, reason }),
     });
   },
 
@@ -1733,6 +1733,16 @@ export const api = {
   getPlatformAIUsageOverview: async () => {
     return wrappedFetch(`${API_BASE}/api/admin/ai/usage-overview`, { headers: getHeaders() });
   },
+  getPlatformExchangeRate: async () => {
+    return wrappedFetch(`${API_BASE}/api/admin/ai/exchange-rate`, { headers: getHeaders() });
+  },
+  updatePlatformExchangeRate: async (rate) => {
+    return wrappedFetch(`${API_BASE}/api/admin/ai/exchange-rate`, {
+      method: 'PUT',
+      headers: getHeaders(),
+      body: JSON.stringify({ rate: Number(rate) }),
+    });
+  },
 
   // Company AI Information & Requests (Company Admin)
   getCompanyAIInfo: async () => {
@@ -1941,7 +1951,9 @@ export const api = {
       q.append('folder_id', String(params.folder_id));
     }
     const url = `${API_BASE}/api/dashboard/export/csv?${q.toString()}`;
-    const extraHeaders = params.totp_code ? { 'X-TOTP-Code': String(params.totp_code).trim() } : {};
+    const extraHeaders = {};
+    if (params.export_password) extraHeaders['X-Export-Password'] = String(params.export_password);
+    if (params.totp_code) extraHeaders['X-TOTP-Code'] = String(params.totp_code).trim();
     return api.downloadBlobUrl(url, `${exportType}_export.csv`, extraHeaders);
   },
 

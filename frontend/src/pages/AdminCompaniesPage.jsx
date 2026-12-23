@@ -1676,7 +1676,7 @@ export default function AdminCompaniesPage() {
                       </div>
                     </div>
                     <div style={{ fontSize: '20px', fontWeight: 700, color: '#0f172a' }}>
-                      ₹{Number(dashboardData?.total_ai_spent_inr !== undefined ? dashboardData?.total_ai_spent_inr : (((dashboardData?.total_ai_spent_cents ?? 0) / 100) * 85)).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                      ₹{Number(dashboardData?.total_ai_spent_inr !== undefined ? dashboardData?.total_ai_spent_inr : (((dashboardData?.total_ai_spent_cents ?? 0) / 100) * Number(dashboardData?.exchange_rate ?? 85))).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
                     </div>
                     <div style={{ fontSize: '12px', color: '#475569', marginTop: '2px', fontWeight: 600 }}>
                       ${((dashboardData?.total_ai_spent_cents ?? 0) / 100).toFixed(2)} USD
@@ -1939,7 +1939,7 @@ export default function AdminCompaniesPage() {
                               )}
                             </span>
                             <span style={{ color: '#64748b' }}>
-                              AI: <strong style={{ color: '#0f172a', fontWeight: 600 }}>₹{Number(c.ai_spent_inr !== undefined ? c.ai_spent_inr : (((c.ai_spent_cents || 0) / 100) * 85)).toFixed(2)} / ₹{Number(c.monthly_ai_budget_inr || (((c.monthly_ai_budget_cents || 2500) / 100) * 85)).toFixed(2)}</strong>
+                              AI: <strong style={{ color: '#0f172a', fontWeight: 600 }}>₹{Number(c.ai_spent_inr !== undefined ? c.ai_spent_inr : (((c.ai_spent_cents || 0) / 100) * Number(dashboardData?.exchange_rate ?? 85))).toFixed(2)} / ₹{Number(c.monthly_ai_budget_inr || (((c.monthly_ai_budget_cents || 2500) / 100) * Number(dashboardData?.exchange_rate ?? 85))).toFixed(2)}</strong>
                             </span>
                           </div>
                         </td>
@@ -2333,7 +2333,7 @@ export default function AdminCompaniesPage() {
                       style={{ width: '100%', padding: '9px 12px', borderRadius: '6px', border: '1px solid #cbd5e1', fontSize: '13px', boxSizing: 'border-box' }}
                     />
                     <span style={{ fontSize: '11px', color: '#64748b', marginTop: '4px', display: 'block' }}>
-                      ~₹{(Number(settingsDefaults.default_monthly_ai_budget_dollars || 0) * 85).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} at ₹85/USD
+                      ~₹{(Number(settingsDefaults.default_monthly_ai_budget_dollars || 0) * Number(dashboardData?.exchange_rate ?? 85)).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} at ₹{Number(dashboardData?.exchange_rate ?? 85)}/USD
                     </span>
                   </div>
                   <div>
@@ -4371,7 +4371,7 @@ export default function AdminCompaniesPage() {
                       style={{ width: '100%', padding: '8px 10px', borderRadius: '6px', border: '1px solid #cbd5e1', fontSize: '13px', boxSizing: 'border-box' }}
                     />
                     <span style={{ fontSize: '11px', color: '#64748b', marginTop: '4px', display: 'block' }}>
-                      ~₹{(Number(editCompanyForm.monthly_ai_budget_dollars || 0) * 85).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} (1 USD = ₹85)
+                      ~₹{(Number(editCompanyForm.monthly_ai_budget_dollars || 0) * Number(dashboardData?.exchange_rate ?? 85)).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} (1 USD = ₹{Number(dashboardData?.exchange_rate ?? 85)})
                     </span>
                   </div>
                 </div>

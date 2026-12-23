@@ -36,7 +36,11 @@ def get_usd_to_inr_rate(db: Session) -> float:
 
 def set_usd_to_inr_rate(db: Session, rate: float, updated_by: Optional[int] = None) -> float:
     """Updates the platform-wide USD-to-INR exchange rate in platform_settings."""
-    rate_val = round(float(rate), 4)
+    import math
+    rate_float = float(rate)
+    if not math.isfinite(rate_float) or rate_float <= 0 or rate_float > 10000:
+        raise ValueError("Exchange rate must be a finite positive number (0 < rate <= 10000).")
+    rate_val = round(rate_float, 4)
     setting = db.query(PlatformSetting).filter(PlatformSetting.key == "usd_to_inr_exchange_rate").first()
     if not setting:
         setting = PlatformSetting(

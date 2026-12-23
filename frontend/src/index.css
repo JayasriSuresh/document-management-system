@@ -1761,6 +1761,10 @@ img {
   }
 }
 
+.win-mobile-break {
+  display: none;
+}
+
 @media (max-width: 768px) {
   .page-content {
     padding: 1.25rem 1rem;
@@ -2026,6 +2030,14 @@ img {
   .company-dash-export {
     grid-column: 1 / -1;
     width: 100%;
+  }
+
+  .company-dash-export > div {
+    left: 0 !important;
+    right: 0 !important;
+    width: 100%;
+    min-width: 0 !important;
+    box-sizing: border-box;
   }
 
   .company-dash-filter-row {
@@ -2606,6 +2618,10 @@ img {
   flex-wrap: nowrap;
 }
 
+.win-mobile-break {
+  display: none;
+}
+
 @media (max-width: 768px) {
   .win-address-bar {
     flex-wrap: wrap;
@@ -3085,24 +3101,121 @@ img {
   color: #0f172a;
 }
 
+.win-mobile-break {
+  display: none;
+}
+
 @media (max-width: 768px) {
+  .docs-tabs-bar {
+    width: 100%;
+    display: flex !important;
+  }
+
+  .docs-tabs-bar > button {
+    flex: 1;
+    white-space: nowrap;
+    text-align: center;
+  }
+
+  .docs-quota-pill {
+    width: 100%;
+    box-sizing: border-box;
+    justify-content: space-between;
+  }
+
   .win-address-bar {
     padding: 8px 10px;
     gap: 6px;
   }
 
+  .win-nav-btns {
+    flex-shrink: 0;
+  }
+
   .win-address-well {
-    min-width: 0;
+    flex: 1 1 0% !important;
+    min-width: 0 !important;
   }
 
   .win-ribbon-bar {
     padding: 8px 10px;
     gap: 6px;
+    flex-direction: column;
+    align-items: stretch;
   }
 
-  .win-cmd-group {
-    width: 100%;
+  .win-ribbon-actions {
+    display: flex !important;
+    flex-wrap: wrap;
     gap: 6px;
+    width: 100%;
+  }
+
+  .win-ribbon-actions > button {
+    flex: 1 1 130px;
+    justify-content: center;
+    height: 32px !important;
+    font-size: 12px !important;
+  }
+
+  .win-ribbon-controls {
+    display: grid !important;
+    grid-template-columns: repeat(6, minmax(0, 1fr));
+    gap: 6px;
+    width: 100%;
+    margin-left: 0 !important;
+  }
+
+  .win-cmd-filter {
+    grid-column: span 2;
+    width: 100%;
+    justify-content: center;
+    height: 30px !important;
+    font-size: 11.5px !important;
+  }
+
+  .win-cmd-select-status {
+    grid-column: span 2;
+    width: 100%;
+    min-width: 0;
+    height: 30px !important;
+    font-size: 11.5px !important;
+  }
+
+  .win-cmd-select-pagesize {
+    grid-column: span 2;
+    width: 100%;
+    min-width: 0;
+    height: 30px !important;
+    font-size: 11.5px !important;
+  }
+
+  .win-cmd-navpane {
+    grid-column: span 3;
+    width: 100%;
+    justify-content: center;
+    height: 30px !important;
+    padding: 0 6px !important;
+    font-size: 11px !important;
+  }
+
+  .win-navpane-label {
+    display: inline;
+  }
+
+  .win-ribbon-controls > .win-view-switch {
+    grid-column: span 3;
+    width: 100%;
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    box-sizing: border-box;
+  }
+
+  .win-ribbon-controls > .win-view-switch button {
+    justify-content: center;
+    height: 28px;
+    font-size: 11px;
+    padding: 0 4px;
   }
 
   .win-cmd-sep {
@@ -3115,8 +3228,50 @@ img {
     font-size: 11.5px;
   }
 
+  .win-main-pane {
+    padding: 10px 12px;
+  }
+
   .win-tile-menu-btn {
     opacity: 1 !important;
+  }
+
+  .storage-breakdown-grid {
+    display: grid !important;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 6px !important;
+  }
+
+  .storage-breakdown-chip {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    padding: 6px 8px !important;
+    box-sizing: border-box;
+    min-width: 0;
+  }
+
+  .storage-breakdown-label {
+    font-size: 10.5px;
+    color: #64748b;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .storage-breakdown-val {
+    font-size: 11.5px;
+    color: #0f172a;
+    white-space: nowrap;
+  }
+
+  .branch-invoice-summary-grid {
+    grid-template-columns: 1fr 1fr !important;
+    gap: 8px !important;
+  }
+
+  .branch-invoice-summary-grid > div:nth-child(3) {
+    grid-column: 1 / -1;
   }
 
   .doc-preview-viewport {
@@ -3200,10 +3355,12 @@ img {
   }
 
   .invoice-tabs-bar > button {
-    flex: 1 0 auto;
+    flex: 1 1 auto;
+    min-width: 0;
     white-space: nowrap;
-    font-size: 11px !important;
-    padding: 5px 8px !important;
+    font-size: 10.5px !important;
+    padding: 5px 6px !important;
+    text-align: center;
   }
 
   .invoice-summary-bar {
@@ -3231,13 +3388,24 @@ img {
     height: 30px !important;
   }
 
-  .invoice-filter-controls > button,
-  .invoice-filter-controls > .win-view-switch {
-    justify-self: start;
+  .invoice-filter-controls > button {
+    width: 100%;
+    justify-content: center;
+    height: 30px !important;
+    box-sizing: border-box;
   }
 
   .invoice-filter-controls > .win-view-switch {
-    justify-self: end;
+    width: 100%;
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    box-sizing: border-box;
+  }
+
+  .invoice-filter-controls > .win-view-switch button {
+    justify-content: center;
+    height: 28px;
+    padding: 0 6px;
   }
 
   .company-logo-row {
@@ -3303,7 +3471,8 @@ img {
 }
 
 @media (max-width: 480px) {
-  .win-folder-desktop-grid {
+  .win-folder-desktop-grid,
+  .win-tile-grid {
     grid-template-columns: repeat(2, minmax(0, 1fr));
     gap: 8px;
     padding: 4px 0;

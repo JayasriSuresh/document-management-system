@@ -442,7 +442,13 @@ class AuthService:
         branch_code = user.branch.code if user.branch else ""
 
         from app.context import resolve_user_permissions_and_assignments
-        perms, assignments = resolve_user_permissions_and_assignments(user, db)
+        if rbac_mode == "enforced" and user.company:
+            from app.auth.dynamic_rbac import resolve_dynamic_authz
+            dyn_res = resolve_dynamic_authz(db, user, user.company)
+            perms = set(dyn_res.effective_permissions) if dyn_res.allowed else set()
+            _, assignments = resolve_user_permissions_and_assignments(user, db)
+        else:
+            perms, assignments = resolve_user_permissions_and_assignments(user, db)
 
         user_out = UserOut(
             id=user.id,

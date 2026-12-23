@@ -21,7 +21,7 @@ import os
 import re
 import secrets
 from datetime import datetime, timedelta
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Tuple, Union
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status, UploadFile, File
 from fastapi.responses import StreamingResponse
@@ -48,7 +48,7 @@ from app.audit.events import (
     USER_UPDATE,
     ObjectType,
 )
-from app.auth.dependencies import require_permission, requires
+from app.auth.dependencies import require_any_permission, require_permission, requires
 from app.auth.permissions import (
     AUDIT_VIEW_COMPANY,
     BRANCH_CREATE,
@@ -56,6 +56,7 @@ from app.auth.permissions import (
     BRANCH_VIEW,
     COMPANY_MANAGE,
     COMPANY_VIEW,
+    DOCUMENT_VIEW_BRANCH,
     DOCUMENT_VIEW_COMPANY,
     DOCUMENT_VIEW_OWN,
     MFA_MANAGE_COMPANY,
@@ -65,7 +66,7 @@ from app.auth.permissions import (
     USER_VIEW,
 )
 from app.config import settings
-from app.context import AuthContext, require_company, get_auth_context
+from app.context import AuthContext, MasterAdminContext, require_company, get_auth_context, get_actor_context_from_header
 from app.storage import get_storage_adapter
 from app.services.storage_manager import StorageManager
 from app.database import get_db
@@ -831,15 +832,18 @@ def get_my_company_logo(
     db: Session = Depends(get_db),
 ):
     """Serve authenticated user's company logo."""
-    return get_company_logo_by_id(company_id=auth_ctx.company_id, db=db)
+    return get_company_logo_by_id(company_id=auth_ctx.company_id, auth_ctx=auth_ctx, db=db)
 
 
 @router.get("/{company_id}/logo")
 def get_company_logo_by_id(
     company_id: int,
+    auth_ctx: Union[AuthContext, MasterAdminContext] = Depends(get_actor_context_from_header),
     db: Session = Depends(get_db),
 ):
-    """Serve company logo for rendering in UI headers and sidebars."""
+    """Serve company logo for authenticated tenant or Master Admin."""
+    if not isinstance(auth_ctx, MasterAdminContext) and company_id != auth_ctx.company_id:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Logo not found.")
     raster_mime_map = {
         ".png": "image/png",
         ".jpg": "image/jpeg",
@@ -1836,16 +1840,25 @@ def invite_company_user(
     )
     db.commit()
 
+    delivered = False
     try:
-        email_service.send_invitation_email(
-            to_email=email,
-            company_name=company.name,
-            branch_name=primary_branch.name,
-            role=raw_role,
-            raw_token=raw_token,
+        delivered = bool(
+            email_service.send_invitation_email(
+                to_email=email,
+                company_name=company.name,
+                branch_name=primary_branch.name,
+                role=raw_role,
+                raw_token=raw_token,
+            )
         )
     except Exception as exc:
-        logger.warning("Failed to deliver invitation email: %s", exc)
+        logger.warning("Failed to deliver invitation email for invitation_id=%s: %s", invitation.id, type(exc).__name__)
+
+    if not delivered:
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail=f"Invitation for '{email}' was created, but email delivery failed. Please retry resending.",
+        )
 
     return GenericMessageResponse(
         message=f"Invitation successfully dispatched to '{email}' for role '{raw_role}'."
@@ -1994,16 +2007,25 @@ def resend_company_invitation(
     branch_name = branch.name if branch else "Main"
     role_str = inv.invited_role.value if hasattr(inv.invited_role, "value") else str(inv.invited_role)
 
+    delivered = False
     try:
-        email_service.send_invitation_email(
-            to_email=inv.email,
-            company_name=auth_ctx.company_name,
-            branch_name=branch_name,
-            role=role_str,
-            raw_token=raw_token,
+        delivered = bool(
+            email_service.send_invitation_email(
+                to_email=inv.email,
+                company_name=auth_ctx.company_name,
+                branch_name=branch_name,
+                role=role_str,
+                raw_token=raw_token,
+            )
         )
     except Exception as exc:
-        logger.warning("Failed to resend invitation email: %s", exc)
+        logger.warning("Failed to resend invitation email for invitation_id=%s: %s", inv.id, type(exc).__name__)
+
+    if not delivered:
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail=f"Invitation for '{inv.email}' was updated, but email delivery failed. Please retry resending.",
+        )
 
     return GenericMessageResponse(message=f"Invitation re-sent successfully to '{inv.email}'.")
 
@@ -2639,7 +2661,7 @@ def get_company_audit_logs(
 @router.get("/storage")
 @requires(DOCUMENT_VIEW_OWN)
 def get_company_storage_summary_endpoint(
-    auth_ctx: AuthContext = Depends(require_permission(DOCUMENT_VIEW_OWN)),
+    auth_ctx: AuthContext = Depends(require_any_permission(DOCUMENT_VIEW_OWN, DOCUMENT_VIEW_BRANCH, DOCUMENT_VIEW_COMPANY)),
     db: Session = Depends(get_db),
 ):
     """

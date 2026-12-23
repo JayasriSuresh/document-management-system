@@ -765,7 +765,15 @@ def list_company_roles(
     ctx: AuthContext = Depends(require_permission(ROLE_VIEW)),
 ):
     _ensure_company_ctx(ctx)
-    rows, total = RbacService.list_company_roles(db, ctx.company_id, include_retired=include_retired, page=page, page_size=page_size)
+    rows, total = RbacService.list_company_roles(
+        db,
+        ctx.company_id,
+        include_retired=include_retired,
+        page=page,
+        page_size=page_size,
+        actor_is_global_admin=ctx.is_global_admin,
+        actor_branch_ids=set(ctx.assigned_branch_ids),
+    )
     return {
         "total": total,
         "page": page,
@@ -804,6 +812,10 @@ def get_company_role_detail(
     cr = db.query(CompanyRole).filter(CompanyRole.company_id == ctx.company_id, CompanyRole.id == role_id).first()
     if not cr:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Role not found.")
+    if not ctx.is_global_admin:
+        allowed_branches = set(ctx.assigned_branch_ids)
+        if cr.scope_type != "branch" or (cr.owner_branch_id is not None and cr.owner_branch_id not in allowed_branches):
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Access denied: Role is outside your branch scope.")
     versions = (
         db.query(CompanyRoleVersion)
         .filter(CompanyRoleVersion.role_id == cr.id)
@@ -815,6 +827,9 @@ def get_company_role_detail(
         .join(UserRoleAssignment, UserRoleAssignment.user_id == User.id)
         .filter(UserRoleAssignment.role_id == cr.id, UserRoleAssignment.status == "active")
     )
+    if not ctx.is_global_admin:
+        allowed_branches = set(ctx.assigned_branch_ids)
+        assigned_q = assigned_q.filter(User.branch_id.in_(allowed_branches)) if allowed_branches else assigned_q.filter(False)
     total_users = assigned_q.count()
     users_page = assigned_q.order_by(User.id.asc()).offset((page - 1) * page_size).limit(page_size).all()
     return {
@@ -957,6 +972,8 @@ def company_assign_user_role(
         expires_at=payload.expires_at,
         reason=payload.reason,
         actor_permissions=ctx.permissions,
+        actor_is_global_admin=ctx.is_global_admin,
+        actor_branch_ids=set(ctx.assigned_branch_ids),
     )
     return {"assignment_id": ura.id, "user_id": ura.user_id, "role_id": ura.role_id, "role": ura.role, "status": ura.status}
 
@@ -970,7 +987,15 @@ def company_revoke_user_role(
     ctx: AuthContext = Depends(require_permission(ROLE_REVOKE)),
 ):
     _ensure_company_ctx(ctx)
-    RbacService.revoke_user_role(db, company_id=ctx.company_id, actor_user_id=ctx.user_id, target_user_id=user_id, reason=payload.reason)
+    RbacService.revoke_user_role(
+        db,
+        company_id=ctx.company_id,
+        actor_user_id=ctx.user_id,
+        target_user_id=user_id,
+        reason=payload.reason,
+        actor_is_global_admin=ctx.is_global_admin,
+        actor_branch_ids=set(ctx.assigned_branch_ids),
+    )
     return {"message": "Role assignment revoked.", "user_id": user_id}
 
 

@@ -651,9 +651,22 @@ class StorageManager:
         reservation: StorageReservation,
         data: bytes,
         adapter: Optional[StorageAdapter] = None,
+        db: Optional[Session] = None,
     ) -> Dict[str, Any]:
         """Write payload to the reservation's staging key and verify byte size + sha256."""
-        adp = adapter or StorageManager.get_active_write_adapter(db)
+        if adapter is not None:
+            adp = adapter
+        elif db is not None:
+            adp = StorageManager.get_active_write_adapter(db)
+        else:
+            from app.database import SessionLocal
+            session = SessionLocal()
+            try:
+                adp = StorageManager.get_active_write_adapter(session)
+            finally:
+                session.close()
+        if adp is None:
+            raise RuntimeError("No active storage adapter available for staged write.")
         adp.save(reservation.staged_storage_key, data)
         return {
             "staged_storage_key": reservation.staged_storage_key,

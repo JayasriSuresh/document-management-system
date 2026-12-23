@@ -152,6 +152,29 @@ def _format_template_out(tmpl: DocumentTemplate, db: Session) -> TemplateOut:
     )
 
 
+# ── Helpers ──────────────────────────────────────────────────────────────────
+
+def _assert_template_access(template, auth_context: AuthContext, *, write: bool) -> None:
+    """Enforce company, branch, and admin scope on template read/write operations."""
+    if isinstance(auth_context, MasterAdminContext):
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Master Admin cannot access tenant templates.")
+    if template.company_id is None:
+        if write:
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Cannot modify platform default templates")
+        return
+    if template.company_id != auth_context.company_id:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Template not found")
+    if template.branch_id is None:
+        if write and not auth_context.is_global_admin:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Managing company-wide templates requires company administrator privileges",
+            )
+    else:
+        if not auth_context.is_global_admin and template.branch_id not in auth_context.assigned_branch_ids:
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Access denied to branch template")
+
+
 # ── Routes ───────────────────────────────────────────────────────────────────
 
 @router.get("", response_model=List[TemplateOut])
@@ -284,11 +307,7 @@ def update_template_metadata(
     """Update template metadata (name, description). Does NOT mutate published versions."""
     try:
         template = TemplateService.get_template(db, template_id, auth_context.company_id)
-        if template.company_id is None:
-            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Cannot edit platform default templates")
-        if template.branch_id and not auth_context.is_global_admin:
-            if template.branch_id not in auth_context.assigned_branch_ids:
-                raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Access denied to branch template")
+        _assert_template_access(template, auth_context, write=True)
 
         updated = TemplateService.update_template_metadata(
             db=db,
@@ -322,8 +341,7 @@ def deactivate_template(
     """Soft deactivate a template. Historical documents and versions are preserved."""
     try:
         template = TemplateService.get_template(db, template_id, auth_context.company_id)
-        if template.company_id is None:
-            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Cannot deactivate platform default templates")
+        _assert_template_access(template, auth_context, write=True)
 
         deactivated = TemplateService.deactivate_template(db, template_id, auth_context.company_id)
         audit.record_event(
@@ -352,6 +370,7 @@ def list_template_versions(
     if isinstance(auth_context, MasterAdminContext):
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Master Admin cannot access tenant templates.")
     template = TemplateService.get_template(db, template_id, auth_context.company_id)
+    _assert_template_access(template, auth_context, write=False)
     versions = (
         db.query(TemplateVersion)
         .filter(TemplateVersion.template_id == template.id)
@@ -371,7 +390,8 @@ def get_template_version_detail(
     """Retrieve full schema and validation rules for a specific version."""
     if isinstance(auth_context, MasterAdminContext):
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Master Admin cannot access tenant templates.")
-    TemplateService.get_template(db, template_id, auth_context.company_id)
+    template = TemplateService.get_template(db, template_id, auth_context.company_id)
+    _assert_template_access(template, auth_context, write=False)
     version = db.query(TemplateVersion).filter(
         TemplateVersion.id == version_id,
         TemplateVersion.template_id == template_id,
@@ -394,8 +414,7 @@ def create_draft_version(
     Version numbers increase sequentially. Existing published versions are not modified.
     """
     template = TemplateService.get_template(db, template_id, auth_context.company_id)
-    if template.company_id is None:
-        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Cannot add versions to platform default templates")
+    _assert_template_access(template, auth_context, write=True)
 
     try:
         new_version = TemplateService.create_version(
@@ -435,6 +454,8 @@ def publish_template_version(
     Validates schema & rules, marks older published versions as retired, and activates the new version.
     """
     try:
+        template = TemplateService.get_template(db, template_id, auth_context.company_id)
+        _assert_template_access(template, auth_context, write=True)
         pub_v = TemplateService.publish_version(
             db=db,
             template_id=template_id,

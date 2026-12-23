@@ -622,6 +622,8 @@ def create_sales_invoice_draft(
         place_of_supply_state_name=INDIAN_GST_STATE_CODES.get(tax_result.place_of_supply, tax_result.place_of_supply),
         financial_year=fy,
         series_code=(draft_data.series_code or "INV").strip().upper(),
+        payment_terms=getattr(draft_data, "payment_terms", None),
+        terms_and_conditions=getattr(draft_data, "terms_and_conditions", None),
         is_b2c=customer.is_b2c,
     )
     db.add(sales_detail)
@@ -796,6 +798,12 @@ def update_sales_invoice_draft(
 
     if update_data.invoice_type is not None:
         invoice.invoice_type = update_data.invoice_type
+
+    if "payment_terms" in update_data.model_fields_set:
+        sales_detail.payment_terms = update_data.payment_terms
+
+    if "terms_and_conditions" in update_data.model_fields_set:
+        sales_detail.terms_and_conditions = update_data.terms_and_conditions
 
     if "folder_id" in update_data.model_fields_set:
         if update_data.folder_id is None:
@@ -1001,6 +1009,23 @@ def submit_sales_invoice_for_approval(
     )
     if not invoice or invoice.kind != "generated":
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Sales invoice not found")
+
+    DocumentAccessPolicy.verify_invoice_access(ctx, INVOICE_SALES_SUBMIT, invoice)
+
+    if invoice.created_by != ctx.user_id:
+        rbac_mode = getattr(ctx, "rbac_mode", "legacy")
+        is_enforced = rbac_mode == "enforced"
+        if is_enforced:
+            if INVOICE_SALES_MANAGE_ALL_DRAFTS not in ctx.permissions:
+                raise HTTPException(
+                    status_code=status.HTTP_403_FORBIDDEN,
+                    detail="Permission denied: Missing required permission 'invoice.sales.manage_all_drafts' to submit another user's draft",
+                )
+        elif not (ctx.is_global_admin or ctx.role == UserRole.ADMIN):
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Staff can only submit their own draft invoices.",
+            )
 
     if invoice.status != "draft":
         raise HTTPException(
@@ -1356,7 +1381,8 @@ def cancel_sales_invoice(
             detail=f"Only approved invoices can be cancelled. Current status is '{invoice.status}'.",
         )
 
-    # Branch scoping check
+    # Branch & company scoping check via DocumentAccessPolicy
+    DocumentAccessPolicy.verify_invoice_access(ctx, INVOICE_SALES_CANCEL, invoice)
     if not (ctx.is_global_admin or invoice.branch_id in ctx.assigned_branch_ids or invoice.branch_id == ctx.branch_id):
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Access denied to invoice branch")
 

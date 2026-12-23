@@ -74,9 +74,14 @@ class RetentionService:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Company not found")
 
         platform_default = RetentionService.get_platform_default_retention_days(db)
-        days = int(getattr(company, "document_retention_days", None) or DEFAULT_DOCUMENT_RETENTION_DAYS)
         updated_at = getattr(company, "document_retention_updated_at", None)
         updated_by = getattr(company, "document_retention_updated_by", None)
+        if updated_at is not None and getattr(company, "document_retention_days", None) is not None:
+            days = int(company.document_retention_days)
+            is_customized = True
+        else:
+            days = platform_default
+            is_customized = False
         updated_by_name: Optional[str] = None
         if updated_by:
             u = db.query(User.name).filter(User.id == updated_by).first()
@@ -87,7 +92,7 @@ class RetentionService:
             "company_id": company.id,
             "document_retention_days": days,
             "platform_default_days": platform_default,
-            "is_customized": bool(updated_at is not None or days != platform_default),
+            "is_customized": is_customized,
             "updated_at": updated_at.isoformat() if updated_at else None,
             "updated_by": updated_by,
             "updated_by_name": updated_by_name,
@@ -136,15 +141,22 @@ class RetentionService:
 
     @staticmethod
     def get_company_retention_days(db: Session, company_id: int) -> int:
-        row = db.query(Company.document_retention_days).filter(Company.id == company_id).first()
+        row = (
+            db.query(Company.document_retention_days, Company.document_retention_updated_at)
+            .filter(Company.id == company_id)
+            .first()
+        )
         raw = row[0] if row else None
+        updated_at = row[1] if row and len(row) > 1 else None
+        if updated_at is None:
+            return RetentionService.get_platform_default_retention_days(db)
         try:
-            val = int(raw) if raw is not None else DEFAULT_DOCUMENT_RETENTION_DAYS
+            val = int(raw) if raw is not None else RetentionService.get_platform_default_retention_days(db)
             if MIN_DOCUMENT_RETENTION_DAYS <= val <= MAX_DOCUMENT_RETENTION_DAYS:
                 return val
         except (TypeError, ValueError):
             pass
-        return DEFAULT_DOCUMENT_RETENTION_DAYS
+        return RetentionService.get_platform_default_retention_days(db)
 
     @staticmethod
     def compute_retention_countdown(
@@ -298,10 +310,12 @@ class RetentionService:
                 comp_q = comp_q.filter(Company.id == company_id)
             companies = comp_q.order_by(Company.id.asc()).all()
 
+            platform_default = RetentionService.get_platform_default_retention_days(db)
             for comp in companies:
-                retention_days = int(
-                    getattr(comp, "document_retention_days", None) or DEFAULT_DOCUMENT_RETENTION_DAYS
-                )
+                if getattr(comp, "document_retention_updated_at", None) is not None and getattr(comp, "document_retention_days", None) is not None:
+                    retention_days = int(comp.document_retention_days)
+                else:
+                    retention_days = platform_default
 
                 # 1. Detect & report invalid/NULL uploaded_at without guessing age
                 null_ts_docs = (

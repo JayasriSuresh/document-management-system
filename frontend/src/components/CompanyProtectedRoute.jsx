@@ -3,7 +3,7 @@ import { Navigate } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext';
 
 export default function CompanyProtectedRoute({ children }) {
-  const { user, loading, mustChangePassword } = useAuth();
+  const { user, loading, mustChangePassword, hasPermission } = useAuth();
 
   if (loading) {
     return (
@@ -18,8 +18,13 @@ export default function CompanyProtectedRoute({ children }) {
     return <Navigate to="/login" replace />;
   }
 
-  // Authenticated non-Company Admin -> stay inside workspace, don't kick out to login
-  if (user.role !== 'GLOBAL_ADMIN') {
+  const companyPerms = [
+    'company.view', 'company.manage', 'branch.create', 'branch.edit',
+    'user.view', 'user.invite', 'role.create', 'role.approve_request',
+    'mfa.manage_company', 'audit.view_company',
+  ];
+  const hasCompanyAccess = user.role === 'GLOBAL_ADMIN' || companyPerms.some((p) => hasPermission(p));
+  if (!hasCompanyAccess) {
     return <Navigate to="/documents" replace />;
   }
 

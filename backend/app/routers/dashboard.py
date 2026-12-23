@@ -30,6 +30,7 @@ from sqlalchemy import (
 )
 from sqlalchemy.orm import Session
 
+from app.auth import verify_password
 from app.auth.authorization import can, scope_filter
 from app.auth.dependencies import require_permission, requires
 from app.auth.permissions import (
@@ -1238,6 +1239,7 @@ def export_dashboard_csv(
     branch_id: Optional[int] = Query(default=None, description="Optional branch ID filter"),
     folder_id: Optional[int] = Query(default=None, description="Optional folder ID filter"),
     unfiled_only: bool = Query(default=False, description="Export only Unfiled documents (folder_id IS NULL)"),
+    x_export_password: Optional[str] = Header(default=None, alias="X-Export-Password"),
     x_totp_code: Optional[str] = Header(default=None, alias="X-TOTP-Code"),
     auth_ctx: AuthContext = Depends(require_permission(BRANCH_VIEW)),
     db: Session = Depends(get_db),
@@ -1250,11 +1252,37 @@ def export_dashboard_csv(
 
     from app.services.mfa_service import MfaService
     current_user = db.query(User).filter(User.id == auth_ctx.user_id).first()
-    if current_user and MfaService.is_mfa_mandatory_for_user(db, current_user):
+    if not current_user or not current_user.password_hash:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Account verification failed.",
+        )
+
+    mfa_enabled = MfaService.is_mfa_enabled(db, "user", current_user.id)
+    mfa_required = mfa_enabled or MfaService.is_mfa_mandatory_for_user(db, current_user)
+
+    if not x_export_password:
+        if mfa_required:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="PASSWORD_AND_MFA_STEPUP_REQUIRED: Enter your password and 6-digit authenticator code to export CSV reports.",
+            )
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="PASSWORD_STEPUP_REQUIRED: Enter your password to export CSV reports.",
+        )
+
+    if not verify_password(x_export_password, current_user.password_hash):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Incorrect password.",
+        )
+
+    if mfa_required:
         if not x_totp_code or not x_totp_code.strip():
             raise HTTPException(
                 status_code=status.HTTP_403_FORBIDDEN,
-                detail="MFA_STEPUP_REQUIRED: Enter your authenticator 2FA code to export CSV reports.",
+                detail="PASSWORD_AND_MFA_STEPUP_REQUIRED: Enter your 6-digit authenticator code to export CSV reports.",
             )
         totp_ok, totp_err = MfaService.verify_totp_code(db, "user", current_user.id, x_totp_code.strip())
         if not totp_ok:

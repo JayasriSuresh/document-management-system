@@ -13,6 +13,7 @@ Precedence & Invariants:
 - An unconsented provider cannot be invoked under any circumstances.
 """
 
+import logging
 from dataclasses import dataclass
 from typing import Optional, Dict, Any, Tuple
 from sqlalchemy.orm import Session
@@ -26,6 +27,8 @@ from app.models import (
 from app.ai.base import AIProviderError
 from app.security.encryption import decrypt_api_key
 from app.config import settings
+
+logger = logging.getLogger("dms.ai.resolver")
 
 
 @dataclass
@@ -57,7 +60,11 @@ def resolve_credential(
     Resolve API key in deterministic precedence order:
       Branch Credential -> Company Credential -> Platform Credential -> Environment Default
     Returns (decrypted_api_key, credential_source) or (None, None).
+    Raises AIProviderError('AI_CREDENTIAL_DECRYPTION_FAILED') if a stored credential
+    exists at the highest matching scope but cannot be decrypted.
     """
+    decryption_failed = False
+
     # 1. Branch scope
     branch_cred = (
         db.query(AICredential)
@@ -72,8 +79,12 @@ def resolve_credential(
     if branch_cred:
         try:
             return decrypt_api_key(branch_cred.encrypted_key), "branch"
-        except Exception:
-            pass
+        except Exception as exc:
+            decryption_failed = True
+            logger.error(
+                "Failed to decrypt branch AI credential id=%s provider=%s branch_id=%s: %s",
+                getattr(branch_cred, "id", None), provider_key, branch_id, type(exc).__name__,
+            )
 
     # 2. Company scope
     comp_cred = (
@@ -89,8 +100,12 @@ def resolve_credential(
     if comp_cred:
         try:
             return decrypt_api_key(comp_cred.encrypted_key), "company"
-        except Exception:
-            pass
+        except Exception as exc:
+            decryption_failed = True
+            logger.error(
+                "Failed to decrypt company AI credential id=%s provider=%s company_id=%s: %s",
+                getattr(comp_cred, "id", None), provider_key, company_id, type(exc).__name__,
+            )
 
     # 3. Platform scope
     plat_cred = (
@@ -105,18 +120,83 @@ def resolve_credential(
     if plat_cred:
         try:
             return decrypt_api_key(plat_cred.encrypted_key), "platform"
-        except Exception:
-            pass
+        except Exception as exc:
+            decryption_failed = True
+            logger.error(
+                "Failed to decrypt platform AI credential id=%s provider=%s: %s",
+                getattr(plat_cred, "id", None), provider_key, type(exc).__name__,
+            )
 
-    # 4. Environment default (for backward-compatible development / fallback)
-    if provider_key == "gemini" and getattr(settings, "GEMINI_API_KEY", None):
-        return settings.GEMINI_API_KEY, "env"
-    if provider_key == "openai" and getattr(settings, "OPENAI_API_KEY", None):
-        return settings.OPENAI_API_KEY, "env"
-    if provider_key == "anthropic" and getattr(settings, "ANTHROPIC_API_KEY", None):
-        return settings.ANTHROPIC_API_KEY, "env"
+    # 4. Environment default (only if no stored credential failed decryption)
+    if not decryption_failed:
+        if provider_key == "gemini" and getattr(settings, "GEMINI_API_KEY", None):
+            return settings.GEMINI_API_KEY, "env"
+        if provider_key == "openai" and getattr(settings, "OPENAI_API_KEY", None):
+            return settings.OPENAI_API_KEY, "env"
+        if provider_key == "anthropic" and getattr(settings, "ANTHROPIC_API_KEY", None):
+            return settings.ANTHROPIC_API_KEY, "env"
+
+    if decryption_failed:
+        raise AIProviderError(
+            "AI_CREDENTIAL_DECRYPTION_FAILED",
+            f"Configured API credential for provider '{provider_key}' could not be decrypted. Contact your administrator.",
+            is_retryable=False,
+        )
 
     return None, None
+
+
+def validate_model_availability(
+    db: Session,
+    provider_key: str,
+    model_id: str,
+    plat_provider: Optional[PlatformAIProvider] = None,
+) -> None:
+    """
+    Authoritative model availability validation:
+    - Inactive AIModelCatalogue entries are always blocked.
+    - Non-empty PlatformAIProvider.model_allow_list restricts permitted models.
+    - Unlisted models are rejected unless explicitly permitted in model_allow_list.
+    """
+    if not model_id or not str(model_id).strip():
+        raise AIProviderError(
+            "AI_MODEL_NOT_ALLOWED",
+            f"No model identifier specified for provider '{provider_key}'.",
+            is_retryable=False,
+        )
+
+    if plat_provider is None:
+        plat_provider = db.query(PlatformAIProvider).filter(PlatformAIProvider.provider_key == provider_key).first()
+
+    cat_model = (
+        db.query(AIModelCatalogue)
+        .filter(
+            AIModelCatalogue.provider_key == provider_key,
+            AIModelCatalogue.model_id == model_id,
+        )
+        .first()
+    )
+    if cat_model and not cat_model.is_active:
+        raise AIProviderError(
+            "AI_MODEL_DISABLED",
+            f"Model '{model_id}' is deactivated in the platform catalogue.",
+            is_retryable=False,
+        )
+
+    allow_list = list(plat_provider.model_allow_list or []) if plat_provider else []
+    if allow_list and model_id not in allow_list:
+        raise AIProviderError(
+            "AI_MODEL_NOT_ALLOWED",
+            f"Model '{model_id}' is not permitted for provider '{provider_key}'.",
+            is_retryable=False,
+        )
+
+    if cat_model is None and model_id not in allow_list:
+        raise AIProviderError(
+            "AI_MODEL_UNREGISTERED",
+            f"Model '{model_id}' is not registered in the platform catalogue or provider allow-list.",
+            is_retryable=False,
+        )
 
 
 def resolve_ai_config(
@@ -240,19 +320,7 @@ def resolve_ai_config(
         raise AIProviderError("AI_PROVIDER_DISABLED", f"AI provider '{primary_provider}' is disabled platform-wide.", is_retryable=False)
 
     # 5. Validate Primary Model against Platform Catalogue and Allow-List
-    cat_model = (
-        db.query(AIModelCatalogue)
-        .filter(
-            AIModelCatalogue.provider_key == primary_provider,
-            AIModelCatalogue.model_id == primary_model,
-        )
-        .first()
-    )
-    if cat_model and not cat_model.is_active:
-        raise AIProviderError("AI_MODEL_DISABLED", f"Model '{primary_model}' is deactivated in the platform catalogue.", is_retryable=False)
-
-    if plat_primary.model_allow_list and primary_model not in plat_primary.model_allow_list:
-        raise AIProviderError("AI_MODEL_NOT_ALLOWED", f"Model '{primary_model}' is not permitted for provider '{primary_provider}'.", is_retryable=False)
+    validate_model_availability(db, primary_provider, primary_model, plat_provider=plat_primary)
 
     # 6. Validate Primary Provider against Company Permissions
     if primary_provider not in allowed_providers:
@@ -309,19 +377,26 @@ def resolve_ai_config(
                 .first()
             )
             if fallback_consent:
-                # Check model
+                # Check model via authoritative catalogue + allow-list validation
                 fb_model = fallback_model or (plat_fallback.model_allow_list[0] if plat_fallback.model_allow_list else "")
-                if not plat_fallback.model_allow_list or fb_model in plat_fallback.model_allow_list:
+                try:
+                    validate_model_availability(db, fallback_provider, fb_model, plat_provider=plat_fallback)
                     fb_key, fb_src = resolve_credential(db, fallback_provider, company_id, branch_id)
-                    if fb_key:
-                        fallback_details = ResolvedProviderDetails(
-                            provider_key=fallback_provider,
-                            model=fb_model,
-                            api_key=fb_key,
-                            credential_source=fb_src or "unknown",
-                            max_retries=1,
-                            timeout_seconds=timeout_seconds,
-                        )
+                except AIProviderError as fb_val_err:
+                    logger.warning(
+                        "Fallback AI provider '%s' model '%s' unavailable: %s",
+                        fallback_provider, fb_model, fb_val_err.error_code,
+                    )
+                    fb_key, fb_src = None, None
+                if fb_key:
+                    fallback_details = ResolvedProviderDetails(
+                        provider_key=fallback_provider,
+                        model=fb_model,
+                        api_key=fb_key,
+                        credential_source=fb_src or "unknown",
+                        max_retries=1,
+                        timeout_seconds=timeout_seconds,
+                    )
 
     return ResolvedAIConfig(
         company_id=company_id,

@@ -13,9 +13,14 @@ export function useCsvExportWithMfa(showToast) {
       return true;
     } catch (err) {
       const msg = err?.message || '';
-      if (msg.includes('MFA_STEPUP_REQUIRED')) {
+      if (
+        msg.includes('PASSWORD_AND_MFA_STEPUP_REQUIRED') ||
+        msg.includes('PASSWORD_STEPUP_REQUIRED') ||
+        msg.includes('MFA_STEPUP_REQUIRED')
+      ) {
+        const requireMfa = msg.includes('PASSWORD_AND_MFA_STEPUP_REQUIRED') || msg.includes('MFA_STEPUP_REQUIRED');
         setMfaError('');
-        setMfaPrompt({ exportType, params, label: label || `${exportType} CSV`, successMsg });
+        setMfaPrompt({ exportType, params, label: label || `${exportType} CSV`, successMsg, requireMfa });
         return false;
       }
       showToast?.(msg || `Failed to export ${exportType} CSV.`, 'error');
@@ -23,19 +28,22 @@ export function useCsvExportWithMfa(showToast) {
     }
   };
 
-  const handleMfaSubmit = async (code) => {
+  const handleMfaSubmit = async ({ password, code }) => {
     if (!mfaPrompt) return;
     setMfaLoading(true);
     setMfaError('');
     try {
       await api.downloadDashboardCsv(mfaPrompt.exportType, {
         ...mfaPrompt.params,
-        totp_code: code,
+        export_password: password,
+        ...(mfaPrompt.requireMfa ? { totp_code: code } : {}),
       });
       showToast?.(mfaPrompt.successMsg || `${mfaPrompt.label} exported successfully.`, 'success');
       setMfaPrompt(null);
     } catch (err) {
-      setMfaError((err?.message || 'Invalid authenticator code.').replace(/^MFA_STEPUP_REQUIRED:\s*/i, ''));
+      setMfaError(
+        (err?.message || 'Verification failed.').replace(/^(PASSWORD_AND_MFA_STEPUP_REQUIRED|PASSWORD_STEPUP_REQUIRED|MFA_STEPUP_REQUIRED):\s*/i, '')
+      );
     } finally {
       setMfaLoading(false);
     }
@@ -46,6 +54,7 @@ export function useCsvExportWithMfa(showToast) {
     csvMfaModalProps: {
       isOpen: Boolean(mfaPrompt),
       reportLabel: mfaPrompt?.label || 'CSV report',
+      requireMfa: Boolean(mfaPrompt?.requireMfa),
       loading: mfaLoading,
       error: mfaError,
       onSubmit: handleMfaSubmit,
@@ -57,24 +66,30 @@ export function useCsvExportWithMfa(showToast) {
 export default function CsvExportMfaModal({
   isOpen,
   reportLabel = 'CSV report',
+  requireMfa = false,
   loading = false,
   error = '',
   onSubmit,
   onCancel,
 }) {
+  const [password, setPassword] = useState('');
   const [code, setCode] = useState('');
 
   useEffect(() => {
-    if (isOpen) setCode('');
+    if (isOpen) {
+      setPassword('');
+      setCode('');
+    }
   }, [isOpen]);
 
   if (!isOpen) return null;
 
+  const canSubmit = password.length > 0 && (!requireMfa || code.trim().length >= 6);
+
   const handleFormSubmit = (e) => {
     e.preventDefault();
-    const trimmed = code.trim();
-    if (!trimmed) return;
-    onSubmit?.(trimmed);
+    if (!canSubmit) return;
+    onSubmit?.({ password, code: code.trim() });
   };
 
   return (
@@ -103,20 +118,22 @@ export default function CsvExportMfaModal({
           overflow: 'hidden',
         }}
       >
-        <div style={{ padding: '18px 22px', borderBottom: '1px solid #e2e8f0', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+        <div style={{ padding: '18px 22px', borderBottom: '1px solid #e2e8f0', display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '12px' }}>
           <div>
-            <h3 style={{ margin: 0, fontSize: '16px', fontWeight: 700, color: '#0f172a' }}>
-              Authenticator Verification Required
+            <h3 style={{ margin: 0, fontSize: '15.5px', fontWeight: 700, color: '#0f172a' }}>
+              {requireMfa ? 'Password & 2FA Verification Required' : 'Password Verification Required'}
             </h3>
-            <p style={{ margin: '3px 0 0', fontSize: '12.5px', color: '#64748b' }}>
-              2FA is mandatory for exporting {reportLabel}.
+            <p style={{ margin: '3px 0 0', fontSize: '12px', color: '#64748b' }}>
+              {requireMfa
+                ? `Enter your password and authenticator code to export ${reportLabel}.`
+                : `Enter your account password to export ${reportLabel}.`}
             </p>
           </div>
           <button
             type="button"
             disabled={loading}
             onClick={onCancel}
-            style={{ border: 'none', background: 'none', fontSize: '20px', color: '#94a3b8', cursor: 'pointer' }}
+            style={{ border: 'none', background: 'none', fontSize: '20px', color: '#94a3b8', cursor: 'pointer', flexShrink: 0 }}
             aria-label="Close"
           >
             &times;
@@ -131,26 +148,46 @@ export default function CsvExportMfaModal({
           )}
 
           <label style={{ display: 'flex', flexDirection: 'column', gap: '6px', fontSize: '12.5px', fontWeight: 600, color: '#334155' }}>
-            6-Digit Authenticator Code *
+            Account Password *
             <input
-              type="text"
-              inputMode="numeric"
+              type="password"
               autoFocus
               required
-              maxLength={12}
-              placeholder="Enter 6-digit code..."
-              value={code}
-              onChange={(e) => setCode(e.target.value)}
+              autoComplete="current-password"
+              placeholder="Enter your password..."
+              value={password}
+              onChange={(e) => setPassword(e.target.value)}
               style={{
                 padding: '10px 12px',
                 borderRadius: '8px',
                 border: '1px solid #cbd5e1',
-                fontSize: '15px',
-                letterSpacing: '2px',
-                fontFamily: 'ui-monospace, monospace',
+                fontSize: '14px',
               }}
             />
           </label>
+
+          {requireMfa && (
+            <label style={{ display: 'flex', flexDirection: 'column', gap: '6px', fontSize: '12.5px', fontWeight: 600, color: '#334155' }}>
+              6-Digit Authenticator Code *
+              <input
+                type="text"
+                inputMode="numeric"
+                required
+                maxLength={12}
+                placeholder="Enter 6-digit code..."
+                value={code}
+                onChange={(e) => setCode(e.target.value)}
+                style={{
+                  padding: '10px 12px',
+                  borderRadius: '8px',
+                  border: '1px solid #cbd5e1',
+                  fontSize: '15px',
+                  letterSpacing: '2px',
+                  fontFamily: 'ui-monospace, monospace',
+                }}
+              />
+            </label>
+          )}
 
           <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '8px', marginTop: '4px' }}>
             <button
@@ -172,16 +209,16 @@ export default function CsvExportMfaModal({
             </button>
             <button
               type="submit"
-              disabled={loading || code.trim().length < 6}
+              disabled={loading || !canSubmit}
               style={{
                 padding: '8px 16px',
                 borderRadius: '8px',
                 border: 'none',
-                backgroundColor: loading || code.trim().length < 6 ? '#fca5a5' : '#ef233c',
+                backgroundColor: loading || !canSubmit ? '#fca5a5' : '#ef233c',
                 color: '#ffffff',
                 fontSize: '13px',
                 fontWeight: 600,
-                cursor: loading || code.trim().length < 6 ? 'not-allowed' : 'pointer',
+                cursor: loading || !canSubmit ? 'not-allowed' : 'pointer',
               }}
             >
               {loading ? 'Verifying...' : 'Verify & Export'}

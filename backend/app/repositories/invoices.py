@@ -343,5 +343,11 @@ class InvoiceRepository(BaseTenantRepository[Invoice]):
                 )
                 self.db.add(new_invoice)
                 self.db.commit()
-            except Exception:
+            except Exception as exc:
                 self.db.rollback()
+                import logging
+                logging.getLogger("dms.repositories.invoices").error(
+                    "Failed to backfill invoice for document_id=%s company_id=%s: %s",
+                    doc_id, self.company_id, type(exc).__name__,
+                )
+                raise

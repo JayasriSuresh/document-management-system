@@ -33,6 +33,7 @@ from app.context import (
     AuthContext,
     MasterAdminContext,
     get_auth_context,
+    get_actor_context_from_header,
     require_company,
     require_portal,
 )
@@ -833,16 +834,34 @@ def delete_my_avatar(
 def get_user_avatar(
     identity_kind: str,
     actor_id: int,
+    auth_ctx: Union[AuthContext, MasterAdminContext] = Depends(get_actor_context_from_header),
     db: Session = Depends(get_db),
 ):
-    """Serve optional user profile picture for UI headers."""
+    """Serve authenticated user profile picture with tenant/actor isolation."""
     if identity_kind not in ("user", "master_admin"):
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Avatar not found.")
+
+    if isinstance(auth_ctx, MasterAdminContext):
+        if identity_kind == "master_admin" and actor_id != auth_ctx.admin_id:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Avatar not found.")
+    else:
+        if identity_kind != "user":
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Avatar not found.")
 
     if identity_kind == "master_admin":
         account = db.query(MasterAdmin).filter(MasterAdmin.id == actor_id).first()
     else:
         account = db.query(User).filter(User.id == actor_id).first()
+        if account and not isinstance(auth_ctx, MasterAdminContext):
+            if account.company_id != auth_ctx.company_id:
+                raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Avatar not found.")
+            if (
+                actor_id != auth_ctx.user_id
+                and not auth_ctx.is_global_admin
+                and account.branch_id not in auth_ctx.assigned_branch_ids
+                and account.branch_id != auth_ctx.branch_id
+            ):
+                raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Avatar not found.")
 
     if not account or not account.avatar_url:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Avatar not found.")

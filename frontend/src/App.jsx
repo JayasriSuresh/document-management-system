@@ -1,5 +1,5 @@
 import { BrowserRouter, Routes, Route, Navigate } from 'react-router-dom';
-import { AuthProvider } from './context/AuthContext';
+import { AuthProvider, useAuth } from './context/AuthContext';
 import ProtectedRoute from './components/ProtectedRoute';
 import PlatformProtectedRoute from './components/PlatformProtectedRoute';
 import CompanyProtectedRoute from './components/CompanyProtectedRoute';
@@ -27,6 +27,17 @@ import AuditLogsPage from './pages/AuditLogsPage';
 import SecuritySettingsPage from './pages/SecuritySettingsPage';
 import BranchUserManagementPage from './pages/BranchUserManagementPage';
 import BranchRbacPage from './pages/BranchRbacPage';
+
+function PermissionRoute({ anyOf, children }) {
+  const { user, loading, hasPermission } = useAuth();
+  if (loading) return <div className="page-loader"><div className="spinner" /></div>;
+  if (!user) return <Navigate to="/login" replace />;
+  if (user.role === 'GLOBAL_ADMIN' && user.rbac_mode !== 'enforced') return children;
+  if (Array.isArray(user.permissions) && anyOf.some((perm) => hasPermission(perm))) {
+    return children;
+  }
+  return <RoleBasedIndexRedirect />;
+}
 
 export default function App() {
   return (
@@ -88,15 +99,15 @@ export default function App() {
             <Route index element={<RoleBasedIndexRedirect />} />
 
             {/* Operations Section */}
-            <Route path="documents" element={<DocumentsPage />} />
-            <Route path="branch-dashboard" element={<BranchDashboardPage />} />
-            <Route path="invoices" element={<InvoicesPage />} />
-            <Route path="invoices/new" element={<SalesInvoiceEditorPage />} />
-            <Route path="invoices/:id/edit" element={<SalesInvoiceEditorPage />} />
-            <Route path="upload" element={<UploadPage />} />
-            <Route path="documents/:id" element={<DocumentViewPage />} />
-            <Route path="documents/:id/review" element={<DocumentReviewPage />} />
-            <Route path="audit" element={<AuditLogsPage />} />
+            <Route path="documents" element={<PermissionRoute anyOf={['document.view_own', 'document.view_branch', 'document.view_company']}><DocumentsPage /></PermissionRoute>} />
+            <Route path="branch-dashboard" element={<PermissionRoute anyOf={['branch.view']}><BranchDashboardPage /></PermissionRoute>} />
+            <Route path="invoices" element={<PermissionRoute anyOf={['invoice.view', 'invoice.sales.view', 'invoice.sales.create', 'invoice.sales.edit']}><InvoicesPage /></PermissionRoute>} />
+            <Route path="invoices/new" element={<PermissionRoute anyOf={['invoice.sales.create']}><SalesInvoiceEditorPage /></PermissionRoute>} />
+            <Route path="invoices/:id/edit" element={<PermissionRoute anyOf={['invoice.sales.edit', 'invoice.sales.view']}><SalesInvoiceEditorPage /></PermissionRoute>} />
+            <Route path="upload" element={<PermissionRoute anyOf={['document.upload', 'document.upload_submit']}><UploadPage /></PermissionRoute>} />
+            <Route path="documents/:id" element={<PermissionRoute anyOf={['document.view_own', 'document.view_branch', 'document.view_company']}><DocumentViewPage /></PermissionRoute>} />
+            <Route path="documents/:id/review" element={<PermissionRoute anyOf={['document.view_own', 'document.view_branch', 'document.view_company', 'extraction.review', 'extraction.view']}><DocumentReviewPage /></PermissionRoute>} />
+            <Route path="audit" element={<PermissionRoute anyOf={['audit.view_branch', 'audit.view_company']}><AuditLogsPage /></PermissionRoute>} />
             <Route path="security" element={<SecuritySettingsPage />} />
             <Route
               path="branch/users"

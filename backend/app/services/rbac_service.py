@@ -22,7 +22,7 @@ import json
 from typing import Any, Dict, List, Optional, Sequence, Set, Tuple, Union
 
 from fastapi import HTTPException, status
-from sqlalchemy import func
+from sqlalchemy import func, or_
 from sqlalchemy.orm import Session
 
 from app.audit import events
@@ -430,11 +430,25 @@ class RbacService:
         include_retired: bool = False,
         page: int = 1,
         page_size: int = 50,
+        actor_is_global_admin: bool = True,
+        actor_branch_ids: Optional[Set[int]] = None,
     ) -> Tuple[List[Dict[str, Any]], int]:
         cls.ensure_company_system_roles(db, company_id)
         q = db.query(CompanyRole).filter(CompanyRole.company_id == company_id)
         if not include_retired:
             q = q.filter(CompanyRole.is_active.is_(True))
+        if not actor_is_global_admin:
+            allowed_branches = set(actor_branch_ids or set())
+            q = q.filter(CompanyRole.scope_type == "branch")
+            if allowed_branches:
+                q = q.filter(
+                    or_(
+                        CompanyRole.owner_branch_id.is_(None),
+                        CompanyRole.owner_branch_id.in_(allowed_branches),
+                    )
+                )
+            else:
+                q = q.filter(CompanyRole.owner_branch_id.is_(None))
         total = q.count()
         roles = q.order_by(CompanyRole.owner_type.asc(), CompanyRole.id.asc()).offset((page - 1) * page_size).limit(page_size).all()
         role_ids = [r.id for r in roles]
@@ -697,6 +711,88 @@ class RbacService:
     # ── 3. Atomic Role Assignment, Replacement & Revocation ───────────────────
 
     @classmethod
+    def _assert_actor_branch_rbac_scope(
+        cls,
+        db: Session,
+        *,
+        company_id: int,
+        actor_is_global_admin: bool,
+        actor_branch_ids: Optional[Set[int]],
+        target_user: User,
+        role: Optional[CompanyRole] = None,
+        role_permissions: Optional[Sequence[str]] = None,
+        actor_permissions: Optional[Set[str]] = None,
+        target_branch_ids: Optional[Sequence[int]] = None,
+        is_revoke: bool = False,
+    ) -> None:
+        """Enforce branch-scoped authorization when a non-GLOBAL_ADMIN manages roles."""
+        if actor_is_global_admin:
+            return
+        allowed_branches = {int(b) for b in (actor_branch_ids or set())}
+        if not allowed_branches:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Access denied: No authorized branches for role management.",
+            )
+
+        if target_user.role in (UserRole.GLOBAL_ADMIN, UserRole.ADMIN):
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Access denied: Branch Administrators cannot modify administrator accounts.",
+            )
+
+        existing_uras = (
+            db.query(UserRoleAssignment)
+            .filter(UserRoleAssignment.user_id == target_user.id, UserRoleAssignment.status == "active")
+            .all()
+        )
+        if any(a.scope_type == "company" or (a.role or "").upper() in ("GLOBAL_ADMIN", "ADMIN") for a in existing_uras):
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Access denied: Branch Administrators cannot modify administrator or company-scoped users.",
+            )
+
+        if is_revoke and any((a.role or "").upper() != "UPLOADER" for a in existing_uras):
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Access denied: Branch Administrators may only revoke UPLOADER role assignments.",
+            )
+
+        user_branch_rows = (
+            db.query(UserBranchAssignment.branch_id)
+            .filter(UserBranchAssignment.user_id == target_user.id)
+            .all()
+        )
+        user_branches = {int(r[0]) for r in user_branch_rows}
+        if target_user.branch_id is not None:
+            user_branches.add(int(target_user.branch_id))
+        if not user_branches or not user_branches.issubset(allowed_branches):
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Access denied: Target user belongs to branches outside your authorized scope.",
+            )
+
+        if target_branch_ids is not None:
+            req_branches = {int(b) for b in target_branch_ids}
+            if not req_branches.issubset(allowed_branches):
+                raise HTTPException(
+                    status_code=status.HTTP_403_FORBIDDEN,
+                    detail="Access denied: Cannot assign branches outside your authorized scope.",
+                )
+
+        if role is not None:
+            if role.scope_type != "branch" or role.code not in ("STAFF", "UPLOADER"):
+                raise HTTPException(
+                    status_code=status.HTTP_403_FORBIDDEN,
+                    detail="Access denied: Branch Administrators can only assign STAFF or UPLOADER roles.",
+                )
+            if role.owner_branch_id is not None and int(role.owner_branch_id) not in allowed_branches:
+                raise HTTPException(
+                    status_code=status.HTTP_403_FORBIDDEN,
+                    detail="Access denied: Role belongs to another branch.",
+                )
+
+    @classmethod
     def assign_or_replace_user_role(
         cls,
         db: Session,
@@ -713,6 +809,8 @@ class RbacService:
         allow_global_admin_grant: bool = False,
         revoke_sessions: bool = True,
         actor_permissions: Optional[Set[str]] = None,
+        actor_is_global_admin: bool = True,
+        actor_branch_ids: Optional[Set[int]] = None,
         auto_commit: bool = True,
     ) -> UserRoleAssignment:
         """
@@ -782,6 +880,18 @@ class RbacService:
         )
         if not target_user:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="User not found in this company.")
+
+        cls._assert_actor_branch_rbac_scope(
+            db,
+            company_id=company_id,
+            actor_is_global_admin=actor_is_global_admin,
+            actor_branch_ids=actor_branch_ids,
+            target_user=target_user,
+            role=role,
+            role_permissions=crv.permissions_json or [],
+            actor_permissions=actor_permissions,
+            target_branch_ids=unique_branches,
+        )
         if not allow_inactive_user and target_user.status != AccountStatus.ACTIVE:
             raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Cannot assign active role to an inactive user.")
 
@@ -898,6 +1008,8 @@ class RbacService:
         actor_user_id: int,
         target_user_id: int,
         reason: str,
+        actor_is_global_admin: bool = True,
+        actor_branch_ids: Optional[Set[int]] = None,
         auto_commit: bool = True,
     ) -> None:
         company = db.query(Company).filter(Company.id == company_id).with_for_update().first()
@@ -913,6 +1025,15 @@ class RbacService:
         )
         if not target_user:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="User not found in this company.")
+
+        cls._assert_actor_branch_rbac_scope(
+            db,
+            company_id=company_id,
+            actor_is_global_admin=actor_is_global_admin,
+            actor_branch_ids=actor_branch_ids,
+            target_user=target_user,
+            is_revoke=True,
+        )
 
         active_uras = (
             db.query(UserRoleAssignment)
@@ -1021,6 +1142,9 @@ class RbacService:
             primary_branch_id=branch_id,
             expires_at=expires_at,
             reason=reason,
+            actor_permissions=ctx.permissions,
+            actor_is_global_admin=ctx.is_global_admin,
+            actor_branch_ids=set(ctx.assigned_branch_ids),
         )
 
     @classmethod
@@ -1073,7 +1197,15 @@ class RbacService:
         if not active_ura or active_ura.role != "UPLOADER":
             raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Branch Admin may directly revoke UPLOADER role only.")
 
-        cls.revoke_user_role(db, company_id=ctx.company_id, actor_user_id=ctx.user_id, target_user_id=target_user_id, reason=reason)
+        cls.revoke_user_role(
+            db,
+            company_id=ctx.company_id,
+            actor_user_id=ctx.user_id,
+            target_user_id=target_user_id,
+            reason=reason,
+            actor_is_global_admin=ctx.is_global_admin,
+            actor_branch_ids=set(ctx.assigned_branch_ids),
+        )
 
     # ── 5. Role Change Request & Approval Workflow ────────────────────────────
 

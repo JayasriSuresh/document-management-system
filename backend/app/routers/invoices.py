@@ -7,7 +7,7 @@ from fastapi.responses import FileResponse
 from sqlalchemy.orm import Session
 
 from app.auth.dependencies import require_permission, requires
-from app.auth.permissions import INVOICE_DOWNLOAD, INVOICE_VIEW
+from app.auth.permissions import DOCUMENT_MOVE_FOLDER, INVOICE_DOWNLOAD, INVOICE_VIEW
 from app.audit import audit
 from app.audit.events import (
     DOCUMENT_VIEW as AUDIT_DOCUMENT_VIEW,
@@ -144,8 +144,13 @@ def sync_stored_invoices(db: Session, auth_context: Optional[AuthContext] = None
             )
             db.add(new_invoice)
             db.commit()
-        except Exception:
+        except Exception as exc:
             db.rollback()
+            import logging
+            logging.getLogger("dms.routers.invoices").error(
+                "Failed to backfill stored invoice pdf=%s: %s", pdf_file.name, type(exc).__name__
+            )
+            raise
 
 
 @router.get("/stats")
@@ -203,11 +208,11 @@ def get_invoice_folder_summary(
 
 
 @router.post("/move", response_model=list[InvoiceOut])
-@requires(INVOICE_VIEW)
+@requires(DOCUMENT_MOVE_FOLDER)
 def move_invoices(
     payload: InvoiceMoveRequest,
     db: Session = Depends(get_db),
-    auth_context: AuthContext = Depends(require_permission(INVOICE_VIEW)),
+    auth_context: AuthContext = Depends(require_permission(DOCUMENT_MOVE_FOLDER)),
 ):
     """Move selected invoices (and linked source docs for standardised copies) into a folder or Unfiled."""
     repo = InvoiceRepository(db, auth_context)

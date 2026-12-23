@@ -33,9 +33,9 @@ export default function CompanyAIProvidersView({ showToast, branchesList = [] })
     setError('');
     try {
       const [infoRes, settingsRes, reqsRes] = await Promise.all([
-        api.getCompanyAIInfo().catch(() => null),
-        api.getCompanyAISettings().catch(() => ({ consents: [] })),
-        api.getCompanyAIRequests().catch(() => []),
+        api.getCompanyAIInfo(),
+        api.getCompanyAISettings(),
+        api.getCompanyAIRequests(),
       ]);
       setAiInfo(infoRes);
       setConsents(settingsRes?.consents || []);

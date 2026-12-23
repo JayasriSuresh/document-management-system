@@ -12,14 +12,14 @@ Architectural Invariant:
 from datetime import datetime, timezone
 import logging
 from typing import Any, Dict, List, Optional
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from sqlalchemy import func, desc, case
 from sqlalchemy.orm import Session
 
 from app.database import get_db
-from app.services.currency_service import get_usd_to_inr_rate
+from app.services.currency_service import get_usd_to_inr_rate, set_usd_to_inr_rate
 from app.context import AuthContext, MasterAdminContext
 from app.auth.dependencies import (
     require_permission,
@@ -68,13 +68,40 @@ branch_ai_router = APIRouter(prefix="/api/company/branches", tags=["Branch AI"])
 # PYDANTIC SCHEMAS
 # ─────────────────────────────────────────────────────────────────────────────
 
+VALID_PROVIDER_OPERATIONS = {"read", "generate", "ocr", "extraction", "generation"}
+
+
+def _validate_model_list(models: List[str]) -> List[str]:
+    cleaned = [m.strip() for m in models if isinstance(m, str) and m.strip()]
+    if len(cleaned) != len(models):
+        raise ValueError("Model identifiers must be non-empty strings.")
+    return cleaned
+
+
+def _validate_operations(ops: List[str]) -> List[str]:
+    cleaned = [op.strip().lower() for op in ops if isinstance(op, str) and op.strip()]
+    invalid = [op for op in cleaned if op not in VALID_PROVIDER_OPERATIONS]
+    if invalid:
+        raise ValueError(f"Unsupported operations: {', '.join(invalid)}")
+    if not cleaned:
+        raise ValueError("At least one supported operation is required.")
+    return cleaned
+
+
 class PlatformProviderOut(BaseModel):
     id: int
     provider_key: str
     display_name: str
     is_enabled: bool
     model_allow_list: List[str]
+    supported_models: List[str] = Field(default_factory=list)
     supported_operations: List[str]
+
+    @model_validator(mode="after")
+    def _populate_supported_models(self):
+        if not self.supported_models and self.model_allow_list:
+            self.supported_models = list(self.model_allow_list)
+        return self
 
     class Config:
         from_attributes = True
@@ -83,9 +110,26 @@ class PlatformProviderOut(BaseModel):
 class PlatformProviderCreate(BaseModel):
     provider_key: str = Field(..., min_length=2, max_length=32)
     display_name: str = Field(..., min_length=2, max_length=64)
+    description: Optional[str] = None
     is_enabled: bool = True
     model_allow_list: List[str] = Field(default_factory=list)
     supported_operations: List[str] = Field(default_factory=lambda: ["read", "generate"])
+
+    @model_validator(mode="before")
+    @classmethod
+    def _normalize_provider_fields(cls, values: Any) -> Any:
+        if isinstance(values, dict):
+            data = dict(values)
+            if "model_allow_list" not in data and "supported_models" in data:
+                data["model_allow_list"] = data["supported_models"]
+            return data
+        return values
+
+    @model_validator(mode="after")
+    def _validate_lists(self):
+        self.model_allow_list = _validate_model_list(self.model_allow_list)
+        self.supported_operations = _validate_operations(self.supported_operations)
+        return self
 
 
 class PlatformProviderUpdate(BaseModel):
@@ -94,6 +138,24 @@ class PlatformProviderUpdate(BaseModel):
     display_name: Optional[str] = None
     supported_operations: Optional[List[str]] = None
 
+    @model_validator(mode="before")
+    @classmethod
+    def _normalize_provider_fields(cls, values: Any) -> Any:
+        if isinstance(values, dict):
+            data = dict(values)
+            if "model_allow_list" not in data and "supported_models" in data:
+                data["model_allow_list"] = data["supported_models"]
+            return data
+        return values
+
+    @model_validator(mode="after")
+    def _validate_lists(self):
+        if self.model_allow_list is not None:
+            self.model_allow_list = _validate_model_list(self.model_allow_list)
+        if self.supported_operations is not None:
+            self.supported_operations = _validate_operations(self.supported_operations)
+        return self
+
 
 class ModelCatalogueCreate(BaseModel):
     provider_key: str = Field(..., min_length=2, max_length=32)
@@ -101,6 +163,9 @@ class ModelCatalogueCreate(BaseModel):
     display_name: str = Field(..., min_length=2, max_length=64)
     capabilities: List[str] = Field(default_factory=lambda: ["ocr", "extraction", "generation"])
     is_active: bool = True
+    context_window: Optional[int] = None
+    cost_per_1k_input: Optional[float] = None
+    cost_per_1k_output: Optional[float] = None
     metadata_json: Optional[Dict[str, Any]] = None
 
 
@@ -108,6 +173,9 @@ class ModelCatalogueUpdate(BaseModel):
     display_name: Optional[str] = None
     capabilities: Optional[List[str]] = None
     is_active: Optional[bool] = None
+    context_window: Optional[int] = None
+    cost_per_1k_input: Optional[float] = None
+    cost_per_1k_output: Optional[float] = None
     metadata_json: Optional[Dict[str, Any]] = None
 
 
@@ -118,6 +186,9 @@ class ModelCatalogueOut(BaseModel):
     display_name: str
     capabilities: List[str]
     is_active: bool
+    context_window: Optional[int] = None
+    cost_per_1k_input: Optional[float] = None
+    cost_per_1k_output: Optional[float] = None
     metadata_json: Optional[Dict[str, Any]] = None
     created_at: Optional[datetime] = None
 
@@ -212,8 +283,13 @@ class CompanyAIModelRequestOut(BaseModel):
 
 class RequestDecisionIn(BaseModel):
     reason: Optional[str] = None
+    rejection_reason: Optional[str] = None
     decision_notes: Optional[str] = None
     auto_assign: bool = True
+
+
+class ExchangeRateUpdateIn(BaseModel):
+    rate: float = Field(..., gt=0, le=10000)
 
 
 class CompanyAISettingsOut(BaseModel):
@@ -367,6 +443,28 @@ def update_platform_provider(
 
 # ── AI Model Catalogue (Master Admin) ───────────────────────────────────────
 
+def _serialize_catalogue_model(m: AIModelCatalogue) -> Dict[str, Any]:
+    from app.ai.pricing import MODEL_PRICING, DEFAULT_PRICING
+
+    meta = dict(m.metadata_json or {})
+    in_m, out_m = MODEL_PRICING.get(m.model_id, DEFAULT_PRICING)
+    cost_in = meta.get("cost_per_1k_input")
+    cost_out = meta.get("cost_per_1k_output")
+    return {
+        "id": m.id,
+        "provider_key": m.provider_key,
+        "model_id": m.model_id,
+        "display_name": m.display_name,
+        "capabilities": m.capabilities or [],
+        "is_active": m.is_active,
+        "context_window": meta.get("context_window"),
+        "cost_per_1k_input": cost_in if cost_in is not None else round(in_m / 1000.0, 6),
+        "cost_per_1k_output": cost_out if cost_out is not None else round(out_m / 1000.0, 6),
+        "metadata_json": m.metadata_json,
+        "created_at": m.created_at,
+    }
+
+
 @platform_ai_router.get("/models", response_model=List[ModelCatalogueOut])
 def list_catalogue_models(
     provider_key: Optional[str] = Query(None),
@@ -380,7 +478,8 @@ def list_catalogue_models(
         q = q.filter(AIModelCatalogue.provider_key == provider_key)
     if is_active is not None:
         q = q.filter(AIModelCatalogue.is_active == is_active)
-    return q.order_by(AIModelCatalogue.provider_key.asc(), AIModelCatalogue.id.asc()).all()
+    rows = q.order_by(AIModelCatalogue.provider_key.asc(), AIModelCatalogue.id.asc()).all()
+    return [_serialize_catalogue_model(m) for m in rows]
 
 
 @platform_ai_router.post("/models", response_model=ModelCatalogueOut)
@@ -405,13 +504,21 @@ def create_catalogue_model(
     if existing:
         raise HTTPException(status_code=400, detail=f"Model '{payload.model_id}' is already registered for provider '{payload.provider_key}'.")
 
+    merged_meta = dict(payload.metadata_json or {})
+    if payload.context_window is not None:
+        merged_meta["context_window"] = payload.context_window
+    if payload.cost_per_1k_input is not None:
+        merged_meta["cost_per_1k_input"] = payload.cost_per_1k_input
+    if payload.cost_per_1k_output is not None:
+        merged_meta["cost_per_1k_output"] = payload.cost_per_1k_output
+
     model_entry = AIModelCatalogue(
         provider_key=payload.provider_key.strip().lower(),
         model_id=payload.model_id.strip(),
         display_name=payload.display_name.strip(),
         capabilities=payload.capabilities,
         is_active=payload.is_active,
-        metadata_json=payload.metadata_json,
+        metadata_json=merged_meta or None,
     )
     db.add(model_entry)
 
@@ -433,7 +540,7 @@ def create_catalogue_model(
         object_id=model_entry.id,
         metadata={"description": f"Added model '{model_entry.model_id}' to provider '{model_entry.provider_key}'"},
     )
-    return model_entry
+    return _serialize_catalogue_model(model_entry)
 
 
 @platform_ai_router.put("/models/{model_id_val}", response_model=ModelCatalogueOut)
@@ -454,8 +561,18 @@ def update_catalogue_model(
         model_entry.capabilities = payload.capabilities
     if payload.is_active is not None:
         model_entry.is_active = payload.is_active
+
+    merged_meta = dict(model_entry.metadata_json or {})
     if payload.metadata_json is not None:
-        model_entry.metadata_json = payload.metadata_json
+        merged_meta.update(payload.metadata_json)
+    if payload.context_window is not None:
+        merged_meta["context_window"] = payload.context_window
+    if payload.cost_per_1k_input is not None:
+        merged_meta["cost_per_1k_input"] = payload.cost_per_1k_input
+    if payload.cost_per_1k_output is not None:
+        merged_meta["cost_per_1k_output"] = payload.cost_per_1k_output
+    if merged_meta:
+        model_entry.metadata_json = merged_meta
 
     db.commit()
     db.refresh(model_entry)
@@ -469,7 +586,7 @@ def update_catalogue_model(
         object_id=model_entry.id,
         metadata={"description": f"Updated model #{model_entry.id} ({model_entry.model_id}): active={model_entry.is_active}"},
     )
-    return model_entry
+    return _serialize_catalogue_model(model_entry)
 
 
 @platform_ai_router.delete("/models/{model_id_val}")
@@ -512,8 +629,12 @@ def list_platform_credentials(
         try:
             plain = decrypt_api_key(c.encrypted_key)
             masked = mask_api_key(plain)
-        except Exception:
-            masked = "••••••••"
+        except Exception as exc:
+            logging.getLogger("dms.ai.router").warning(
+                "Failed to decrypt platform AI credential id=%s provider=%s: %s",
+                c.id, c.provider_key, type(exc).__name__,
+            )
+            masked = "•••••••• (decryption error)"
         results.append(CredentialOut(
             id=c.id,
             provider_key=c.provider_key,
@@ -958,9 +1079,12 @@ def reject_company_model_request(
         raise HTTPException(status_code=400, detail=f"Request #{request_id} is already '{req_rec.status}'.")
 
     admin_id = getattr(admin_ctx, "admin_id", None) or getattr(admin_ctx, "user_id", None)
+    rejection_text = (payload.rejection_reason or payload.reason or payload.decision_notes or "").strip()
+    if not rejection_text:
+        raise HTTPException(status_code=422, detail="Rejection reason is required.")
     req_rec.status = "rejected"
     req_rec.decision_by = admin_id
-    req_rec.decision_reason = payload.reason or payload.decision_notes or "Rejected by platform administrator."
+    req_rec.decision_reason = rejection_text
     req_rec.decided_at = datetime.utcnow()
 
     db.commit()
@@ -984,6 +1108,39 @@ def reject_company_model_request(
 
 
 # ── AI Usage Overview (Master Admin) ────────────────────────────────────────
+
+@platform_ai_router.get("/exchange-rate")
+def get_platform_exchange_rate(
+    admin_ctx: MasterAdminContext = Depends(require_permission(PLATFORM_MANAGE)),
+    db: Session = Depends(get_db),
+):
+    """Retrieve the configured platform USD-to-INR exchange rate."""
+    return {"usd_to_inr_rate": get_usd_to_inr_rate(db)}
+
+
+@platform_ai_router.put("/exchange-rate")
+def update_platform_exchange_rate(
+    payload: ExchangeRateUpdateIn,
+    admin_ctx: MasterAdminContext = Depends(require_permission(PLATFORM_MANAGE)),
+    db: Session = Depends(get_db),
+):
+    """Update the platform USD-to-INR exchange rate (Master Admin only)."""
+    try:
+        updated_rate = set_usd_to_inr_rate(db, payload.rate, updated_by=admin_ctx.admin_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+    audit.record(
+        db=db,
+        action=AI_CONFIG_UPDATE,
+        actor_type="master_admin",
+        actor_id=admin_ctx.admin_id,
+        object_type="platform_settings",
+        object_id="usd_to_inr_exchange_rate",
+        metadata={"usd_to_inr_rate": updated_rate},
+    )
+    return {"usd_to_inr_rate": updated_rate}
+
 
 @platform_ai_router.get("/usage-overview")
 def get_master_admin_usage_overview(
@@ -1237,28 +1394,22 @@ def list_company_requests(
 @company_ai_router.post("/requests", response_model=CompanyAIModelRequestOut)
 def submit_company_model_request(
     payload: CompanyAIModelRequestCreate,
-    auth_ctx: AuthContext = Depends(require_permission(AI_SETTINGS_VIEW)),
+    auth_ctx: AuthContext = Depends(require_permission(AI_SETTINGS_MANAGE)),
     db: Session = Depends(get_db),
 ):
     """Submit an AI model request to Master Admin."""
     auth_ctx.assert_active_company()
     company_id = auth_ctx.company_id
 
-    # Validate provider and model exist in active catalogue
-    model_cat = (
-        db.query(AIModelCatalogue)
-        .filter(
-            AIModelCatalogue.provider_key == payload.provider_key.strip().lower(),
-            AIModelCatalogue.model_id == payload.model_id.strip(),
-            AIModelCatalogue.is_active == True,
+    from app.ai.resolver import validate_model_availability
+    try:
+        validate_model_availability(
+            db,
+            payload.provider_key.strip().lower(),
+            payload.model_id.strip(),
         )
-        .first()
-    )
-    if not model_cat:
-        raise HTTPException(
-            status_code=400,
-            detail=f"Model '{payload.model_id}' is not an active platform model for provider '{payload.provider_key}'.",
-        )
+    except AIProviderError as val_err:
+        raise HTTPException(status_code=400, detail=val_err.message)
 
     # Check for duplicate pending request for same task
     existing_pending = (
@@ -1318,7 +1469,7 @@ def submit_company_model_request(
 @company_ai_router.post("/requests/{request_id}/cancel")
 def cancel_company_model_request(
     request_id: int,
-    auth_ctx: AuthContext = Depends(require_permission(AI_SETTINGS_VIEW)),
+    auth_ctx: AuthContext = Depends(require_permission(AI_SETTINGS_MANAGE)),
     db: Session = Depends(get_db),
 ):
     """Cancel a pending AI model request submitted by this company."""
@@ -1651,6 +1802,8 @@ def get_branch_ai_config(
     branch = db.query(Branch).filter(Branch.id == branch_id, Branch.company_id == company_id).first()
     if not branch:
         raise HTTPException(status_code=404, detail="Branch not found.")
+    if not auth_ctx.is_global_admin and branch_id not in auth_ctx.assigned_branch_ids:
+        raise HTTPException(status_code=403, detail="Access denied: you are not assigned to this branch.")
 
     configs = db.query(BranchAIConfig).filter(
         BranchAIConfig.company_id == company_id,
@@ -1693,21 +1846,15 @@ def upsert_branch_ai_config(
     if not branch:
         raise HTTPException(status_code=404, detail="Branch not found.")
 
-    # 2. Check that the provider and model match an active model in the catalogue
-    model_cat = (
-        db.query(AIModelCatalogue)
-        .filter(
-            AIModelCatalogue.provider_key == payload.primary_provider,
-            AIModelCatalogue.model_id == payload.primary_model,
-            AIModelCatalogue.is_active == True,
+    from app.ai.resolver import validate_model_availability
+    try:
+        validate_model_availability(
+            db,
+            payload.primary_provider,
+            payload.primary_model,
         )
-        .first()
-    )
-    if not model_cat:
-        raise HTTPException(
-            status_code=400,
-            detail=f"Model '{payload.primary_model}' is not an active platform model for provider '{payload.primary_provider}'.",
-        )
+    except AIProviderError as val_err:
+        raise HTTPException(status_code=400, detail=val_err.message)
 
     # 3. Check Master Admin company assignment
     task = "ocr" if payload.operation == "read" else "generation"
@@ -1784,6 +1931,8 @@ def test_branch_ai_connection(
     branch = db.query(Branch).filter(Branch.id == branch_id, Branch.company_id == company_id).first()
     if not branch:
         raise HTTPException(status_code=404, detail="Branch not found.")
+    if not auth_ctx.is_global_admin and branch_id not in auth_ctx.assigned_branch_ids:
+        raise HTTPException(status_code=403, detail="Access denied: you are not assigned to this branch.")
 
     success, msg, latency = AIExecutionService.test_provider_connection(
         db=db,
